@@ -19,29 +19,28 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-<nav class="navbar navbar-expand-lg bg-dark px-3" data-bs-theme="dark">
-    <a class="navbar-brand" href="/">Account Manager</a>
-    <div class="ms-auto d-flex align-items-center">
-        <span class="text-light me-2 small">
-            {{ current_user.username }}
+<nav class="am-nav" aria-label="Главное меню">
+    <div class="am-nav-inner">
+        <a class="am-brand" href="/"><span class="am-brand-mark" aria-hidden="true">A</span> Account Manager</a>
+        {% if current_user.is_authenticated %}
+        <div class="am-nav-links">
+            <a href="/" {% if request.path == '/' %}aria-current="page"{% endif %}>Аккаунты</a>
+            <a href="/accounting" {% if request.path.startswith('/accounting') %}aria-current="page"{% endif %}>Бухгалтерия</a>
+            <a href="/logs" {% if request.path == '/logs' %}aria-current="page"{% endif %}>Логи</a>
             {% if current_user.role == 'admin' %}
-                <span class="badge bg-danger">admin</span>
+                <a href="/admin/" {% if request.path.startswith('/admin') %}aria-current="page"{% endif %}>Админка</a>
             {% endif %}
-        </span>
-        <a class="btn btn-outline-light btn-sm me-1" href="/accounting">💰 Бухгалтерия</a>
-        <a class="btn btn-outline-light btn-sm me-1" href="/logs">Логи</a>
-        {% if current_user.role == 'admin' %}
-            <a class="btn btn-outline-light btn-sm me-1" href="/admin/">Админка</a>
+        </div>
         {% endif %}
-        <button class="btn btn-outline-light btn-sm me-1" type="button"
-                onclick="toggleTheme()" id="themeBtn" title="Переключить тему">
-            🌙
-        </button>
-        <a class="btn btn-outline-light btn-sm" href="/logout">Выйти</a>
+        <div class="am-nav-user ms-auto">
+            {% if current_user.is_authenticated %}<span class="am-username">{{ current_user.username }}</span>{% endif %}
+            <button type="button" onclick="toggleTheme()" id="themeBtn" title="Переключить тему" aria-label="Переключить тему">🌙</button>
+            {% if current_user.is_authenticated %}<a href="/logout">Выйти</a>{% endif %}
+        </div>
     </div>
 </nav>
 
-<div class="container mt-4">
+<main class="container am-main">
     {% with messages = get_flashed_messages() %}
       {% if messages %}
         {% for m in messages %}
@@ -50,7 +49,7 @@
       {% endif %}
     {% endwith %}
     {% block content %}{% endblock %}
-</div>
+</main>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
