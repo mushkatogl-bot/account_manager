@@ -1,20 +1,42 @@
 {% extends "base.html" %}
 {% block content %}
 
-<div class="d-flex justify-content-between align-items-center mb-3">
-    <h3 class="m-0">Аккаунты</h3>
+<section class="am-hero" aria-labelledby="account-title">
     <div>
-        <button class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#exportModal">
-            📄 Выгрузить статистику
+        <p class="am-eyebrow"><span aria-hidden="true"></span> Рабочее пространство</p>
+        <h1 id="account-title">Аккаунты</h1>
+        <p class="am-hero-note">Статусы, поддержка и заработок в одном месте.</p>
+    </div>
+    <div class="am-hero-actions">
+        <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#exportModal">
+            Выгрузить статистику
         </button>
-        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#addModal">
-            + Добавить аккаунт
+        <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addModal">
+            <span aria-hidden="true">+</span> Добавить аккаунт
         </button>
     </div>
-</div>
+</section>
 
+{% set tabs = [
+    ('working', 'В работе', working_count, '01'),
+    ('pending', 'Ожидание', pending_count, '02'),
+    ('sold', 'Проданы', sold_count, '03'),
+    ('invalid', 'Невалид', invalid_count, '04'),
+    ('work', 'WORK', work_count, '05')
+] %}
+<nav class="am-tabs" aria-label="Категории аккаунтов">
+    {% for key, label, count, number in tabs %}
+        <a class="am-tab am-tab-{{ key }}" href="{{ url_for('routes.index', tab=key, q=q, sort=sort_by) }}"
+           {% if tab == key %}aria-current="page"{% endif %}>
+            <span class="am-tab-meta"><span class="am-tab-dot" aria-hidden="true"></span>{{ label }}</span>
+            <span class="am-tab-bottom"><strong>{{ count }}</strong><span aria-hidden="true">{{ number }}</span></span>
+        </a>
+    {% endfor %}
+</nav>
+
+<section class="am-directory" aria-label="Список аккаунтов">
 <!-- Поиск + фильтры -->
-<form class="row g-2 mb-3" method="get" id="filterForm">
+<form class="row g-2 m-0 am-toolbar" method="get" id="filterForm">
     <input type="hidden" name="tab" value="{{ tab }}">
     <div class="col-md-5">
         <input type="text" name="q" value="{{ q }}" class="form-control"
@@ -45,44 +67,10 @@
     </div>
 </form>
 
-<!-- Вкладки -->
-<ul class="nav nav-tabs mb-3">
-        <li class="nav-item">
-        <a class="nav-link {% if tab == 'working' %}active{% endif %}"
-           href="?tab=working&q={{ q }}&sort={{ sort_by }}">
-            🆔 В РАБОТЕ <span class="badge" style="background:#c8a2ff; color:#2a0066;">{{ working_count }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if tab == 'pending' %}active{% endif %}"
-           href="?tab=pending&q={{ q }}&sort={{ sort_by }}">
-            🕒 PENDING <span class="badge bg-secondary">{{ pending_count }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if tab == 'sold' %}active{% endif %}"
-           href="?tab=sold&q={{ q }}&sort={{ sort_by }}">
-            🔵 ПРОДАНЫ <span class="badge bg-primary">{{ sold_count }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if tab == 'invalid' %}active{% endif %}"
-           href="?tab=invalid&q={{ q }}&sort={{ sort_by }}">
-            🔴 НЕВАЛИД <span class="badge bg-danger">{{ invalid_count }}</span>
-        </a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link {% if tab == 'work' %}active{% endif %}"
-           href="?tab=work&q={{ q }}&sort={{ sort_by }}">
-            ☢️ WORK <span class="badge bg-warning text-dark">{{ work_count }}</span>
-        </a>
-    </li>
-</ul>
-
 <!-- Таблица -->
-<div class="table-responsive">
-    <table class="table table-hover align-middle">
-        <thead class="table-light">
+<div class="table-responsive" tabindex="0" role="region" aria-label="Таблица аккаунтов">
+    <table class="table table-hover align-middle am-table">
+        <thead>
     <tr>
         <th style="width:130px;">Дата регистрации</th>
         <th>Почта</th>
@@ -195,6 +183,7 @@
         </tbody>
     </table>
 </div>
+</section>
 
 <!-- ============ ПЛАВАЮЩИЙ ТУЛТИП ============ -->
 <div id="accountTooltip" class="account-tooltip" style="display:none;">

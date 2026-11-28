@@ -1,66 +1,57 @@
 {% extends "base.html" %}
 {% block content %}
 
-<h3 class="mb-3">💰 Бухгалтерия</h3>
-
-<!-- ============ ОБЩИЕ КАРТОЧКИ ============ -->
-<h6 class="text-muted mt-3 mb-2">📊 ОБЩАЯ СВОДКА (за всё время)</h6>
-<div class="row g-3 mb-4">
-    <div class="col-md">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body py-2">
-                <small class="text-muted">💰 Продажи</small>
-                <div class="fs-5 fw-bold text-success">+${{ '%.2f'|format(total_sold_income) }}</div>
-                <small class="text-muted">{{ sold_count }} шт.</small>
-            </div>
-        </div>
-    </div>
-    <div class="col-md">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body py-2">
-                <small class="text-muted">💼 Работа</small>
-                <div class="fs-5 fw-bold text-success">+${{ '%.2f'|format(total_work_income) }}</div>
-                <small class="text-muted">{{ work_count }} шт.</small>
-            </div>
-        </div>
-    </div>
-    <div class="col-md">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body py-2">
-                <small class="text-muted">📊 Общий доход</small>
-                <div class="fs-5 fw-bold text-success">+${{ '%.2f'|format(total_income) }}</div>
-            </div>
-        </div>
-    </div>
-    <div class="col-md">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body py-2">
-                <small class="text-muted">💸 Все расходы</small>
-                <div class="fs-5 fw-bold text-danger">−${{ '%.2f'|format(total_expenses_all) }}</div>
-                {% if total_pending_payment > 0 %}
-                <small class="text-muted">в т.ч. PENDING: −${{ '%.2f'|format(total_pending_payment) }}</small>
-                {% endif %}
-            </div>
-        </div>
-    </div>
-    <div class="col-md">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body py-2">
-                <small class="text-muted">📈 Прибыль</small>
-                <div class="fs-5 fw-bold {% if total_profit_all >= 0 %}text-success{% else %}text-danger{% endif %}">
-                    {% if total_profit_all >= 0 %}+{% endif %}${{ '%.2f'|format(total_profit_all) }}
-                    <small class="text-muted">({{ '%.1f'|format(total_margin_all) }}%)</small>
-                </div>
-            </div>
-        </div>
-    </div>
+{% macro summary_metric(label, amount, tone, note='') %}
+<div class="af-metric af-metric-{{ tone }}">
+    <dt>{{ label }}</dt>
+    <dd class="af-amount {{ 'text-danger' if tone == 'expense' or amount < 0 else 'text-success' }}">
+        {{ '−' if tone == 'expense' or amount < 0 else '+' }}${{ '%.2f'|format(amount|abs) }}
+    </dd>
+    {% if note %}<dd class="af-note">{{ note }}</dd>{% endif %}
 </div>
+{% endmacro %}
+
+<div class="af-page">
+<section class="am-hero af-hero" aria-labelledby="finance-title">
+    <div>
+        <p class="am-eyebrow"><span aria-hidden="true"></span> Финансы</p>
+        <h1 id="finance-title">Бухгалтерия</h1>
+        <p class="am-hero-note">Доходы, расходы и прибыль по аккаунтам.</p>
+    </div>
+    <div class="am-hero-actions">
+        <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addExpenseModal">
+            <span aria-hidden="true">+</span> Добавить расход
+        </button>
+    </div>
+</section>
+
+<nav class="af-jumps" aria-label="Разделы бухгалтерии">
+    <a href="#finance-overview">Сводка</a>
+    <a href="#finance-sales">Продажи</a>
+    <a href="#finance-work">WORK</a>
+    <a href="#finance-journal">Журнал</a>
+</nav>
+
+<section id="finance-overview" class="af-section" aria-labelledby="finance-overview-title">
+    <header class="af-heading">
+        <h2 id="finance-overview-title">Общая сводка</h2>
+        <span class="af-period">За всё время</span>
+    </header>
+    <dl class="af-summary">
+        {{ summary_metric('Общий доход', total_income, 'income', 'Продажи + WORK') }}
+        {{ summary_metric('Все расходы', total_expenses_all, 'expense', 'Из них PENDING: −$' ~ ('%.2f'|format(total_pending_payment)) if total_pending_payment > 0 else '') }}
+        {{ summary_metric('Прибыль', total_profit_all, 'profit', 'Маржа: ' ~ ('%.1f'|format(total_margin_all)) ~ '%') }}
+    </dl>
+</section>
 
 <!-- ============ СЕКЦИЯ 1: ПРОДАЖИ ============ -->
-<h5 class="mt-4 mb-2">💰 ПРОДАЖИ</h5>
-
-<div class="row g-3 mb-3">
-    <div class="col-md-3">
+<section id="finance-sales" class="af-section" aria-labelledby="finance-sales-title">
+<header class="af-heading">
+    <h2 id="finance-sales-title">Продажи</h2>
+    <span class="af-period">Аккаунты: {{ sold_count }}</span>
+</header>
+<div class="row g-3 mb-3 af-breakdown">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">💰 Доход</small>
@@ -69,7 +60,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">💸 Расходы</small>
@@ -78,7 +69,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">🎮 Номера</small>
@@ -86,12 +77,12 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">📊 Прибыль</small>
                 <div class="fs-5 fw-bold {% if total_sold_profit >= 0 %}text-success{% else %}text-danger{% endif %}">
-                    {% if total_sold_profit >= 0 %}+{% endif %}${{ '%.2f'|format(total_sold_profit) }}
+                    {{ '−' if total_sold_profit < 0 else '+' }}${{ '%.2f'|format(total_sold_profit|abs) }}
                     <small class="text-muted">({{ '%.1f'|format(total_sold_margin) }}%)</small>
                 </div>
             </div>
@@ -99,8 +90,8 @@
     </div>
 </div>
 
-<div class="card mb-3">
-    <div class="card-header py-1"><small><b>📅 По месяцам</b></small></div>
+<div class="af-panel">
+    <h3 class="af-panel-title">По месяцам</h3>
     <div class="card-body p-0">
         <div class="table-responsive">
             <table class="table table-sm table-hover mb-0 align-middle">
@@ -131,7 +122,7 @@
                         <td class="text-end text-danger fw-bold">−${{ '%.2f'|format(m.total_exp) }}</td>
                         <td class="text-end text-success">+${{ '%.2f'|format(m.income) }}</td>
                         <td class="text-end fw-bold {% if m.profit >= 0 %}text-success{% else %}text-danger{% endif %}">
-                            {% if m.profit >= 0 %}+{% endif %}${{ '%.2f'|format(m.profit) }}
+                            {{ '−' if m.profit < 0 else '+' }}${{ '%.2f'|format(m.profit|abs) }}
                         </td>
                     </tr>
                     {% else %}
@@ -143,11 +134,16 @@
     </div>
 </div>
 
-<!-- ============ СЕКЦИЯ 2: ОТРАБОТАННЫЕ ============ -->
-<h5 class="mt-4 mb-2">💼 ОТРАБОТАННЫЕ (WORK)</h5>
+</section>
 
-<div class="row g-3 mb-3">
-    <div class="col-md-3">
+<!-- ============ СЕКЦИЯ 2: ОТРАБОТАННЫЕ ============ -->
+<section id="finance-work" class="af-section" aria-labelledby="finance-work-title">
+<header class="af-heading">
+    <h2 id="finance-work-title">Работа <span class="af-period">WORK</span></h2>
+    <span class="af-period">Аккаунты: {{ work_count }}</span>
+</header>
+<div class="row g-3 mb-3 af-breakdown">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">💰 Доход</small>
@@ -156,7 +152,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">💸 Расходы</small>
@@ -165,7 +161,7 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">🎮 Номера</small>
@@ -173,12 +169,12 @@
             </div>
         </div>
     </div>
-    <div class="col-md-3">
+    <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm">
             <div class="card-body py-2">
                 <small class="text-muted">📊 Прибыль</small>
                 <div class="fs-5 fw-bold {% if total_work_profit >= 0 %}text-success{% else %}text-danger{% endif %}">
-                    {% if total_work_profit >= 0 %}+{% endif %}${{ '%.2f'|format(total_work_profit) }}
+                    {{ '−' if total_work_profit < 0 else '+' }}${{ '%.2f'|format(total_work_profit|abs) }}
                     <small class="text-muted">({{ '%.1f'|format(total_work_margin) }}%)</small>
                 </div>
             </div>
@@ -186,8 +182,8 @@
     </div>
 </div>
 
-<div class="card mb-3">
-    <div class="card-header py-1"><small><b>📅 По месяцам</b></small></div>
+<div class="af-panel">
+    <h3 class="af-panel-title">По месяцам</h3>
     <div class="card-body p-0">
         <div class="table-responsive">
             <table class="table table-sm table-hover mb-0 align-middle">
@@ -212,7 +208,7 @@
                         <td class="text-end text-danger fw-bold">−${{ '%.2f'|format(m.total_exp) }}</td>
                         <td class="text-end text-success">+${{ '%.2f'|format(m.income) }}</td>
                         <td class="text-end fw-bold {% if m.profit >= 0 %}text-success{% else %}text-danger{% endif %}">
-                            {% if m.profit >= 0 %}+{% endif %}${{ '%.2f'|format(m.profit) }}
+                            {{ '−' if m.profit < 0 else '+' }}${{ '%.2f'|format(m.profit|abs) }}
                         </td>
                     </tr>
                     {% else %}
@@ -224,19 +220,20 @@
     </div>
 </div>
 
+</section>
+
 <!-- ============ ВКЛАДКИ: РАСХОДЫ / ДОХОДЫ ============ -->
-<ul class="nav nav-tabs mb-3 mt-4">
-    <li class="nav-item">
-        <a class="nav-link active" data-bs-toggle="tab" href="#tab-expenses">💸 Расходы</a>
-    </li>
-    <li class="nav-item">
-        <a class="nav-link" data-bs-toggle="tab" href="#tab-income">💰 Доходы (продажи)</a>
-    </li>
-</ul>
+<section id="finance-journal" class="af-section" aria-labelledby="finance-journal-title">
+<header class="af-heading"><h2 id="finance-journal-title">Журнал операций</h2></header>
+<div class="af-panel">
+    <div class="nav nav-pills af-journal-tabs" role="tablist" aria-label="Тип операций">
+        <button type="button" class="nav-link active" id="expenses-tab" data-bs-toggle="tab" data-bs-target="#tab-expenses" role="tab" aria-controls="tab-expenses" aria-selected="true">Расходы</button>
+        <button type="button" class="nav-link" id="income-tab" data-bs-toggle="tab" data-bs-target="#tab-income" role="tab" aria-controls="tab-income" aria-selected="false">Доходы от продаж</button>
+    </div>
 
 <div class="tab-content">
-    <div class="tab-pane fade show active" id="tab-expenses">
-        <div class="d-flex justify-content-between align-items-center mb-2">
+    <div class="tab-pane fade show active" id="tab-expenses" role="tabpanel" aria-labelledby="expenses-tab">
+        <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center af-journal-tools">
             <span class="text-muted small">Всего: {{ expenses_list|length }} записей</span>
             <button class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#addExpenseModal">
                 + Добавить расход
@@ -280,7 +277,7 @@
         </div>
     </div>
 
-    <div class="tab-pane fade" id="tab-income">
+    <div class="tab-pane fade" id="tab-income" role="tabpanel" aria-labelledby="income-tab">
         <div class="table-responsive">
             <table class="table table-sm table-hover align-middle">
                 <thead class="table-light">
@@ -314,6 +311,10 @@
             </table>
         </div>
     </div>
+</div>
+
+</div>
+</section>
 </div>
 
 <!-- ============ МОДАЛКИ РАСХОДОВ ============ -->
