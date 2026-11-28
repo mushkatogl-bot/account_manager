@@ -1,8 +1,9 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash, Response
 from flask_login import login_required, current_user
 from datetime import datetime
+from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome
 from app import db
 
 bp = Blueprint("routes", __name__)
@@ -200,11 +201,6 @@ def account_add():
 
     # --- Работа ---
     a.is_work = request.form.get("is_work") == "on"
-    earned_str = request.form.get("earned_amount", "").strip()
-    try:
-        a.earned_amount = float(earned_str) if earned_str else None
-    except ValueError:
-        a.earned_amount = None
     if a.is_work:
         a.work_started_at = datetime.utcnow()
 
@@ -313,7 +309,8 @@ def account_json(acc_id):
         "payment_sent": a.payment_sent,
         "payment_amount": a.payment_amount if a.payment_amount is not None else "",
         "is_work": a.is_work,
-        "earned_amount": a.earned_amount if a.earned_amount is not None else "",
+        "total_earned": a.total_earned,
+        "work_incomes": _serialize_work_incomes(a),
         "device_android": a.device_android,
         "device_iphone11": a.device_iphone11,
         "device_iphone15": a.device_iphone15,
@@ -417,11 +414,6 @@ def account_edit(acc_id):
     # --- Работа ---
     old_is_work = a.is_work
     a.is_work = request.form.get("is_work") == "on"
-    earned_str = request.form.get("earned_amount", "").strip()
-    try:
-        a.earned_amount = float(earned_str) if earned_str else None
-    except ValueError:
-        a.earned_amount = None
 
     if a.is_work and not old_is_work:
         a.work_started_at = datetime.utcnow()
@@ -1298,3 +1290,76 @@ def export_letters_txt():
         mimetype="text/plain; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
+
+# ============================================================
+# WORK INCOME
+# ============================================================
+def _serialize_work_incomes(account):
+    return [
+        {"id": w.id, "amount": w.amount, "date": w.date.isoformat(), "comment": w.comment or ""}
+        for w in sorted(account.work_incomes, key=lambda w: (w.date, w.id), reverse=True)
+    ]
+
+
+def _can_manage_work_income(account):
+    return (
+        account.created_by == current_user.id
+        or current_user.role == "admin"
+        or current_user.can_edit_others
+    )
+
+
+@bp.route("/account/<int:acc_id>/work_income/add", methods=["POST"])
+@login_required
+def work_income_add(acc_id):
+    a = Account.query.get_or_404(acc_id)
+    if not _can_manage_work_income(a):
+        return {"error": "forbidden"}, 403
+
+    amount_str = request.form.get("amount", "").strip()
+    date_str = request.form.get("date", "").strip()
+    if not amount_str or not date_str:
+        return {"error": "no_data"}, 400
+
+    try:
+        amount = float(amount_str)
+        date_obj = datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        return {"error": "bad_format"}, 400
+    if not isfinite(amount) or amount < 0 or not isfinite(a.total_earned + amount):
+        return {"error": "bad_amount"}, 400
+
+    w = WorkIncome(
+        account_id=a.id,
+        amount=amount,
+        date=date_obj,
+        comment=request.form.get("comment", "").strip() or None,
+    )
+    db.session.add(w)
+    db.session.commit()
+    return {"ok": True, "id": w.id, "total": a.total_earned}
+
+
+@bp.route("/account/<int:acc_id>/work_income/json")
+@login_required
+def work_income_json(acc_id):
+    a = Account.query.get_or_404(acc_id)
+    if not _can_manage_work_income(a) or not (
+        a.created_by == current_user.id or current_user.role == "admin" or current_user.can_view_others
+    ):
+        return {"error": "forbidden"}, 403
+    return {"items": _serialize_work_incomes(a), "total": a.total_earned}
+
+
+@bp.route("/work_income/<int:income_id>/delete", methods=["POST"])
+@login_required
+def work_income_delete(income_id):
+    w = WorkIncome.query.get_or_404(income_id)
+    a = w.account
+    if not _can_manage_work_income(a):
+        return {"error": "forbidden"}, 403
+
+    db.session.delete(w)
+    db.session.commit()
+    return {"ok": True, "total": a.total_earned}

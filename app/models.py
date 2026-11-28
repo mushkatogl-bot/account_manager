@@ -245,6 +245,16 @@ class Account(db.Model):
         return self.cost_amount if self.cost_amount is not None else 2.0
 
     @property
+    def total_earned(self):
+        """Общая сумма заработка со всех записей"""
+        return sum(w.amount for w in self.work_incomes)
+
+    @property
+    def work_incomes_count(self):
+        """Кол-во записей о заработке"""
+        return len(self.work_incomes)
+
+    @property
     def has_support_letter(self):
         """Письмо в ТП отправлено (есть текст + дата)"""
         return bool(self.support_text and self.support_date)
@@ -405,3 +415,24 @@ class SupportTicket(db.Model):
 
     def __repr__(self):
         return f"<SupportTicket {self.account_id} #{self.letter_number} [{self.outcome}]>"
+
+
+# ============================================================
+# ЗАРАБОТОК С АККАУНТОВ (WORK)
+# ============================================================
+class WorkIncome(db.Model):
+    __tablename__ = "work_income"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=False, index=True)
+    amount = db.Column(db.Float, nullable=False)
+    date = db.Column(db.Date, nullable=False)
+    comment = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    account = db.relationship(
+        "Account", backref=db.backref("work_incomes", cascade="all, delete-orphan")
+    )
+
+    def __repr__(self):
+        return f"<WorkIncome {self.account_id}: ${self.amount}>"

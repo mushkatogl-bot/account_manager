@@ -465,15 +465,33 @@
             <!-- РАБОТА -->
             <div class="col-12">
               <hr>
-              <label class="form-label">💼 Работа</label>
-              <div class="form-check">
+              <div class="form-label d-flex justify-content-between align-items-center">
+                <span>💼 Работа</span>
+                <span id="e_work_total_badge" class="badge bg-success" aria-live="polite">Всего: $0.00</span>
+              </div>
+              <div class="form-check mb-2">
                 <input class="form-check-input" type="checkbox" name="is_work" id="e_is_work">
                 <label class="form-check-label" for="e_is_work">WORK</label>
               </div>
-              <div class="mt-2">
-                <label class="form-label small">Заработано ($)</label>
-                <input type="number" step="0.01" min="0" name="earned_amount" id="e_earned_amount"
-                       class="form-control form-control-sm" placeholder="0.00">
+              <div id="e_work_incomes_list" class="mb-2"></div>
+              <div class="border rounded p-2 bg-body-tertiary">
+                <div class="row g-2">
+                  <div class="col-md-3">
+                    <input type="date" id="wi_date" class="form-control form-control-sm" aria-label="Дата заработка">
+                  </div>
+                  <div class="col-md-3">
+                    <input type="number" step="0.01" min="0" id="wi_amount"
+                           class="form-control form-control-sm" placeholder="Сумма ($)" aria-label="Сумма ($)">
+                  </div>
+                  <div class="col-md-4">
+                    <input type="text" id="wi_comment" class="form-control form-control-sm"
+                           placeholder="Комментарий" aria-label="Комментарий к заработку">
+                  </div>
+                  <div class="col-md-2">
+                    <button type="button" id="wi_add" class="btn btn-sm btn-success w-100"
+                            onclick="addWorkIncome()">+ Добавить</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -847,7 +865,8 @@ async function openAccount(id) {
 
     document.getElementById("e_payment_amount").value = data.payment_amount;
     document.getElementById("e_is_work").checked = data.is_work;
-    document.getElementById("e_earned_amount").value = data.earned_amount;
+    clearWorkIncomeInputs();
+    renderWorkIncomes(id, data.work_incomes, data.total_earned);
 
     document.getElementById("e_device_android").checked = data.device_android;
     document.getElementById("e_device_iphone11").checked = data.device_iphone11;
@@ -1300,6 +1319,118 @@ function copyPassword(event) {
         btn.textContent = "✅";
         setTimeout(() => { btn.textContent = old; }, 1000);
     });
+}
+
+
+// ============ ЗАРАБОТОК WORK ============
+function clearWorkIncomeInputs() {
+    for (const id of ["wi_amount", "wi_date", "wi_comment"]) {
+        document.getElementById(id).value = "";
+    }
+}
+
+function renderWorkIncomes(accId, items, total) {
+    const container = document.getElementById("e_work_incomes_list");
+    document.getElementById("e_work_total_badge").textContent = `Всего: $${total.toFixed(2)}`;
+    container.replaceChildren();
+    if (items.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "text-muted small";
+        empty.textContent = "Пока нет заработков";
+        container.append(empty);
+        return;
+    }
+
+    for (const w of items) {
+        const row = document.createElement("div");
+        row.className = "d-flex justify-content-between align-items-center border rounded p-2 mb-1 gap-2";
+        const details = document.createElement("div");
+        details.className = "text-break";
+        const amount = document.createElement("strong");
+        amount.textContent = `$${w.amount.toFixed(2)}`;
+        const date = document.createElement("small");
+        date.className = "text-muted";
+        date.textContent = ` · ${w.date}`;
+        details.append(amount, date);
+        if (w.comment) {
+            const comment = document.createElement("small");
+            comment.className = "d-block text-muted";
+            comment.textContent = w.comment;
+            details.append(comment);
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-sm btn-outline-danger";
+        button.setAttribute("aria-label", "Удалить запись о заработке");
+        button.textContent = "🗑";
+        button.addEventListener("click", () => deleteWorkIncome(w.id, accId, button));
+        row.append(details, button);
+        container.append(row);
+    }
+}
+
+async function loadWorkIncomes(accId) {
+    const res = await fetch(`/account/${accId}/work_income/json`);
+    if (!res.ok) throw new Error("Не удалось загрузить заработки");
+    const data = await res.json();
+    if (document.getElementById("editForm").dataset.accId === String(accId)) {
+        renderWorkIncomes(accId, data.items, data.total);
+    }
+}
+
+async function addWorkIncome() {
+    const editForm = document.getElementById("editForm");
+    const accId = editForm.dataset.accId;
+    if (!accId) return;
+
+    const amountInput = document.getElementById("wi_amount");
+    const amount = amountInput.value;
+    const date = document.getElementById("wi_date").value;
+    const comment = document.getElementById("wi_comment").value.trim();
+    if (!amount || !date) {
+        alert("Заполни сумму и дату");
+        return;
+    }
+    if (!amountInput.reportValidity()) return;
+
+    const formData = new FormData();
+    formData.set("amount", amount);
+    formData.set("date", date);
+    formData.set("comment", comment);
+    const button = document.getElementById("wi_add");
+    button.disabled = true;
+    let saved = false;
+    try {
+        const res = await fetch(`/account/${accId}/work_income/add`, { method: "POST", body: formData });
+        if (!res.ok || res.redirected) throw new Error("Ошибка добавления");
+        saved = true;
+        delete tooltipDataCache[accId];
+        if (editForm.dataset.accId === accId) {
+            clearWorkIncomeInputs();
+            await loadWorkIncomes(accId);
+        }
+    } catch {
+        alert(saved ? "Запись добавлена, но список не обновился. Открой аккаунт заново." : "Не удалось добавить заработок");
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function deleteWorkIncome(incomeId, accId, button) {
+    if (!confirm("Удалить эту запись о заработке?")) return;
+    button.disabled = true;
+    let deleted = false;
+    try {
+        const res = await fetch(`/work_income/${incomeId}/delete`, { method: "POST" });
+        if (!res.ok || res.redirected) throw new Error("Ошибка удаления");
+        deleted = true;
+        delete tooltipDataCache[accId];
+        await loadWorkIncomes(accId);
+    } catch {
+        alert(deleted ? "Запись удалена, но список не обновился. Открой аккаунт заново." : "Не удалось удалить заработок");
+    } finally {
+        button.disabled = false;
+    }
 }
 </script>
 
