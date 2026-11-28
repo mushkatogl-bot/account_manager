@@ -1,12 +1,19 @@
 {% extends "base.html" %}
 {% block content %}
+{% macro account_icon(name) -%}
+<svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+{% macro account_marker(name, label, suffix='') -%}
+<span class="am-marker" role="img" aria-label="{{ label }}" title="{{ label }}">{{ account_icon(name) }}{% if suffix %}<span aria-hidden="true">{{ suffix }}</span>{% endif %}</span>
+{%- endmacro %}
+{% set status_icons = {
+    'TOP online': 'top', 'online': 'online', 'Gesperrt': 'locked',
+    'unloc online': 'unlock', 'online Loshung': 'removed', 'Pending TOP': 'pending',
+    'Anmelden': 'login', 'ALL gesperrt': 'blocked', 'SALE': 'sale'
+} %}
 
 <section class="am-hero" aria-labelledby="account-title">
-    <div>
-        <p class="am-eyebrow"><span aria-hidden="true"></span> Рабочее пространство</p>
-        <h1 id="account-title">Аккаунты</h1>
-        <p class="am-hero-note">Статусы, поддержка и заработок в одном месте.</p>
-    </div>
+    <h1 id="account-title" class="mb-0">Account Manager</h1>
     <div class="am-hero-actions">
         <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#exportModal">
             Выгрузить статистику
@@ -28,7 +35,7 @@
     {% for key, label, count, number in tabs %}
         <a class="am-tab am-tab-{{ key }}" href="{{ url_for('routes.index', tab=key, q=q, sort=sort_by) }}"
            {% if tab == key %}aria-current="page"{% endif %}>
-            <span class="am-tab-meta"><span class="am-tab-dot" aria-hidden="true"></span>{{ label }}</span>
+            <span class="am-tab-meta">{{ account_icon({'working': 'top', 'pending': 'pending', 'sold': 'sale', 'invalid': 'blocked', 'work': 'work'}[key]) }}{{ label }}</span>
             <span class="am-tab-bottom"><strong>{{ count }}</strong><span aria-hidden="true">{{ number }}</span></span>
         </a>
     {% endfor %}
@@ -100,62 +107,41 @@
                         {% if a.reg_time %}<br><small class="text-muted">{{ a.reg_time }}</small>{% endif %}
                     </td>
                     <td>
-                        {% if a.is_top %}<span title="ТОП" style="font-size:14px; color:#7d3cff;">👑</span>{% endif %}
+                        {% if a.is_top %}{{ account_marker('top', 'ТОП') }}{% endif %}
                         {{ a.email }}
-                        {% if a.device_android %}<span title="Android" style="font-size:14px;">🤖</span>{% endif %}
-                        {% if a.device_iphone11 %}<span title="iPhone 11" style="font-size:14px;">📱11</span>{% endif %}
-                        {% if a.device_iphone15 %}<span title="iPhone 15" style="font-size:14px;">📱15</span>{% endif %}
+                        {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
+                        {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
+                        {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
                     </td>
                     <td>
-                        {% if a.status == 'TOP online' %}
-                            <span class="badge" style="background:#c8a2ff; color:#2a0066;">TOP online</span>
-                        {% elif a.status == 'online' %}
-                            <span class="badge bg-success">online</span>
-                        {% elif a.status == 'Gesperrt' %}
-                            <span class="badge bg-danger">Gesperrt</span>
-                        {% elif a.status == 'unloc online' %}
-                            <span class="badge bg-primary">unloc online</span>
-                        {% elif a.status == 'online Loshung' %}
-                            <span class="badge" style="background:#20c997; color:#000;">online Loshung</span>
-                        {% elif a.status == 'Pending TOP' %}
-                            <span class="badge bg-warning text-dark">Pending TOP</span>
-                            {% if a.needs_review %}
-                                <br><span class="badge bg-danger mt-1 pulse-badge">
-                                    ⚠️ ОСТАВЬТЕ ОТЗЫВ
-                                </span>
-                            {% endif %}
-                        {% elif a.status == 'Anmelden' %}
-                            <span class="badge bg-secondary">Anmelden</span>
-                        {% elif a.status == 'ALL gesperrt' %}
-                            <span class="badge" style="background:#6b0000;">ALL gesperrt</span>
-                        {% elif a.status == 'SALE' %}
-                            <span class="badge" style="background:#7d3cff;">SALE</span>
-                        {% else %}
-                            <span class="badge bg-secondary">{{ a.status }}</span>
+                        {% set status_icon = status_icons.get(a.status, 'info') %}
+                        <span class="am-status am-status-{{ status_icon }}">{{ account_icon(status_icon) }}{{ a.status }}</span>
+                        {% if a.status == 'Pending TOP' and a.needs_review %}
+                            <br><span class="badge bg-danger mt-1 pulse-badge">⚠️ ОСТАВЬТЕ ОТЗЫВ</span>
                         {% endif %}
                     </td>
                     <td>
                         <small class="text-muted">{{ a.creator_username }}</small>
                     </td>
-                    <td style="font-size:16px; line-height:1.3;">
-                        {% if a.is_work %}<span title="WORK">☢️</span>{% endif %}
-                        {% if a.tickets_count > 0 %}<span title="Письма в ТП ({{ a.tickets_count }})">📥</span>{% endif %}
-                        {% if a.is_on_pc %}<span title="на ПК">💻</span>{% endif %}
-                        {% if a.cookies_text %}<span title="Куки">🍪</span>{% endif %}
-                        {% if a.has_screens %}<span title="Скрины">📸</span>{% endif %}
-                        {% if a.payment_sent %}<span title="Оплата">💳</span>{% endif %}
+                    <td>
+                        <div class="am-markers">
+                        {% if a.is_work %}{{ account_marker('work', 'WORK') }}{% endif %}
+                        {% if a.tickets_count > 0 %}{{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}{% endif %}
+                        {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
+                        {% if a.cookies_text %}{{ account_marker('cookie', 'Куки') }}{% endif %}
+                        {% if a.has_screens %}{{ account_marker('camera', 'Скрины') }}{% endif %}
+                        {% if a.payment_sent %}{{ account_marker('payment', 'Оплата') }}{% endif %}
                         {% if a.has_unlock %}
-                            <span class="text-success" title="UNLOCK">
-                                ✅{% if a.unlock_days is not none %} {{ a.unlock_days }}д{% endif %}
-                            </span>
+                            {% set days = (a.unlock_days|string ~ 'д') if a.unlock_days is not none else '' %}
+                            {{ account_marker('unlock', 'UNLOCK ' ~ days, days) }}
                         {% endif %}
                         {% if a.has_all_gesperrt %}
-                            <span class="text-danger" title="ALL Gesperrt">
-                                ❌{% if a.all_gesperrt_days is not none %} {{ a.all_gesperrt_days }}д{% endif %}
-                            </span>
+                            {% set days = (a.all_gesperrt_days|string ~ 'д') if a.all_gesperrt_days is not none else '' %}
+                            {{ account_marker('blocked', 'ALL Gesperrt ' ~ days, days) }}
                         {% endif %}
+                        </div>
                         {% if a.first_ticket_date %}
-                            <br><small class="text-muted" style="font-size:11px;">
+                            <small class="d-block text-muted" style="font-size:11px;">
                                 {{ a.first_ticket_date.strftime('%d.%m.%Y') }}
                             </small>
                         {% endif %}
@@ -165,10 +151,10 @@
                         <button type="button" class="btn-info-icon"
                                 onclick="event.stopPropagation(); toggleTooltip({{ a.id }}, this);"
                                 title="Краткая инфа">
-                            ℹ️
+                            {{ account_icon('info') }}
                         </button>
                         {% else %}
-                        <span class="text-muted" title="Нет прав">🔒</span>
+                        {{ account_marker('locked', 'Нет прав') }}
                         {% endif %}
                     </td>
                 </tr>
@@ -199,7 +185,7 @@
         <span id="tt_comment" class="tooltip-value"></span>
     </div>
     <div class="tooltip-row">
-    <span class="tooltip-label">🍪Cookie:</span>
+    <span class="tooltip-label">{{ account_icon('cookie') }} Cookie:</span>
     <span id="tt_cookies" class="tooltip-value"></span>
     <a id="tt_cookies_download" href="#" class="btn-tooltip-dl" style="display:none;"
        onclick="event.stopPropagation();">
@@ -276,19 +262,19 @@
               <label class="form-label">Почта</label>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_android" id="add_device_android">
-                <label class="form-check-label" for="add_device_android">🤖 Android</label>
+                <label class="form-check-label" for="add_device_android">{{ account_icon('android') }} Android</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_iphone11" id="add_device_iphone11">
-                <label class="form-check-label" for="add_device_iphone11">📱 iPhone 11</label>
+                <label class="form-check-label" for="add_device_iphone11">{{ account_icon('phone11') }} iPhone 11</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_iphone15" id="add_device_iphone15">
-                <label class="form-check-label" for="add_device_iphone15">📱 iPhone 15</label>
+                <label class="form-check-label" for="add_device_iphone15">{{ account_icon('phone15') }} iPhone 15</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="is_on_pc" id="add_is_on_pc">
-                <label class="form-check-label" for="add_is_on_pc">💻 на ПК</label>
+                <label class="form-check-label" for="add_is_on_pc">{{ account_icon('pc') }} на ПК</label>
               </div>
             </div>
 
@@ -410,7 +396,7 @@
             <div class="col-12">
               <hr>
               <label class="form-label d-flex justify-content-between">
-                <span>🍪 Куки</span>
+                <span>{{ account_icon('cookie') }} Куки</span>
                 <span id="e_cookies_status" class="badge bg-secondary">нет</span>
               </label>
               <textarea name="cookies_text" id="e_cookies_text" class="form-control" rows="5"
@@ -490,19 +476,19 @@
               <label class="form-label">Почта</label>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_android" id="e_device_android">
-                <label class="form-check-label" for="e_device_android">🤖 Android</label>
+                <label class="form-check-label" for="e_device_android">{{ account_icon('android') }} Android</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_iphone11" id="e_device_iphone11">
-                <label class="form-check-label" for="e_device_iphone11">📱 iPhone 11</label>
+                <label class="form-check-label" for="e_device_iphone11">{{ account_icon('phone11') }} iPhone 11</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="device_iphone15" id="e_device_iphone15">
-                <label class="form-check-label" for="e_device_iphone15">📱 iPhone 15</label>
+                <label class="form-check-label" for="e_device_iphone15">{{ account_icon('phone15') }} iPhone 15</label>
               </div>
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="is_on_pc" id="e_is_on_pc">
-                <label class="form-check-label" for="e_is_on_pc">💻 на ПК</label>
+                <label class="form-check-label" for="e_is_on_pc">{{ account_icon('pc') }} на ПК</label>
               </div>
             </div>
 
@@ -793,11 +779,9 @@
     font-size: 18px;
     padding: 2px 6px;
     border-radius: 4px;
-    opacity: 0.5;
-    transition: opacity 0.15s, background 0.15s;
+    transition: background 0.15s;
 }
 .btn-info-icon:hover {
-    opacity: 1;
     background: #e9ecef;
 }
 [data-bs-theme="dark"] .btn-info-icon:hover {
@@ -1168,7 +1152,7 @@ document.addEventListener("click", function(e) {
 
     if (tooltip.contains(e.target)) return;
 
-    if (e.target.classList.contains("btn-info-icon")) return;
+    if (e.target.closest(".btn-info-icon")) return;
 
     hideTooltip();
 });
@@ -1480,17 +1464,17 @@ async function deleteWorkIncome(incomeId, accId, button) {
             <div class="form-check form-check-inline">
               <input class="form-check-input" type="checkbox" name="device" value="android"
                      id="fdev_android" {% if 'android' in filter_devices %}checked{% endif %}>
-              <label class="form-check-label" for="fdev_android">🤖 Android</label>
+              <label class="form-check-label" for="fdev_android">{{ account_icon('android') }} Android</label>
             </div>
             <div class="form-check form-check-inline">
               <input class="form-check-input" type="checkbox" name="device" value="iphone11"
                      id="fdev_ip11" {% if 'iphone11' in filter_devices %}checked{% endif %}>
-              <label class="form-check-label" for="fdev_ip11">📱 iPhone 11</label>
+              <label class="form-check-label" for="fdev_ip11">{{ account_icon('phone11') }} iPhone 11</label>
             </div>
             <div class="form-check form-check-inline">
               <input class="form-check-input" type="checkbox" name="device" value="iphone15"
                      id="fdev_ip15" {% if 'iphone15' in filter_devices %}checked{% endif %}>
-              <label class="form-check-label" for="fdev_ip15">📱 iPhone 15</label>
+              <label class="form-check-label" for="fdev_ip15">{{ account_icon('phone15') }} iPhone 15</label>
             </div>
           </div>
 
