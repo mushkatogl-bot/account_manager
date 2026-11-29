@@ -164,8 +164,9 @@ body { background: var(--am-page); }
 [data-bs-theme="dark"] .am-marker-unlock { color: #8ae5bf; }
 [data-bs-theme="dark"] .am-marker-blocked { color: #ff9bb1; }
 .am-marker-unlock .am-marker-suffix, .am-marker-blocked .am-marker-suffix { font-size: 1.05rem; font-weight: 800; font-variant-numeric: tabular-nums; }
-.am-markers { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
-.am-nick { display: block; color: #6e7688; font-size: .87rem; font-weight: 500; }
+.am-account-line, .am-markers { display: flex; align-items: center; gap: .35rem; white-space: nowrap; }
+.am-account-line > *, .am-markers > * { flex-shrink: 0; }
+.am-nick { color: #6e7688; font-size: .87rem; font-weight: 500; }
 [data-bs-theme="dark"] .am-nick { color: #a9b0bf; }
 .am-markers:empty { display: none; }
 .am-status {
@@ -196,10 +197,11 @@ body { background: var(--am-page); }
 .am-directory .table-responsive { border-radius: 0 0 1rem 1rem; }
 .am-table { --bs-table-bg: var(--am-surface); --bs-table-border-color: var(--am-line); --bs-table-hover-bg: var(--am-soft); margin: 0; min-width: 680px; }
 .am-table th { background: var(--am-soft); color: var(--am-muted); text-transform: uppercase; letter-spacing: .055em; font-size: .7rem; }
-.am-table > :not(caption) > * > * { padding: .75rem .85rem; }
+.am-table > :not(caption) > * > * { padding: .35rem .65rem; }
+.am-table tbody .account-row > td { padding-block: .2rem; white-space: nowrap; }
 .am-table tbody tr:last-child > td { border-bottom: 0; }
-.am-table tbody td:first-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.am-table td:nth-child(2) { font-weight: 650; overflow-wrap: anywhere; }
+.am-table tbody td:first-child { font-variant-numeric: tabular-nums; }
+.am-table .am-email-line { font-weight: 650; }
 .am-table .badge { font-weight: 650; }
 .am-directory .form-control, .am-directory .form-select, .am-directory .btn { border-radius: .6rem; }
 .am-nav :focus-visible, .am-tab:focus-visible, .am-hero :focus-visible, .am-directory :focus-visible { outline: 2px solid #8c78ee; outline-offset: 2px; }
