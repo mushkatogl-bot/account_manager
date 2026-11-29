@@ -4,7 +4,7 @@
 <svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
 {%- endmacro %}
 {% macro account_marker(name, label, suffix='') -%}
-<span class="am-marker" role="img" aria-label="{{ label }}" title="{{ label }}">{{ account_icon(name) }}{% if suffix %}<span aria-hidden="true">{{ suffix }}</span>{% endif %}</span>
+<span class="am-marker{% if name == 'unlock' %} am-marker-unlock{% elif name == 'blocked' %} am-marker-blocked{% endif %}" role="img" aria-label="{{ label }}" title="{{ label }}">{{ account_icon(name) }}{% if suffix %}<span class="am-marker-suffix" aria-hidden="true">{{ suffix }}</span>{% endif %}</span>
 {%- endmacro %}
 {% set status_icons = {
     'TOP online': 'top', 'online': 'online', 'Gesperrt': 'locked',
@@ -12,14 +12,14 @@
     'Anmelden': 'login', 'ALL gesperrt': 'blocked', 'SALE': 'sale'
 } %}
 
-<section class="am-hero" aria-labelledby="account-title">
+<section class="am-hero am-hero-compact" aria-labelledby="account-title">
     <h1 id="account-title" class="mb-0">Account Manager</h1>
     <div class="am-hero-actions">
         <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#exportModal">
-            Выгрузить статистику
+            {{ account_icon('export') }} Выгрузить статистику
         </button>
         <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addModal">
-            <span aria-hidden="true">+</span> Добавить аккаунт
+            {{ account_icon('add') }} Добавить аккаунт
         </button>
     </div>
 </section>
@@ -63,12 +63,12 @@
     </div>
     {% endif %}
     <div class="col-md-2">
-        <button type="submit" class="btn btn-primary w-100">Найти</button>
+        <button type="submit" class="btn btn-primary w-100">{{ account_icon('search') }} Найти</button>
     </div>
     <div class="col-md-2">
         <button type="button" class="btn {% if has_active_filters %}btn-warning{% else %}btn-outline-secondary{% endif %} w-100"
                 data-bs-toggle="modal" data-bs-target="#filterModal">
-            ⚙️ Фильтры
+            {{ account_icon('filter') }} Фильтры
             {% if has_active_filters %}<span class="badge bg-dark">!</span>{% endif %}
         </button>
     </div>
@@ -108,7 +108,8 @@
                     </td>
                     <td>
                         {% if a.is_top %}{{ account_marker('top', 'ТОП') }}{% endif %}
-                        {{ a.email }}
+                        <span class="am-email-line">{{ a.email }}</span>
+                        {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
                         {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
                         {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
                         {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
@@ -217,7 +218,7 @@
       <form method="post" action="{{ url_for('routes.account_add') }}">
           <input type="hidden" name="current_tab" value="{{ tab }}">
         <div class="modal-header">
-          <h5 class="modal-title">Добавить аккаунт</h5>
+          <h5 class="modal-title">{{ account_icon('add') }} Добавить аккаунт</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
@@ -299,15 +300,15 @@
               <div class="form-check mt-2">
                 <input class="form-check-input" type="checkbox" name="is_top" id="add_is_top">
                 <label class="form-check-label" for="add_is_top" style="color:#7d3cff; font-weight:bold;">
-                  👑 ТОП-аккаунт
+                  {{ account_icon('top') }} ТОП-аккаунт
                 </label>
               </div>
             </div>
           </div>
         </div>
         <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
-          <button type="submit" class="btn btn-success">Добавить</button>
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ account_icon('blocked') }} Отмена</button>
+          <button type="submit" class="btn btn-success">{{ account_icon('add') }} Добавить</button>
         </div>
       </form>
     </div>
@@ -380,7 +381,7 @@
               <div class="form-check mt-2">
                 <input class="form-check-input" type="checkbox" name="is_top" id="e_is_top">
                 <label class="form-check-label" for="e_is_top" style="color:#7d3cff; font-weight:bold;">
-                  👑 ТОП-аккаунт
+                  {{ account_icon('top') }} ТОП-аккаунт
                 </label>
               </div>
             </div>
@@ -561,7 +562,7 @@
     <div class="modal-content">
       <form method="post" action="{{ url_for('routes.export_txt') }}">
         <div class="modal-header">
-          <h5 class="modal-title">📊 Выгрузить статистику в TXT</h5>
+          <h5 class="modal-title">📊 {{ account_icon('export') }} Выгрузить статистику в TXT</h5>
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
