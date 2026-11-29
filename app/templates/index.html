@@ -104,22 +104,26 @@
     {% if can_open %}onclick="openAccount({{ a.id }})"{% endif %}>
                     <td>
                         {{ a.reg_date.strftime('%d.%m.%Y') }}
-                        {% if a.reg_time %}<br><small class="text-muted">{{ a.reg_time }}</small>{% endif %}
+                        {% if a.reg_time %}<small class="text-muted ms-1">{{ a.reg_time }}</small>{% endif %}
                     </td>
                     <td>
-                        {% if a.is_top %}{{ account_marker('top', 'ТОП') }}{% endif %}
-                        <span class="am-email-line">{{ a.email }}</span>
-                        {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
-                        {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
-                        {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
-                        {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
+                        <div class="am-account-line">
+                            {% if a.is_top %}{{ account_marker('top', 'ТОП') }}{% endif %}
+                            <span class="am-email-line">{{ a.email }}</span>
+                            {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
+                            {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
+                            {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
+                            {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
+                        </div>
                     </td>
                     <td>
-                        {% set status_icon = status_icons.get(a.status, 'info') %}
-                        <span class="am-status am-status-{{ status_icon }}">{{ account_icon(status_icon) }}{{ a.status }}</span>
-                        {% if a.status == 'Pending TOP' and a.needs_review %}
-                            <br><span class="badge bg-danger mt-1 pulse-badge">⚠️ ОСТАВЬТЕ ОТЗЫВ</span>
-                        {% endif %}
+                        <div class="am-account-line">
+                            {% set status_icon = status_icons.get(a.status, 'info') %}
+                            <span class="am-status am-status-{{ status_icon }}">{{ account_icon(status_icon) }}{{ a.status }}</span>
+                            {% if a.status == 'Pending TOP' and a.needs_review %}
+                                <span class="badge bg-danger pulse-badge">⚠️ ОСТАВЬТЕ ОТЗЫВ</span>
+                            {% endif %}
+                        </div>
                     </td>
                     <td>
                         <small class="text-muted">{{ a.creator_username }}</small>
@@ -140,12 +144,10 @@
                             {% set days = (a.all_gesperrt_days|string ~ 'д') if a.all_gesperrt_days is not none else '' %}
                             {{ account_marker('blocked', 'ALL Gesperrt ' ~ days, days) }}
                         {% endif %}
-                        </div>
                         {% if a.first_ticket_date %}
-                            <small class="d-block text-muted" style="font-size:11px;">
-                                {{ a.first_ticket_date.strftime('%d.%m.%Y') }}
-                            </small>
+                            <small class="text-muted" title="Дата первого письма в поддержку">{{ a.first_ticket_date.strftime('%d.%m.%Y') }}</small>
                         {% endif %}
+                        </div>
                     </td>
                     <td class="text-center">
                         {% if (a.created_by == current_user.id) or can_edit_others %}
