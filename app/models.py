@@ -302,21 +302,24 @@ class Account(db.Model):
         """Был ли хоть один ALL Gesperrt"""
         return any(t.outcome == "all_gesperrt" for t in self.support_tickets)
 
+    def latest_support_decision(self, outcome):
+        return max(
+            (t for t in self.support_tickets if t.outcome == outcome and t.resolved_date),
+            key=lambda t: (t.resolved_date, t.letter_number),
+            default=None,
+        )
+
     @property
     def unlock_days(self):
-        """Сколько дней прошло до UNLOCK (от письма до решения)"""
-        for t in self.support_tickets:
-            if t.outcome == "unlocked" and t.resolved_date and t.sent_date:
-                return (t.resolved_date - t.sent_date).days
-        return None
+        """Сколько дней прошло до последнего UNLOCK (от письма до решения)"""
+        ticket = self.latest_support_decision("unlocked")
+        return (ticket.resolved_date - ticket.sent_date).days if ticket and ticket.sent_date else None
 
     @property
     def all_gesperrt_days(self):
-        """Сколько дней прошло до ALL Gesperrt"""
-        for t in self.support_tickets:
-            if t.outcome == "all_gesperrt" and t.resolved_date and t.sent_date:
-                return (t.resolved_date - t.sent_date).days
-        return None
+        """Сколько дней прошло до последнего ALL Gesperrt"""
+        ticket = self.latest_support_decision("all_gesperrt")
+        return (ticket.resolved_date - ticket.sent_date).days if ticket and ticket.sent_date else None
 
 
 # ============================================================
