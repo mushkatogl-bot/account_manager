@@ -2,6 +2,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from datetime import datetime, date, timedelta
 from calendar import month_name
+from sqlalchemy.orm import selectinload
 
 from app.models import Account, Expense
 from app import db
@@ -24,7 +25,7 @@ def now_msk():
 @bp.route("/accounting")
 @login_required
 def index():
-    accounts = Account.query.filter_by(created_by=current_user.id).all()
+    accounts = Account.query.options(selectinload(Account.email_charge)).filter_by(created_by=current_user.id).all()
     expenses = Expense.query.filter_by(created_by=current_user.id).all()
 
     # ============================================================
@@ -35,8 +36,9 @@ def index():
     # Доход от продаж
     total_sold_income = sum(a.sold_price or 0 for a in sold_accounts)
 
-    # Расход: номера проданных
-    total_sold_cost_accounts = sum(a.effective_cost for a in sold_accounts)
+    # Новые аккаунты со статусом WORK учитывают номер и почту только в WORK.
+    sold_cost_accounts = [a for a in sold_accounts if not (a.is_work and a.email_charge)]
+    total_sold_cost_accounts = sum(a.effective_cost for a in sold_cost_accounts)
 
     # Расход: оплата проданных
     total_sold_payment = sum(a.payment_amount or 0 for a in sold_accounts)
@@ -48,7 +50,8 @@ def index():
     total_manual = total_manual_email + total_manual_proxy + total_manual_other
 
     # Итого по продажам
-    total_sold_expenses = total_sold_cost_accounts + total_sold_payment + total_manual
+    total_sold_email = sum(a.email_cost for a in sold_accounts if not a.is_work)
+    total_sold_expenses = total_sold_cost_accounts + total_sold_payment + total_manual + total_sold_email
     total_sold_profit = total_sold_income - total_sold_expenses
     total_sold_margin = (total_sold_profit / total_sold_income * 100) if total_sold_income > 0 else 0
 
@@ -67,7 +70,8 @@ def index():
     total_work_payment = sum(a.payment_amount or 0 for a in work_accounts)
 
     # Итого по работе
-    total_work_expenses = total_work_cost_accounts + total_work_payment
+    total_work_email = sum(a.email_cost for a in work_accounts)
+    total_work_expenses = total_work_cost_accounts + total_work_payment + total_work_email
     total_work_profit = total_work_income - total_work_expenses
     total_work_margin = (total_work_profit / total_work_income * 100) if total_work_income > 0 else 0
 
@@ -75,11 +79,14 @@ def index():
     # ОБЩИЕ КАРТОЧКИ
     # ============================================================
     # Pending-оплата — общие расходы (не привязаны к продаже/работе)
-    pending_accounts = [a for a in accounts if not a.sold and not a.is_work and a.payment_amount]
+    pending_accounts = [a for a in accounts if not a.sold and not a.is_work]
     total_pending_payment = sum(a.payment_amount or 0 for a in pending_accounts)
+    total_pending_email = sum(a.email_cost for a in pending_accounts)
+    total_pending_numbers = sum(a.effective_cost for a in pending_accounts if a.email_charge)
+    total_pending_expenses = total_pending_payment + total_pending_email + total_pending_numbers
 
     total_income = total_sold_income + total_work_income
-    total_expenses_all = total_sold_expenses + total_work_expenses + total_pending_payment
+    total_expenses_all = total_sold_expenses + total_work_expenses + total_pending_expenses
     total_profit_all = total_income - total_expenses_all
     total_margin_all = (total_profit_all / total_income * 100) if total_income > 0 else 0
 
@@ -136,7 +143,7 @@ def index():
         total_expenses_all=total_expenses_all,
         total_profit_all=total_profit_all,
         total_margin_all=total_margin_all,
-        total_pending_payment=total_pending_payment,
+        total_pending_expenses=total_pending_expenses,
 
         # Месячная разбивка
         sold_months=sold_months,
@@ -159,12 +166,12 @@ def calculate_month_sold(accounts, expenses, year, month):
     """Расчёт продаж за месяц"""
     accs_in_month = [
         a for a in accounts
-        if a.sold and a.sold_price and a.sold_date
+        if a.sold and (a.sold_price or a.email_charge) and a.sold_date
         and (a.sold_date + MSK_OFFSET).year == year
         and (a.sold_date + MSK_OFFSET).month == month
     ]
     income = sum(a.sold_price or 0 for a in accs_in_month)
-    cost_accounts = sum(a.effective_cost for a in accs_in_month)
+    cost_accounts = sum(a.effective_cost for a in accs_in_month if not (a.is_work and a.email_charge))
     payment = sum(a.payment_amount or 0 for a in accs_in_month)
 
     # Ручные расходы за этот месяц
@@ -173,6 +180,7 @@ def calculate_month_sold(accounts, expenses, year, month):
         if e.date and e.date.year == year and e.date.month == month
     ]
     cost_email = sum(e.amount for e in exp_in_month if e.category == "email")
+    cost_email += sum(a.email_cost for a in accs_in_month if not a.is_work)
     cost_proxy = sum(e.amount for e in exp_in_month if e.category == "proxy")
     cost_other = sum(e.amount for e in exp_in_month if e.category == "other")
 
@@ -245,7 +253,8 @@ def calculate_month_work(accounts, year, month):
     cost_accounts = sum(a.effective_cost for a in accs_reg_in_month)
     payment = sum(a.payment_amount or 0 for a in accs_reg_in_month)
 
-    total_exp = cost_accounts + payment
+    cost_email = sum(a.email_cost for a in accs_reg_in_month)
+    total_exp = cost_accounts + payment + cost_email
     profit = income - total_exp
     margin = (profit / income * 100) if income > 0 else 0
 
@@ -256,6 +265,7 @@ def calculate_month_work(accounts, year, month):
         "income": income,
         "cost_accounts": cost_accounts,
         "payment": payment,
+        "cost_email": cost_email,
         "total_exp": total_exp,
         "profit": profit,
         "margin": margin,
@@ -332,7 +342,7 @@ def expense_add():
         flash("Заполни дату, категорию и сумму", "danger")
         return redirect(url_for("accounting.index"))
 
-    if category not in ("email", "proxy", "other"):
+    if category not in ("proxy", "other"):
         flash("Неверная категория", "danger")
         return redirect(url_for("accounting.index"))
 
@@ -378,6 +388,10 @@ def expense_edit(exp_id):
     category = request.form.get("category", "").strip()
     amount_str = request.form.get("amount", "").strip()
     comment = request.form.get("comment", "").strip() or None
+
+    if category not in ("proxy", "other") and not (category == "email" and e.category == "email"):
+        flash("Новые расходы на почту учитываются автоматически", "danger")
+        return redirect(url_for("accounting.index"))
 
     try:
         e.date = datetime.strptime(date_str, "%Y-%m-%d").date()

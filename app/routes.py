@@ -7,7 +7,7 @@ from flask_login import login_required, current_user
 from datetime import datetime
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge
 from app import db
 
 bp = Blueprint("routes", __name__)
@@ -234,9 +234,12 @@ def account_add():
 
     cost_str = request.form.get("cost_amount", "").strip()
     try:
-        cost_amount = float(cost_str) if cost_str else None
+        cost_amount = float(cost_str) if cost_str else 1.0
+        if not isfinite(cost_amount) or cost_amount < 0:
+            raise ValueError
     except ValueError:
-        cost_amount = None
+        flash("Укажите корректную стоимость номера", "danger")
+        return redirect(url_for("routes.index", tab=request.form.get("current_tab", "working")))
 
     a = Account(
         reg_date=reg_date,
@@ -248,6 +251,7 @@ def account_add():
         phone=phone,
         status=status,
         cost_amount=cost_amount,
+        email_charge=AccountEmailCharge(amount=0.50),
         created_by=current_user.id,
     )
 
@@ -434,9 +438,14 @@ def account_edit(acc_id):
     a.comment = request.form.get("comment", "").strip() or None
     cost_str = request.form.get("cost_amount", "").strip()
     try:
-        a.cost_amount = float(cost_str) if cost_str else None
+        if cost_str:
+            cost_amount = float(cost_str)
+            if not isfinite(cost_amount) or cost_amount < 0:
+                raise ValueError
+            a.cost_amount = cost_amount
     except ValueError:
-        a.cost_amount = None
+        flash("Укажите корректную стоимость номера", "danger")
+        return redirect(url_for("routes.index", tab=request.form.get("current_tab", "working")))
 
     # --- Продажа ---
     a.for_sale = request.form.get("for_sale") == "on"
