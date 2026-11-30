@@ -39,7 +39,7 @@
     </header>
     <dl class="af-summary">
         {{ summary_metric('Общий доход', total_income, 'income', 'Продажи + WORK') }}
-        {{ summary_metric('Все расходы', total_expenses_all, 'expense', 'Из них PENDING: −$' ~ ('%.2f'|format(total_pending_payment)) if total_pending_payment > 0 else '') }}
+        {{ summary_metric('Все расходы', total_expenses_all, 'expense', 'Вне продаж и WORK: −$' ~ ('%.2f'|format(total_pending_expenses)) if total_pending_expenses > 0 else '') }}
         {{ summary_metric('Прибыль', total_profit_all, 'profit', 'Маржа: ' ~ ('%.1f'|format(total_margin_all)) ~ '%') }}
     </dl>
 </section>
@@ -65,7 +65,7 @@
             <div class="card-body py-2">
                 <small class="text-muted">💸 Расходы</small>
                 <div class="fs-5 fw-bold text-danger">−${{ '%.2f'|format(total_sold_expenses) }}</div>
-                <small class="text-muted">номера + оплата + ручные</small>
+                <small class="text-muted">номера + почта + оплата + ручные</small>
             </div>
         </div>
     </div>
@@ -157,7 +157,7 @@
             <div class="card-body py-2">
                 <small class="text-muted">💸 Расходы</small>
                 <div class="fs-5 fw-bold text-danger">−${{ '%.2f'|format(total_work_expenses) }}</div>
-                <small class="text-muted">номера + оплата</small>
+                <small class="text-muted">номера + почта + оплата</small>
             </div>
         </div>
     </div>
@@ -193,6 +193,7 @@
                         <th class="text-end">Работал</th>
                         <th class="text-end">🎮 Номера</th>
                         <th class="text-end">💳 Оплата</th>
+                        <th class="text-end">📧 Почты</th>
                         <th class="text-end">💸 Расход</th>
                         <th class="text-end">💰 Доход</th>
                         <th class="text-end">📊 Прибыль</th>
@@ -205,6 +206,7 @@
                         <td class="text-end">{{ m.count }}</td>
                         <td class="text-end text-danger">−${{ '%.2f'|format(m.cost_accounts) }}</td>
                         <td class="text-end text-danger">−${{ '%.2f'|format(m.payment) }}</td>
+                        <td class="text-end text-danger">−${{ '%.2f'|format(m.cost_email) }}</td>
                         <td class="text-end text-danger fw-bold">−${{ '%.2f'|format(m.total_exp) }}</td>
                         <td class="text-end text-success">+${{ '%.2f'|format(m.income) }}</td>
                         <td class="text-end fw-bold {% if m.profit >= 0 %}text-success{% else %}text-danger{% endif %}">
@@ -212,7 +214,7 @@
                         </td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="7" class="text-center text-muted py-2">Нет данных</td></tr>
+                    <tr><td colspan="8" class="text-center text-muted py-2">Нет данных</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -234,7 +236,7 @@
 <div class="tab-content">
     <div class="tab-pane fade show active" id="tab-expenses" role="tabpanel" aria-labelledby="expenses-tab">
         <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center af-journal-tools">
-            <span class="text-muted small">Всего: {{ expenses_list|length }} записей</span>
+            <span class="text-muted small">Ручных записей: {{ expenses_list|length }}. Почта новых аккаунтов учитывается автоматически в сводке.</span>
             <button class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#addExpenseModal">
                 + Добавить расход
             </button>
@@ -331,7 +333,6 @@
           <input type="date" name="date" class="form-control mb-2" required>
           <label class="form-label">Категория <span class="text-danger">*</span></label>
           <select name="category" class="form-select mb-2" required>
-            <option value="email">📧 Почты</option>
             <option value="proxy">🌐 Прокси</option>
             <option value="other">📦 Прочее</option>
           </select>
@@ -362,7 +363,7 @@
           <input type="date" name="date" id="ee_date" class="form-control mb-2" required>
           <label class="form-label">Категория <span class="text-danger">*</span></label>
           <select name="category" id="ee_category" class="form-select mb-2" required>
-            <option value="email">📧 Почты</option>
+            <option value="email" id="legacy-email-expense" hidden disabled>📧 Почты (старый расход)</option>
             <option value="proxy">🌐 Прокси</option>
             <option value="other">📦 Прочее</option>
           </select>
@@ -388,6 +389,8 @@ async function editExpense(id) {
 
     document.getElementById("editExpenseForm").action = `/expenses/${id}/edit`;
     document.getElementById("ee_date").value = data.date;
+    const legacyEmail = document.getElementById("legacy-email-expense");
+    legacyEmail.hidden = legacyEmail.disabled = data.category !== "email";
     document.getElementById("ee_category").value = data.category;
     document.getElementById("ee_amount").value = data.amount;
     document.getElementById("ee_comment").value = data.comment;

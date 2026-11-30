@@ -86,7 +86,8 @@ class Account(db.Model):
     payment_amount = db.Column(db.Float, nullable=True)
 
     # --- Бухгалтерия: стоимость номера ---
-    cost_amount = db.Column(db.Float, nullable=True)  # если NULL → берём $2
+    cost_amount = db.Column(db.Float, nullable=True)  # NULL у старых аккаунтов означает $2
+    email_charge = db.relationship('AccountEmailCharge', uselist=False, cascade='all, delete-orphan')
 
     # --- Pending TOP ---
     pending_since = db.Column(db.DateTime, nullable=True)
@@ -251,6 +252,10 @@ class Account(db.Model):
     def effective_cost(self):
         """Стоимость номера: cost_amount или $2 по умолчанию"""
         return self.cost_amount if self.cost_amount is not None else 2.0
+
+    @property
+    def email_cost(self):
+        return self.email_charge.amount if self.email_charge else 0.0
 
     @property
     def total_earned(self):
@@ -426,8 +431,15 @@ class SupportTicket(db.Model):
 
 
 # ============================================================
-# ЗАРАБОТОК С АККАУНТОВ (WORK)
+# АВТОМАТИЧЕСКИЙ РАСХОД НА ПОЧТУ
 # ============================================================
+class AccountEmailCharge(db.Model):
+    __tablename__ = 'account_email_charges'
+
+    account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'), primary_key=True)
+    amount = db.Column(db.Float, nullable=False)
+
+
 class WorkIncome(db.Model):
     __tablename__ = "work_income"
 
