@@ -28,6 +28,18 @@ def export_support_patterns():
     })
 
 
+@bp.route('/export/support-anamnesis')
+@login_required
+def export_support_anamnesis():
+    from app.support_anamnesis import build_anamnesis
+
+    return Response(build_anamnesis(current_user.id), content_type='text/plain; charset=utf-8', headers={
+        'Content-Disposition': 'attachment; filename="support-anamnesis.txt"',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+    })
+
+
 # ============================================================
 # ГЛАВНАЯ
 # ============================================================
