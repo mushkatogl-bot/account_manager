@@ -149,17 +149,17 @@
                         {% if a.cookies_text %}{{ account_marker('cookie', 'Куки') }}{% endif %}
                         {% if a.has_screens %}{{ account_marker('camera', 'Скрины') }}{% endif %}
                         {% if a.payment_sent %}{{ account_marker('payment', 'Оплата') }}{% endif %}
-                        {% if a.has_unlock %}
-                            {% set days = (a.unlock_days|string ~ 'д') if a.unlock_days is not none else '' %}
-                            {{ account_marker('unlock', 'UNLOCK ' ~ days, days) }}
-                        {% endif %}
-                        {% if a.has_all_gesperrt %}
-                            {% set days = (a.all_gesperrt_days|string ~ 'д') if a.all_gesperrt_days is not none else '' %}
-                            {{ account_marker('blocked', 'ALL Gesperrt ' ~ days, days) }}
-                        {% endif %}
-                        {% if a.first_ticket_date %}
-                            <small class="text-muted" title="Дата первого письма в поддержку">{{ a.first_ticket_date.strftime('%d.%m.%Y') }}</small>
-                        {% endif %}
+                        {% for outcome, icon, label, has_outcome in [
+                            ('unlocked', 'unlock', 'Разблокировка', a.has_unlock),
+                            ('all_gesperrt', 'blocked', 'Блокировка навсегда', a.has_all_gesperrt)
+                        ] if has_outcome %}
+                            {% set ticket = a.latest_support_decision(outcome) %}
+                            {% set days = ((ticket.resolved_date - ticket.sent_date).days|string ~ 'д') if ticket and ticket.sent_date else '' %}
+                            {{ account_marker(icon, label ~ (' · ' ~ days if days else ''), days) }}
+                            {% if ticket %}
+                                <small class="text-muted" title="Дата ответа ТП: {{ label }}">{{ ticket.resolved_date.strftime('%d.%m.%Y') }}</small>
+                            {% endif %}
+                        {% endfor %}
                         </div>
                     </td>
                     <td class="text-center">
