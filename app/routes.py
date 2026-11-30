@@ -1,9 +1,13 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, Response
+from flask import Blueprint, render_template, request, redirect, url_for, flash, Response, session, abort
+from io import BytesIO
+from secrets import compare_digest, token_urlsafe
+from PIL import Image, ImageOps, UnidentifiedImageError
+from sqlalchemy.orm import selectinload
 from flask_login import login_required, current_user
 from datetime import datetime
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar
 from app import db
 
 bp = Blueprint("routes", __name__)
@@ -107,6 +111,8 @@ def index():
     else:
         query = query.order_by(Account.reg_date.desc())
 
+    if tab == 'work':
+        query = query.options(selectinload(Account.work_incomes))
     all_accounts = query.all()
 
     # --- Вкладки (5 штук) ---
@@ -144,6 +150,61 @@ def index():
         work_count=len(work), working_count=len(working), pending_count=len(pending),
         sold_count=len(sold), invalid_count=len(invalid),
     )
+
+
+@bp.app_template_global()
+def avatar_token():
+    if 'avatar_token' not in session:
+        session['avatar_token'] = token_urlsafe(32)
+    return session['avatar_token']
+
+
+@bp.route('/profile/avatar', methods=['GET', 'POST'])
+@login_required
+def profile_avatar():
+    if request.method == 'GET':
+        avatar = current_user.avatar
+        if avatar is None:
+            abort(404)
+        return Response(avatar.image, mimetype='image/webp', headers={
+            'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        })
+
+    request.max_content_length = 2 * 1024 * 1024 + 64 * 1024
+    token = session.get('avatar_token')
+    if not token or not compare_digest(request.form.get('avatar_token', '').encode(), token.encode()):
+        abort(403)
+
+    if request.form.get('remove') == '1':
+        current_user.avatar = None
+        db.session.commit()
+        flash('Аватар удалён', 'success')
+        return redirect(url_for('routes.index'))
+
+    avatar = request.files.get('avatar')
+    raw = avatar.read(2 * 1024 * 1024 + 1) if avatar else b''
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        flash('Выберите изображение размером до 2 МБ', 'danger')
+        return redirect(url_for('routes.index'))
+    try:
+        with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'WEBP', 'GIF')) as source:
+            if source.width * source.height > 16_000_000:
+                raise ValueError('Image dimensions too large')
+            image = ImageOps.exif_transpose(source).convert('RGBA')
+            image.thumbnail((128, 128))
+            output = BytesIO()
+            image.save(output, format='WEBP', quality=85)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        flash('Не удалось открыть изображение. Выберите PNG, JPG, WebP или GIF до 16 мегапикселей.', 'danger')
+        return redirect(url_for('routes.index'))
+
+    if current_user.avatar is None:
+        current_user.avatar = UserAvatar(image=output.getvalue())
+    else:
+        current_user.avatar.image = output.getvalue()
+    db.session.commit()
+    flash('Аватар обновлён', 'success')
+    return redirect(url_for('routes.index'))
 
 
 # ============================================================
@@ -911,7 +972,6 @@ def ticket_delete(ticket_id):
 # ============================================================
 # ВЫГРУЗКА СТАТИСТИКИ В EXCEL
 # ============================================================
-from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter

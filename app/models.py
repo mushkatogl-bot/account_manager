@@ -16,6 +16,14 @@ class User(UserMixin, db.Model):
     can_view_others = db.Column(db.Boolean, default=False)  # видеть чужие аккаунты
     can_edit_others = db.Column(db.Boolean, default=False)  # редактировать чужие
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    avatar = db.relationship('UserAvatar', uselist=False, cascade='all, delete-orphan')
+
+
+class UserAvatar(db.Model):
+    __tablename__ = 'user_avatars'
+
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), primary_key=True)
+    image = db.Column(db.LargeBinary, nullable=False)
 
 
 # ============================================================
