@@ -15,6 +15,7 @@
 <section class="am-hero am-hero-compact" aria-labelledby="account-title">
     <h1 id="account-title" class="mb-0">Account Manager</h1>
     <div class="am-hero-actions">
+        <a class="btn am-btn-export" href="{{ url_for('routes.export_support_patterns') }}" title="Скачать обезличенный отчёт по своим аккаунтам">{{ account_icon('history') }} Анализ разблокировок</a>
         <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#exportModal">
             {{ account_icon('export') }} Выгрузить статистику
         </button>

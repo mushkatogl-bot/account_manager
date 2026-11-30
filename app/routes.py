@@ -13,6 +13,21 @@ from app import db
 bp = Blueprint("routes", __name__)
 
 
+@bp.route('/export/support-patterns')
+@login_required
+def export_support_patterns():
+    from audit_support_patterns import report
+
+    lines = []
+    with db.engine.connect() as conn:
+        report(conn, current_user.username, emit=lambda *parts: lines.append(' '.join(map(str, parts))))
+    return Response('\n'.join(lines) + '\n', content_type='text/plain; charset=utf-8', headers={
+        'Content-Disposition': 'attachment; filename="support-patterns.txt"',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+    })
+
+
 # ============================================================
 # ГЛАВНАЯ
 # ============================================================
