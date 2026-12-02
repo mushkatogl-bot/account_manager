@@ -38,6 +38,24 @@
     {% endfor %}
 </nav>
 
+<section class="am-stats" aria-label="Статистика аккаунтов">
+    <div class="am-stat am-stat-rescued">
+        <span class="am-stat-icon">{{ account_icon('unlock') }}</span>
+        <span><small>Разблокированы</small><strong>{{ rescued_count }}</strong><em>{{ '%.1f'|format(rescued_percent) }}%</em></span>
+    </div>
+    <div class="am-stat am-stat-blocked">
+        <span class="am-stat-icon">{{ account_icon('blocked') }}</span>
+        <span><small>Заблокированы</small><strong>{{ blocked_count }}</strong><em>{{ '%.1f'|format(blocked_percent) }}%</em></span>
+    </div>
+    <div class="am-stat am-stat-total">
+        <span class="am-stat-icon">{{ account_icon('users') }}</span>
+        <span><small>Всего аккаунтов</small><strong>{{ stats_total }}</strong><em>Включая ожидание</em></span>
+    </div>
+    {% if rescued_count or blocked_count %}
+    <div class="am-stat-progress" aria-hidden="true"><span style="width: {{ rescued_percent }}%"></span></div>
+    {% endif %}
+</section>
+
 <section class="am-directory" aria-label="Список аккаунтов">
 <!-- Поиск + фильтры -->
 <form class="row g-2 m-0 am-toolbar" method="get" id="filterForm">
