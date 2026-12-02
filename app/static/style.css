@@ -201,6 +201,27 @@ body { background: var(--am-page); }
 .am-tab-bottom strong { font-size: clamp(1.35rem, 3vw, 2rem); line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .am-tab-bottom > span { color: var(--am-muted); font: .72rem ui-monospace, monospace; }
 
+.am-stats { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; margin-bottom: .85rem; padding: .65rem; border: 1px solid var(--am-line); border-radius: .85rem; background: var(--am-surface); box-shadow: var(--am-shadow); }
+.am-stat { display: flex; align-items: center; gap: .55rem; min-width: 0; padding: .45rem .7rem; border-radius: .65rem; background: var(--am-soft); }
+.am-stat-icon { display: grid; place-items: center; width: 2rem; height: 2rem; flex: none; border-radius: .55rem; background: var(--am-surface); }
+.am-stat-icon .am-icon { width: 1.65rem; height: 1.65rem; }
+.am-stat small, .am-stat strong, .am-stat em { display: block; }
+.am-stat small { color: var(--am-muted); font-size: .68rem; font-weight: 650; overflow-wrap: anywhere; }
+@media (max-width: 575px) {
+    .am-stats { gap: .35rem; padding-inline: .4rem; }
+    .am-stat { flex-direction: column; align-items: flex-start; gap: .25rem; padding-inline: .35rem; }
+}
+.am-stat strong { color: var(--am-ink); font-size: 1.25rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.am-stat em { color: var(--am-muted); font-size: .68rem; font-style: normal; }
+.am-stat-rescued { border-left: 3px solid #2ca988; }
+.am-stat-rescued strong, .am-stat-rescued em { color: #137454; }
+.am-stat-blocked { border-left: 3px solid #db6782; }
+.am-stat-blocked strong, .am-stat-blocked em { color: #b32848; }
+.am-stat-total { border-left: 3px solid #8971e8; }
+.am-stat-progress { position: absolute; right: .65rem; bottom: .28rem; left: .65rem; height: 3px; overflow: hidden; border-radius: 3px; background: #e87571; }
+.am-stat-progress span { display: block; height: 100%; background: #2ca988; }
+[data-bs-theme="dark"] .am-stat-rescued strong, [data-bs-theme="dark"] .am-stat-rescued em { color: #8ae5bf; }
+[data-bs-theme="dark"] .am-stat-blocked strong, [data-bs-theme="dark"] .am-stat-blocked em { color: #ff9bb1; }
 .am-directory { background: var(--am-surface); border: 1px solid var(--am-line); border-radius: 1rem; box-shadow: var(--am-shadow); }
 .am-toolbar { padding: .35rem .8rem .8rem; }
 .am-directory .table-responsive { border-radius: 0 0 1rem 1rem; }

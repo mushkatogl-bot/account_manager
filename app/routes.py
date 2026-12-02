@@ -149,6 +149,14 @@ def index():
     sold    = [a for a in all_accounts if a.is_sold_tab]
     invalid = [a for a in all_accounts if a.is_invalid_tab]
 
+    # --- Краткая статистика по текущей выборке ---
+    rescued_count = len(work) + len(sold) + len(working)
+    blocked_count = len(invalid)
+    stats_total = len(all_accounts)
+    decided_count = rescued_count + blocked_count
+    rescued_percent = (rescued_count / decided_count * 100) if decided_count else 0
+    blocked_percent = (blocked_count / decided_count * 100) if decided_count else 0
+
     # --- Список юзеров ---
     users_for_filter = []
     if can_view_others:
@@ -176,6 +184,9 @@ def index():
         work=work, working=working, pending=pending, sold=sold, invalid=invalid,
         work_count=len(work), working_count=len(working), pending_count=len(pending),
         sold_count=len(sold), invalid_count=len(invalid),
+        rescued_count=rescued_count, blocked_count=blocked_count,
+        stats_total=stats_total, rescued_percent=rescued_percent,
+        blocked_percent=blocked_percent,
     )
 
 
