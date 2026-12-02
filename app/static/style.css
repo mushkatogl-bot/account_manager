@@ -233,6 +233,14 @@ body { background: var(--am-page); }
 .am-table tbody td:first-child { font-variant-numeric: tabular-nums; }
 .am-table .am-email-line { font-weight: 650; }
 .am-table .badge { font-weight: 650; }
+.am-quick-status select { width: auto; max-width: 100%; padding: 0 .1rem; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.am-quick-status select option { background: var(--am-surface); color: var(--am-ink); }
+.am-quick-status select:disabled { opacity: .65; cursor: wait; }
+.am-table > :not(caption) > * > .am-mail-cell { width: 2.75rem; min-width: 2.75rem; padding-inline: .25rem; text-align: center; }
+.am-mail-reply { display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: .5rem; background: transparent; vertical-align: middle; }
+.am-mail-reply .am-icon { width: 1.65rem; height: 1.65rem; }
+.am-mail-reply:hover { background: color-mix(in srgb, #36ae85 18%, transparent); }
+.am-mail-reply:disabled { opacity: .5; }
 .am-directory .form-control, .am-directory .form-select, .am-directory .btn { border-radius: .6rem; }
 .am-nav :focus-visible, .am-tab:focus-visible, .am-hero :focus-visible, .am-directory :focus-visible { outline: 2px solid #8c78ee; outline-offset: 2px; }
 

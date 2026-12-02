@@ -22,6 +22,7 @@
     </div>
 </div>
 <script src="{{ url_for('static', filename='mail-notices.js') }}" defer></script>
+<script src="{{ url_for('static', filename='quick-status.js') }}" defer></script>
 {% macro account_icon(name) -%}
 <svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
 {%- endmacro %}
@@ -123,11 +124,12 @@
 
 <!-- Таблица -->
 <div class="table-responsive" tabindex="0" role="region" aria-label="Таблица аккаунтов">
-    <table class="table table-hover align-middle am-table">
+    <table class="table table-hover align-middle am-table" data-status-csrf="{{ account_status_csrf() }}">
         <thead>
     <tr>
         <th style="width:130px;">Дата регистрации</th>
         <th>Почта</th>
+        <th scope="col" class="am-mail-cell"><span class="visually-hidden">Ответ ТП</span></th>
         <th style="width:140px;">Статус</th>
         {% if tab == 'work' %}<th style="width:130px;">Прибыль</th>{% endif %}
         <th style="width:100px;">Создал</th>
@@ -164,10 +166,25 @@
                             {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
                         </div>
                     </td>
+                    <td class="am-mail-cell">
+                        {% if a.created_by == current_user.id %}
+                        <button type="button" class="am-mail-reply d-none" data-mail-notice="{{ a.id }}" title="Ответ ТП — отметить просмотренным" aria-label="Ответ ТП — отметить просмотренным">{{ account_icon('mail-reply-mint') }}</button>
+                        {% endif %}
+                    </td>
                     <td>
                         <div class="am-account-line">
                             {% set status_icon = status_icons.get(a.status, 'info') %}
+                            {% if can_open %}
+                            <label class="am-status am-status-{{ status_icon }} am-quick-status">
+                                {{ account_icon(status_icon) }}
+                                <select aria-label="Изменить статус {{ a.email }}" data-status-url="{{ url_for('routes.account_quick_status', acc_id=a.id) }}" data-current-status="{{ a.status }}">
+                                    {% if a.status not in account_status_options() %}<option selected disabled>{{ a.status }}</option>{% endif %}
+                                    {% for value in account_status_options() %}<option value="{{ value }}" {% if value == a.status %}selected{% endif %}>{{ value }}</option>{% endfor %}
+                                </select>
+                            </label>
+                            {% else %}
                             <span class="am-status am-status-{{ status_icon }}">{{ account_icon(status_icon) }}{{ a.status }}</span>
+                            {% endif %}
                             {% if a.status == 'Pending TOP' and a.needs_review %}
                                 <span class="badge bg-danger pulse-badge">{{ account_icon('warning') }} ОСТАВЬТЕ ОТЗЫВ</span>
                             {% endif %}
@@ -181,7 +198,6 @@
                     </td>
                     <td>
                         <div class="am-markers">
-                        {% if a.created_by == current_user.id %}<button type="button" class="btn btn-sm btn-outline-success d-none" data-mail-notice="{{ a.id }}" title="Отметить ответ просмотренным">{{ account_icon('mail') }} Ответ ТП</button>{% endif %}
                         {% if a.is_work %}{{ account_marker('work', 'WORK') }}{% endif %}
                         {% if a.tickets_count > 0 %}{{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}{% endif %}
                         {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
@@ -216,7 +232,7 @@
                 {% endfor %}
             {% else %}
                 <tr>
-                    <td colspan="{% if tab == 'work' %}7{% else %}6{% endif %}" class="text-center text-muted py-4">
+                    <td colspan="{% if tab == 'work' %}8{% else %}7{% endif %}" class="text-center text-muted py-4">
                         Пока нет аккаунтов в этой вкладке
                     </td>
                 </tr>
