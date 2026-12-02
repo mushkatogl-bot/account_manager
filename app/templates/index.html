@@ -1,5 +1,27 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="modal fade" id="mailNoticeModal" tabindex="-1" aria-labelledby="mail-notice-title" data-csrf="{{ mail_csrf() }}">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="mail-notice-title">Уведомления с Android</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <p>Вставь в Mail Probe адрес этого сайта и ключ. Один ключ можно использовать на своих телефонах. Новый ключ отключает старый.</p>
+                <p class="small text-muted">Ищем префикс «[Kleinanzeigen] Betreff:» в уведомлениях GMX и WEB.DE. Значок «Ответ ТП» — подсказка проверить почту, а не подтверждение отправителя. Нажми на значок, чтобы отметить ответ просмотренным.</p>
+                <label for="mailDeviceKey" class="form-label">Ключ подключения</label>
+                <input type="text" id="mailDeviceKey" class="form-control" readonly autocomplete="off" placeholder="Показывается только при создании">
+                <div id="mailKeyStatus" class="form-text" role="status"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-danger" data-mail-key="revoke">Отозвать ключ</button>
+                <button type="button" class="btn btn-primary" data-mail-key="create">Создать ключ</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="{{ url_for('static', filename='mail-notices.js') }}" defer></script>
 {% macro account_icon(name) -%}
 <svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
 {%- endmacro %}
@@ -15,6 +37,7 @@
 <section class="am-hero am-hero-compact" aria-labelledby="account-title">
     <h1 id="account-title" class="mb-0">Account Manager</h1>
     <div class="am-hero-actions">
+        <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#mailNoticeModal">{{ account_icon('mail') }} Уведомления с телефона</button>
         <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addModal">
             {{ account_icon('add') }} Добавить аккаунт
         </button>
@@ -158,6 +181,7 @@
                     </td>
                     <td>
                         <div class="am-markers">
+                        {% if a.created_by == current_user.id %}<button type="button" class="btn btn-sm btn-outline-success d-none" data-mail-notice="{{ a.id }}" title="Отметить ответ просмотренным">{{ account_icon('mail') }} Ответ ТП</button>{% endif %}
                         {% if a.is_work %}{{ account_marker('work', 'WORK') }}{% endif %}
                         {% if a.tickets_count > 0 %}{{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}{% endif %}
                         {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
