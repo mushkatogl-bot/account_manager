@@ -12,6 +12,78 @@ from app import db
 
 bp = Blueprint("routes", __name__)
 
+ACCOUNT_STATUSES = (
+    "online", "Gesperrt", "TOP online", "unloc online", "online Loshung",
+    "Pending TOP", "Anmelden", "ALL gesperrt", "SALE",
+)
+
+
+@bp.app_template_global()
+def account_status_options():
+    return ACCOUNT_STATUSES
+
+
+@bp.app_template_global()
+def account_status_csrf():
+    if 'account_status_csrf' not in session:
+        session['account_status_csrf'] = token_urlsafe(32)
+    return session['account_status_csrf']
+
+
+def _apply_account_status(account, old_status):
+    if account.status == "Pending TOP" and old_status != "Pending TOP":
+        account.pending_since = datetime.utcnow()
+    elif account.status != "Pending TOP":
+        account.pending_since = None
+
+    account.sold = account.status == "SALE"
+    if account.sold:
+        if not account.sold_date:
+            account.sold_date = datetime.utcnow()
+    else:
+        account.sold_date = None
+
+
+def _record_status_change(account, old_status):
+    if old_status != account.status:
+        db.session.add(StatusHistory(
+            account_id=account.id,
+            old_status=old_status,
+            new_status=account.status,
+            changed_by=current_user.id,
+            changed_by_username=current_user.username,
+        ))
+
+
+@bp.post('/account/<int:acc_id>/status')
+@login_required
+def account_quick_status(acc_id):
+    token = session.get('account_status_csrf')
+    if not token or not compare_digest(request.headers.get('X-Status-CSRF', '').encode(), token.encode()):
+        abort(403)
+    account = Account.query.get_or_404(acc_id)
+    if account.created_by != current_user.id and not (
+        current_user.role == 'admin' or (current_user.can_view_others and current_user.can_edit_others)
+    ):
+        abort(403)
+
+    new_status = request.form.get('status')
+    if new_status not in ACCOUNT_STATUSES:
+        return {'error': 'invalid_status'}, 400
+    old_status = account.status
+    if new_status == old_status:
+        return '', 204
+
+    account.status = new_status
+    _apply_account_status(account, old_status)
+    _record_status_change(account, old_status)
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username, action='edit_account',
+        target=account.email, details=f'Статус: {old_status} → {new_status}',
+    ))
+    db.session.commit()
+    return '', 204
+
 
 @bp.route('/export/support-patterns')
 @login_required
@@ -493,19 +565,7 @@ def account_edit(acc_id):
     except ValueError:
         a.sold_price = None
 
-    # Логика при смене статуса
-    if a.status == "Pending TOP" and old_status != "Pending TOP":
-        a.pending_since = datetime.utcnow()
-    elif a.status != "Pending TOP":
-        a.pending_since = None
-
-    if a.status == "SALE":
-        a.sold = True
-        if not a.sold_date:
-            a.sold_date = datetime.utcnow()
-    else:
-        a.sold = False
-        a.sold_date = None
+    _apply_account_status(a, old_status)
 
     # --- Support (простые поля) ---
     a.is_on_pc = request.form.get("is_on_pc") == "on"
@@ -542,16 +602,7 @@ def account_edit(acc_id):
         cookies = request.form["cookies_text"].strip()
         a.cookies_text = cookies if cookies else None
 
-    # --- История статусов ---
-    if old_status != a.status:
-        history = StatusHistory(
-            account_id=a.id,
-            old_status=old_status,
-            new_status=a.status,
-            changed_by=current_user.id,
-            changed_by_username=current_user.username,
-        )
-        db.session.add(history)
+    _record_status_change(a, old_status)
 
     db.session.commit()
 

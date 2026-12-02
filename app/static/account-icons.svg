@@ -64,6 +64,16 @@
     <rect x="6" y="2.5" width="12" height="19" rx="3" fill="#b9d0ff" stroke="#474e9b" stroke-width="1.6"/>
     <path d="M11 6h2m-3 11.5h4" stroke="#474e9b" stroke-width="1.8" stroke-linecap="round"/>
   </symbol>
+  <symbol id="mail-reply-mint" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#a9ebd0" stroke="#226a58" stroke-width="1.6"/>
+    <path d="m4 7 8 6 8-6" fill="none" stroke="#226a58" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="19.5" cy="5" r="3" fill="#fcd68a" stroke="#88542e" stroke-width="1.2"/>
+  </symbol>
+  <symbol id="mail-reply-blue" viewBox="0 0 24 24">
+    <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#a7ddff" stroke="#225e91" stroke-width="1.6"/>
+    <path d="m4 7 8 6 8-6" fill="none" stroke="#225e91" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="19.5" cy="5" r="3" fill="#b7baff" stroke="#48459b" stroke-width="1.2"/>
+  </symbol>
   <symbol id="mail" viewBox="0 0 24 24">
     <rect x="3" y="5" width="18" height="14" rx="2.5" fill="#dfc6fc" stroke="#784a9a" stroke-width="1.6"/>
     <path d="m4 7 8 6 8-6" fill="none" stroke="#784a9a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
