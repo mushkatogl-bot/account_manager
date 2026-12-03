@@ -199,7 +199,13 @@
                     <td>
                         <div class="am-markers">
                         {% if a.is_work %}{{ account_marker('work', 'WORK') }}{% endif %}
-                        {% if a.tickets_count > 0 %}{{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}{% endif %}
+                        {% if a.tickets_count > 0 %}
+                            {% set sent_date = a.first_ticket_date %}
+                            <span class="d-inline-flex align-items-center gap-1">
+                                {{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}
+                                {% if sent_date %}<time class="small text-muted" datetime="{{ sent_date.isoformat() }}" title="Дата отправки первого письма в ТП" aria-label="Дата отправки первого письма в ТП: {{ sent_date.strftime('%d.%m.%Y') }}">{{ sent_date.strftime('%d.%m.%Y') }}</time>{% endif %}
+                            </span>
+                        {% endif %}
                         {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
                         {% if a.cookies_text %}{{ account_marker('cookie', 'Куки') }}{% endif %}
                         {% if a.has_screens %}{{ account_marker('camera', 'Скрины') }}{% endif %}
