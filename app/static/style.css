@@ -190,6 +190,8 @@ body { background: var(--am-page); }
 }
 .am-status .am-icon { width: 1.45rem; height: 1.45rem; }
 .am-status-online { --am-status-color: #42b47d; }
+.am-status-online-ok { background: #168446; color: #fff; }
+[data-bs-theme="dark"] .am-status-online-ok { background: #168446; color: #fff; }
 .am-status-top { --am-status-color: #a96ee7; }
 .am-status-pending { --am-status-color: #e7a842; }
 .am-status-locked { --am-status-color: #d8719c; }
