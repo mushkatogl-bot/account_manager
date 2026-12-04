@@ -30,7 +30,7 @@
 <span class="am-marker{% if name == 'unlock' %} am-marker-unlock{% elif name == 'blocked' %} am-marker-blocked{% endif %}" role="img" aria-label="{{ label }}" title="{{ label }}">{{ account_icon(name) }}{% if suffix %}<span class="am-marker-suffix" aria-hidden="true">{{ suffix }}</span>{% endif %}</span>
 {%- endmacro %}
 {% set status_icons = {
-    'TOP online': 'top', 'online': 'online', 'Gesperrt': 'locked',
+    'TOP online': 'top', 'online': 'online', 'online OK': 'online-ok', 'Gesperrt': 'locked',
     'unloc online': 'unlock', 'online Loshung': 'removed', 'Pending TOP': 'pending',
     'Anmelden': 'login', 'ALL gesperrt': 'blocked', 'SALE': 'sale'
 } %}
@@ -360,6 +360,7 @@
               <label class="form-label" for="add_status">{{ account_icon('info') }} Статус</label>
               <select name="status" id="add_status" class="form-select">
                 <option value="online">online</option>
+                <option value="online OK">online OK</option>
                 <option value="Gesperrt">Gesperrt</option>
                 <option value="TOP online">TOP online</option>
                 <option value="unloc online">unloc online</option>
@@ -441,6 +442,7 @@
               <label class="form-label">Статус</label>
               <select name="status" id="e_status" class="form-select">
                 <option value="online">online</option>
+                <option value="online OK">online OK</option>
                 <option value="Gesperrt">Gesperrt</option>
                 <option value="TOP online">TOP online</option>
                 <option value="unloc online">unloc online</option>
@@ -666,6 +668,10 @@
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="online" id="exp_online">
                 <label class="form-check-label" for="exp_online">online</label>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="status" value="online OK" id="exp_online_ok">
+                <label class="form-check-label" for="exp_online_ok">online OK</label>
               </div>
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="Gesperrt" id="exp_gesperrt">
@@ -1527,7 +1533,7 @@ async function deleteWorkIncome(incomeId, accId, button) {
           <label class="form-label fw-bold">{{ account_icon('history') }} Статусы</label>
           <div class="row mb-3">
             <div class="col-md-6">
-              {% for s in ['online', 'Gesperrt', 'TOP online', 'unloc online', 'online Loshung'] %}
+              {% for s in ['online', 'online OK', 'Gesperrt', 'TOP online', 'unloc online', 'online Loshung'] %}
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="{{ s }}"
                        id="fstatus_{{ loop.index }}" {% if s in filter_statuses %}checked{% endif %}>

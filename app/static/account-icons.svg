@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="online-ok" viewBox="0 0 24 24">
+    <rect x="3" y="3" width="18" height="18" rx="5" fill="#a7ebce" stroke="#226a58" stroke-width="1.6"/>
+    <path d="m7.5 12 3 3 6-6" fill="none" stroke="#226a58" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
   <symbol id="online" viewBox="0 0 24 24">
     <circle cx="12" cy="12" r="9" fill="#a5f1c6" stroke="#267653" stroke-width="1.6"/>
     <path d="m8 12 2.7 2.8 5.3-5.6" fill="none" stroke="#205f44" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>

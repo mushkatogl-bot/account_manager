@@ -177,7 +177,7 @@ class Account(db.Model):
             return "invalid"
 
         # 4. В работе — топовые
-        if self.status in ("unloc online", "TOP online", "Pending TOP"):
+        if self.status in ("unloc online", "TOP online", "Pending TOP", "online OK"):
             return "working"
 
         # 5. Всё остальное — pending
