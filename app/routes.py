@@ -7,7 +7,7 @@ from flask_login import login_required, current_user
 from datetime import datetime
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration
 from app import db
 
 bp = Blueprint("routes", __name__)
@@ -210,6 +210,7 @@ def index():
     else:
         query = query.order_by(Account.reg_date.desc())
 
+    query = query.options(selectinload(Account.active_from_registration))
     if tab == 'work':
         query = query.options(selectinload(Account.work_incomes))
     all_accounts = query.all()
@@ -373,6 +374,8 @@ def account_add():
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
     a.is_top = request.form.get("is_top") == "on"
+    if request.form.get('active_from_registration') == 'on':
+        a.active_from_registration = ActiveFromRegistration()
 
     # --- Работа ---
     a.is_work = request.form.get("is_work") == "on"
@@ -489,6 +492,7 @@ def account_json(acc_id):
         "device_android": a.device_android,
         "device_iphone11": a.device_iphone11,
         "device_iphone15": a.device_iphone15,
+        "active_from_registration": a.active_from_registration is not None,
         "tickets": [
             {
                 "id": t.id,
@@ -578,6 +582,11 @@ def account_edit(acc_id):
 
     # --- ТОП ---
     a.is_top = request.form.get("is_top") == "on"
+    if request.form.get('active_from_registration') == 'on':
+        if a.active_from_registration is None:
+            a.active_from_registration = ActiveFromRegistration()
+    else:
+        a.active_from_registration = None
 
     # --- Работа ---
     old_is_work = a.is_work
