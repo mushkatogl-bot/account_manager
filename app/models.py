@@ -88,6 +88,7 @@ class Account(db.Model):
     # --- Бухгалтерия: стоимость номера ---
     cost_amount = db.Column(db.Float, nullable=True)  # NULL у старых аккаунтов означает $2
     email_charge = db.relationship('AccountEmailCharge', uselist=False, cascade='all, delete-orphan')
+    active_from_registration = db.relationship('ActiveFromRegistration', uselist=False, cascade='all, delete-orphan')
 
     # --- Pending TOP ---
     pending_since = db.Column(db.DateTime, nullable=True)
@@ -434,8 +435,14 @@ class SupportTicket(db.Model):
 
 
 # ============================================================
-# АВТОМАТИЧЕСКИЙ РАСХОД НА ПОЧТУ
+# ОТМЕТКА «ЛЬЁТ С РЕГИСТРАЦИИ»
 # ============================================================
+class ActiveFromRegistration(db.Model):
+    __tablename__ = 'active_from_registration'
+
+    account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'), primary_key=True)
+
+
 class AccountEmailCharge(db.Model):
     __tablename__ = 'account_email_charges'
 

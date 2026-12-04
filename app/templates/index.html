@@ -164,6 +164,7 @@
                             {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
                             {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
                             {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
+                            {% if a.active_from_registration %}{{ account_marker('active-from-registration', 'Льёт с реги') }}{% endif %}
                         </div>
                     </td>
                     <td class="am-mail-cell">
@@ -353,6 +354,10 @@
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="is_on_pc" id="add_is_on_pc">
                 <label class="form-check-label" for="add_is_on_pc">{{ account_icon('pc') }} на ПК</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="active_from_registration" id="add_active_from_registration">
+                <label class="form-check-label" for="add_active_from_registration">{{ account_icon('active-from-registration') }} Льёт с реги</label>
               </div>
             </div>
 
@@ -571,6 +576,10 @@
               <div class="form-check form-check-inline">
                 <input class="form-check-input" type="checkbox" name="is_on_pc" id="e_is_on_pc">
                 <label class="form-check-label" for="e_is_on_pc">{{ account_icon('pc') }} на ПК</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="active_from_registration" id="e_active_from_registration">
+                <label class="form-check-label" for="e_active_from_registration">{{ account_icon('active-from-registration') }} Льёт с реги</label>
               </div>
             </div>
 
@@ -942,6 +951,7 @@ async function openAccount(id) {
     document.getElementById("e_device_android").checked = data.device_android;
     document.getElementById("e_device_iphone11").checked = data.device_iphone11;
     document.getElementById("e_device_iphone15").checked = data.device_iphone15;
+    document.getElementById("e_active_from_registration").checked = data.active_from_registration;
 
     document.getElementById("e_for_sale").checked = data.for_sale;
     document.getElementById("e_sold_price").value = data.sold_price;
