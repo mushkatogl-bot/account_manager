@@ -196,6 +196,8 @@ body { background: var(--am-page); }
 .am-status-pending { --am-status-color: #e7a842; }
 .am-status-locked { --am-status-color: #d8719c; }
 .am-status-unlock { --am-status-color: #54aade; }
+.am-status-unlock-sms { background: #ffe18a; color: #503700; }
+[data-bs-theme="dark"] .am-status-unlock-sms { background: #ffe18a; color: #503700; }
 .am-status-removed { --am-status-color: #54b9ac; }
 .am-status-blocked { --am-status-color: #e87571; }
 .am-status-sale { --am-status-color: #8278ee; }

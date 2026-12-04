@@ -31,7 +31,7 @@
 {%- endmacro %}
 {% set status_icons = {
     'TOP online': 'top', 'online': 'online', 'online OK': 'online-ok', 'Gesperrt': 'locked',
-    'unloc online': 'unlock', 'online Loshung': 'removed', 'Pending TOP': 'pending',
+    'unloc online': 'unlock', 'unloc online SMS': 'unlock-sms', 'online Loshung': 'removed', 'Pending TOP': 'pending',
     'Anmelden': 'login', 'ALL gesperrt': 'blocked', 'SALE': 'sale'
 } %}
 
@@ -364,6 +364,7 @@
                 <option value="Gesperrt">Gesperrt</option>
                 <option value="TOP online">TOP online</option>
                 <option value="unloc online">unloc online</option>
+                <option value="unloc online SMS">unloc online SMS</option>
                 <option value="online Loshung">online Loshung</option>
                 <option value="Pending TOP">Pending TOP</option>
                 <option value="Anmelden">Anmelden</option>
@@ -446,6 +447,7 @@
                 <option value="Gesperrt">Gesperrt</option>
                 <option value="TOP online">TOP online</option>
                 <option value="unloc online">unloc online</option>
+                <option value="unloc online SMS">unloc online SMS</option>
                 <option value="online Loshung">online Loshung</option>
                 <option value="Pending TOP">Pending TOP</option>
                 <option value="Anmelden">Anmelden</option>
@@ -694,6 +696,10 @@
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="unloc online" id="exp_unloc">
                 <label class="form-check-label" for="exp_unloc">unloc online</label>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" name="status" value="unloc online SMS" id="exp_unloc_sms">
+                <label class="form-check-label" for="exp_unloc_sms">unloc online SMS</label>
               </div>
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="Anmelden" id="exp_anmelden">
@@ -1533,7 +1539,7 @@ async function deleteWorkIncome(incomeId, accId, button) {
           <label class="form-label fw-bold">{{ account_icon('history') }} Статусы</label>
           <div class="row mb-3">
             <div class="col-md-6">
-              {% for s in ['online', 'online OK', 'Gesperrt', 'TOP online', 'unloc online', 'online Loshung'] %}
+              {% for s in ['online', 'online OK', 'Gesperrt', 'TOP online', 'unloc online', 'unloc online SMS', 'online Loshung'] %}
               <div class="form-check">
                 <input class="form-check-input" type="checkbox" name="status" value="{{ s }}"
                        id="fstatus_{{ loop.index }}" {% if s in filter_statuses %}checked{% endif %}>
