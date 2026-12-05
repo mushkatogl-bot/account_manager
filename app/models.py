@@ -49,6 +49,7 @@ class Account(db.Model):
 
     # --- ТОП-плашка ---
     is_top = db.Column(db.Boolean, default=False)
+    reliability_badge = db.relationship('ReliabilityBadge', uselist=False, cascade='all, delete-orphan')
 
     # --- Куки ---
     cookies_text = db.Column(db.Text, nullable=True)
@@ -435,6 +436,14 @@ class SupportTicket(db.Model):
 # ============================================================
 # ОТМЕТКА «ЛЬЁТ С РЕГИСТРАЦИИ»
 # ============================================================
+class ReliabilityBadge(db.Model):
+    __tablename__ = 'reliability_badges'
+
+    account_id = db.Column(db.Integer, db.ForeignKey('accounts.id'), primary_key=True)
+    very_reliable = db.Column(db.Boolean, nullable=False, default=False)
+    especially_reliable = db.Column(db.Boolean, nullable=False, default=False)
+
+
 class ActiveFromRegistration(db.Model):
     __tablename__ = 'active_from_registration'
 

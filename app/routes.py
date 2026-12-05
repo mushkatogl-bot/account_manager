@@ -7,7 +7,7 @@ from flask_login import login_required, current_user
 from datetime import datetime
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge
 from app import db
 
 bp = Blueprint("routes", __name__)
@@ -39,6 +39,18 @@ def account_status_csrf():
     if 'account_status_csrf' not in session:
         session['account_status_csrf'] = token_urlsafe(32)
     return session['account_status_csrf']
+
+
+def _update_reliability_badges(account):
+    very = request.form.get('very_reliable') == 'on'
+    especially = request.form.get('especially_reliable') == 'on'
+    if very or especially:
+        if account.reliability_badge is None:
+            account.reliability_badge = ReliabilityBadge()
+        account.reliability_badge.very_reliable = very
+        account.reliability_badge.especially_reliable = especially
+    else:
+        account.reliability_badge = None
 
 
 def _apply_account_status(account, old_status):
@@ -221,7 +233,7 @@ def index():
     else:
         query = query.order_by(Account.reg_date.desc())
 
-    query = query.options(selectinload(Account.active_from_registration))
+    query = query.options(selectinload(Account.active_from_registration), selectinload(Account.reliability_badge))
     if tab == 'work':
         query = query.options(selectinload(Account.work_incomes))
     all_accounts = query.all()
@@ -385,6 +397,7 @@ def account_add():
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
     a.is_top = request.form.get("is_top") == "on"
+    _update_reliability_badges(a)
     if request.form.get('active_from_registration') == 'on':
         a.active_from_registration = ActiveFromRegistration()
 
@@ -488,6 +501,8 @@ def account_json(acc_id):
         "phone": a.phone or "",
         "status": a.status or "online",
         "is_top": a.is_top,
+        "very_reliable": bool(a.reliability_badge and a.reliability_badge.very_reliable),
+        "especially_reliable": bool(a.reliability_badge and a.reliability_badge.especially_reliable),
         "for_sale": a.for_sale,
         "sold": a.sold,
         "sold_price": a.sold_price or "",
@@ -593,6 +608,7 @@ def account_edit(acc_id):
 
     # --- ТОП ---
     a.is_top = request.form.get("is_top") == "on"
+    _update_reliability_badges(a)
     if request.form.get('active_from_registration') == 'on':
         if a.active_from_registration is None:
             a.active_from_registration = ActiveFromRegistration()

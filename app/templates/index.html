@@ -23,6 +23,7 @@
 </div>
 <script src="{{ url_for('static', filename='mail-notices.js') }}" defer></script>
 <script src="{{ url_for('static', filename='quick-status.js') }}" defer></script>
+<script src="{{ url_for('static', filename='review-countdown.js') }}" defer></script>
 {% macro account_icon(name) -%}
 <svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
 {%- endmacro %}
@@ -159,6 +160,8 @@
                     <td>
                         <div class="am-account-line">
                             {% if a.is_top %}{{ account_marker('top', 'ТОП') }}{% endif %}
+                            {% if a.reliability_badge and a.reliability_badge.very_reliable %}<span class="am-reliability-badge" title="Sehr zuverlässig"><span aria-hidden="true">👍</span> Sehr zuverlässig</span>{% endif %}
+                            {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
                             {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
                             {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
@@ -190,7 +193,7 @@
                                 {% if a.needs_review %}
                                     <span class="badge bg-danger pulse-badge">{{ account_icon('warning') }} ОСТАВЬТЕ ОТЗЫВ</span>
                                 {% elif a.review_time_left_seconds is not none %}
-                                    <span class="am-review-wait" title="24 часа с момента добавления комментария">{{ account_icon('pending') }} Пока нет отзыва · {{ a.review_time_left_seconds|review_time }}</span>
+                                    <span class="am-review-wait" data-review-seconds="{{ a.review_time_left_seconds }}" title="24 часа с момента добавления комментария">{{ account_icon('pending') }} <span data-review-countdown>{{ a.review_time_left_seconds|review_time }}</span></span>
                                 {% else %}
                                     <span class="am-review-wait">{{ account_icon('pending') }} Пока нет отзыва</span>
                                 {% endif %}
@@ -393,6 +396,14 @@
                   {{ account_icon('top') }} ТОП-аккаунт
                 </label>
               </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="very_reliable" id="add_very_reliable">
+                <label class="form-check-label" for="add_very_reliable"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="especially_reliable" id="add_especially_reliable">
+                <label class="form-check-label" for="add_especially_reliable"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+              </div>
             </div>
           </div>
         </div>
@@ -475,6 +486,14 @@
                 <label class="form-check-label" for="e_is_top" style="color:#7d3cff; font-weight:bold;">
                   {{ account_icon('top') }} ТОП-аккаунт
                 </label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="very_reliable" id="e_very_reliable">
+                <label class="form-check-label" for="e_very_reliable"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="especially_reliable" id="e_especially_reliable">
+                <label class="form-check-label" for="e_especially_reliable"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
               </div>
             </div>
 
@@ -946,6 +965,8 @@ async function openAccount(id) {
     }
 
     document.getElementById("e_is_top").checked = data.is_top;
+    document.getElementById("e_very_reliable").checked = data.very_reliable;
+    document.getElementById("e_especially_reliable").checked = data.especially_reliable;
     document.getElementById("e_payment_sent").checked = data.payment_sent;
     document.getElementById("e_is_on_pc").checked = data.is_on_pc;
 

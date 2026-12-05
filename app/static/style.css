@@ -240,6 +240,10 @@ body { background: var(--am-page); }
 .am-table tbody td:first-child { font-variant-numeric: tabular-nums; }
 .am-table .am-email-line { font-weight: 650; }
 .am-table .badge { font-weight: 650; }
+.am-reliability-badge { display: inline-flex; align-items: center; gap: .25rem; padding: .18rem .4rem; border-radius: .35rem; background: #e4d7ff; color: #382066; font-size: .75rem; font-weight: 650; white-space: nowrap; }
+.am-reliability-special { background: #dfcfff; color: #3e2174; }
+[data-bs-theme="dark"] .am-reliability-badge { background: #58427f; color: #f3edff; }
+[data-bs-theme="dark"] .am-reliability-special { background: #68479a; color: #fff; }
 .am-quick-status select { width: auto; max-width: 100%; padding: 0 .1rem; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .am-quick-status select option { background: var(--am-surface); color: var(--am-ink); }
 .am-quick-status select:disabled { opacity: .65; cursor: wait; }
