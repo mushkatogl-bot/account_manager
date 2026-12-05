@@ -192,6 +192,9 @@ body { background: var(--am-page); }
 .am-status-online { --am-status-color: #42b47d; }
 .am-status-online-ok { background: #168446; color: #fff; }
 [data-bs-theme="dark"] .am-status-online-ok { background: #168446; color: #fff; }
+.am-review-wait { display: inline-flex; align-items: center; gap: .18rem; padding: .18rem .4rem; border-radius: .45rem; color: #8a6413; background: #fff3c4; font-size: .73rem; font-weight: 650; white-space: nowrap; }
+.am-review-wait .am-icon { width: 1.05rem; height: 1.05rem; }
+[data-bs-theme="dark"] .am-review-wait { color: #ffe59a; background: #574719; }
 .am-status-top { --am-status-color: #a96ee7; }
 .am-status-pending { --am-status-color: #e7a842; }
 .am-status-locked { --am-status-color: #d8719c; }
