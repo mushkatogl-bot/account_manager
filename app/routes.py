@@ -23,6 +23,17 @@ def account_status_options():
     return ACCOUNT_STATUSES
 
 
+@bp.app_template_filter('review_time')
+def format_review_time(seconds):
+    if seconds is None:
+        return ''
+    minutes_total = (max(0, int(seconds)) + 59) // 60
+    hours, minutes = divmod(minutes_total, 60)
+    if hours:
+        return f'{hours} ч {minutes:02d} мин'
+    return f'{minutes} мин'
+
+
 @bp.app_template_global()
 def account_status_csrf():
     if 'account_status_csrf' not in session:

@@ -186,8 +186,14 @@
                             {% else %}
                             <span class="am-status am-status-{{ status_icon }}">{{ account_icon(status_icon) }}{{ a.status }}</span>
                             {% endif %}
-                            {% if a.status == 'Pending TOP' and a.needs_review %}
-                                <span class="badge bg-danger pulse-badge">{{ account_icon('warning') }} ОСТАВЬТЕ ОТЗЫВ</span>
+                            {% if a.status == 'Pending TOP' %}
+                                {% if a.needs_review %}
+                                    <span class="badge bg-danger pulse-badge">{{ account_icon('warning') }} ОСТАВЬТЕ ОТЗЫВ</span>
+                                {% elif a.review_time_left_seconds is not none %}
+                                    <span class="am-review-wait" title="24 часа с момента добавления комментария">{{ account_icon('pending') }} Пока нет отзыва · {{ a.review_time_left_seconds|review_time }}</span>
+                                {% else %}
+                                    <span class="am-review-wait">{{ account_icon('pending') }} Пока нет отзыва</span>
+                                {% endif %}
                             {% endif %}
                         </div>
                     </td>

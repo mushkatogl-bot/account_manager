@@ -1,6 +1,7 @@
 from app import db
 from flask_login import UserMixin
 from datetime import datetime, timedelta
+from math import ceil
 
 
 # ============================================================
@@ -208,31 +209,26 @@ class Account(db.Model):
     # ПОДСВЕТКА PENDING TOP (ОСТАВЬТЕ ОТЗЫВ)
     # ============================================================
     @property
-    def needs_review(self):
-        """
-        True если:
-        - статус Pending TOP
-        - есть хотя бы одна отписка
-        - с момента САМОЙ СВЕЖЕЙ отписки прошло ≥ 24 часа
-        """
-        if self.status != "Pending TOP":
-            return False
-
-        if not self.unsubscribes:
-            return False
-
-        # Для напоминания используем момент создания записи: именно тогда
-        # комментарий был добавлен в систему. Дата/время формы могут быть
-        # внесены задним числом и не должны сдвигать 24-часовой таймер.
-        latest = max(
+    def _latest_unsubscribe_created_at(self):
+        return max(
             (u.created_at for u in self.unsubscribes if u.created_at),
             default=None,
         )
-        if latest is None:
-            return False
 
-        delta = datetime.utcnow() - latest
-        return delta.total_seconds() >= 24 * 3600
+    @property
+    def review_time_left_seconds(self):
+        """Сколько секунд до напоминания «ОСТАВЬТЕ ОТЗЫВ»."""
+        if self.status != "Pending TOP":
+            return None
+        latest = self._latest_unsubscribe_created_at
+        if latest is None:
+            return None
+        return max(0, ceil(24 * 3600 - (datetime.utcnow() - latest).total_seconds()))
+
+    @property
+    def needs_review(self):
+        """True, когда после добавления последней отписки прошло 24 часа."""
+        return self.review_time_left_seconds == 0
 
     # ============================================================
     # ВСПОМОГАТЕЛЬНЫЕ СВОЙСТВА (для тултипа)
