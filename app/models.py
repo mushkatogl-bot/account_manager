@@ -1,6 +1,6 @@
 from app import db
 from flask_login import UserMixin
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 # ============================================================
@@ -221,12 +221,13 @@ class Account(db.Model):
         if not self.unsubscribes:
             return False
 
-        latest = None
-        for u in self.unsubscribes:
-            dt = u.datetime_full
-            if dt and (latest is None or dt > latest):
-                latest = dt
-
+        # Для напоминания используем момент создания записи: именно тогда
+        # комментарий был добавлен в систему. Дата/время формы могут быть
+        # внесены задним числом и не должны сдвигать 24-часовой таймер.
+        latest = max(
+            (u.created_at for u in self.unsubscribes if u.created_at),
+            default=None,
+        )
         if latest is None:
             return False
 
@@ -340,19 +341,20 @@ class Unsubscribe(db.Model):
 
     @property
     def datetime_full(self):
-        """Дата + время отписки в виде datetime (UTC)"""
+        """Момент отписки в UTC; если время не указано, берём время создания записи."""
         if not self.date:
-            return None
+            return self.created_at
         if self.time:
             try:
-                h, m = self.time.split(":")
+                h, m = self.time.split(":")[:2]
+                # Форма вводит московское локальное время; храним сравнение в UTC.
                 return datetime(
                     self.date.year, self.date.month, self.date.day,
                     int(h), int(m),
-                )
+                ) - timedelta(hours=3)
             except (ValueError, AttributeError):
                 pass
-        return datetime(self.date.year, self.date.month, self.date.day)
+        return self.created_at if self.created_at else datetime(self.date.year, self.date.month, self.date.day)
 
 
 # ============================================================
