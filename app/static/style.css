@@ -106,6 +106,16 @@ body { background: var(--am-page); }
 .am-profile { display: inline-flex; align-items: center; gap: .25rem; }
 .am-avatar { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; overflow: hidden; border-radius: 50%; color: #17142e; background: #b9a7ff; font-weight: 800; }
 .am-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.am-shop-price { width: 7rem; }
+.am-shop-saved { transition: background .25s; background: color-mix(in srgb, #2ca988 22%, transparent); }
+.am-shop-state { display: inline-flex; align-items: center; gap: .2rem; font-size: .72rem; font-weight: 650; }
+.am-shop-state .am-icon { width: 1.1rem; height: 1.1rem; }
+.am-shop-ready { color: #137454; }
+.am-shop-reserved { color: #8a6413; }
+.am-shop-blocked { color: #b32848; }
+[data-bs-theme="dark"] .am-shop-ready { color: #8ae5bf; }
+[data-bs-theme="dark"] .am-shop-reserved { color: #ffe59a; }
+[data-bs-theme="dark"] .am-shop-blocked { color: #ff9bb1; }
 .am-income { color: #137454; font-weight: 800; font-variant-numeric: tabular-nums; }
 [data-bs-theme="dark"] .am-income { color: #8ae5bf; }
 .am-directory .am-user-picker { text-align: start; display: flex; align-items: center; gap: .35rem; border: var(--bs-border-width) solid var(--bs-border-color); padding-right: 2.25rem; background-image: var(--bs-form-select-bg-img); background-repeat: no-repeat; background-position: right .75rem center; background-size: 16px 12px; }
@@ -157,6 +167,7 @@ body { background: var(--am-page); }
 .am-tab-sold { --am-dot: #4f94e9; }
 .am-tab-invalid { --am-dot: #db6782; }
 .am-tab-work { --am-dot: #2ca988; }
+.am-tab-shop { --am-dot: #4f94e9; }
 .am-tab:hover, .am-tab[aria-current="page"] { color: var(--am-ink); border-color: var(--am-dot); }
 .am-tab[aria-current="page"] { background: color-mix(in srgb, var(--am-dot) 11%, var(--am-surface)); box-shadow: inset 0 -3px var(--am-dot); }
 .am-tab-meta { display: flex; align-items: center; gap: .5rem; font-size: .86rem; font-weight: 700; }

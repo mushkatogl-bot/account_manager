@@ -157,6 +157,11 @@ class Account(db.Model):
             return []
         return sorted(self.status_history, key=lambda h: h.changed_at)
 
+    @property
+    def shop_ready(self):
+        """Можно ли показать аккаунт в боте: есть цена и куки."""
+        return bool(self.for_sale and not self.sold and self.sold_price and self.cookies_text)
+
     # ============================================================
     # ВКЛАДКИ
     # ============================================================
@@ -179,7 +184,11 @@ class Account(db.Model):
         if self.status == "ALL gesperrt":
             return "invalid"
 
-        # 4. В работе — топовые
+        # 4. Витрина (бот): выставлен на продажу
+        if self.for_sale:
+            return "shop"
+
+        # 5. В работе — топовые
         if self.status in ("unloc online", "unloc online SMS", "TOP online", "Pending TOP", "online OK"):
             return "working"
 
@@ -205,6 +214,10 @@ class Account(db.Model):
     @property
     def is_invalid_tab(self):
         return self.tab_category == "invalid"
+
+    @property
+    def is_shop_tab(self):
+        return self.tab_category == "shop"
 
     # ============================================================
     # ПОДСВЕТКА PENDING TOP (ОСТАВЬТЕ ОТЗЫВ)
@@ -431,6 +444,58 @@ class SupportTicket(db.Model):
 
     def __repr__(self):
         return f"<SupportTicket {self.account_id} #{self.letter_number} [{self.outcome}]>"
+
+
+# ============================================================
+# ВИТРИНА (TELEGRAM-БОТ): КАРТИНКА И ЗАКАЗЫ
+# ============================================================
+class ShopImage(db.Model):
+    __tablename__ = "shop_images"
+
+    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), primary_key=True)
+    image = db.Column(db.LargeBinary, nullable=False)
+
+    account = db.relationship(
+        "Account", backref=db.backref("shop_image", uselist=False, cascade="all, delete-orphan")
+    )
+
+
+class ShopOrder(db.Model):
+    __tablename__ = "shop_orders"
+
+    PENDING = "pending"
+    PAID = "paid"
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+    FAILED = "delivery_failed"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=False, index=True)
+    client_order_id = db.Column(db.String(64), unique=True, nullable=False)
+    xrocket_invoice_id = db.Column(db.String(64), unique=True, nullable=True)
+    status = db.Column(db.String(24), nullable=False, default=PENDING)
+    amount = db.Column(db.Float, nullable=False)
+    currency = db.Column(db.String(16), nullable=False, default="USDT")
+    tg_user_id = db.Column(db.String(32), nullable=True)
+    tg_username = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    paid_at = db.Column(db.DateTime, nullable=True)
+    delivered_at = db.Column(db.DateTime, nullable=True)
+    error = db.Column(db.Text, nullable=True)
+
+    account = db.relationship(
+        "Account", backref=db.backref("shop_orders", cascade="all, delete-orphan")
+    )
+
+    @property
+    def is_active(self):
+        """Заказ ещё может быть оплачен."""
+        return self.status == self.PENDING and self.expires_at > datetime.utcnow()
+
+    def __repr__(self):
+        return f"<ShopOrder {self.client_order_id} {self.status}>"
 
 
 # ============================================================

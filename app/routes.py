@@ -23,6 +23,25 @@ def account_status_options():
     return ACCOUNT_STATUSES
 
 
+@bp.app_template_global()
+def shop_block_reason(account):
+    missing = []
+    if not account.sold_price:
+        missing.append('цена')
+    if not account.cookies_text:
+        missing.append('куки')
+    return 'Нет: ' + ', '.join(missing) if missing else ''
+
+
+@bp.app_template_filter('shop_countdown')
+def shop_countdown(value):
+    seconds = max(0, int((value - datetime.utcnow()).total_seconds()))
+    if not seconds:
+        return 'истёк'
+    minutes, seconds = divmod(seconds, 60)
+    return f'{minutes}:{seconds:02d}'
+
+
 @bp.app_template_filter('review_time')
 def format_review_time(seconds):
     if seconds is None:
@@ -135,6 +154,24 @@ def export_support_anamnesis():
     })
 
 
+@bp.post('/account/<int:acc_id>/shop-price')
+@login_required
+def account_shop_price(acc_id):
+    account = Account.query.get_or_404(acc_id)
+    if not _can_manage_work_income(account):
+        abort(403)
+    raw = request.form.get('price', '').strip()
+    try:
+        price = float(raw) if raw else None
+        if price is not None and (not isfinite(price) or price < 0):
+            raise ValueError
+    except ValueError:
+        return {'error': 'invalid_price'}, 400
+    account.sold_price = price
+    db.session.commit()
+    return '', 204
+
+
 # ============================================================
 # ГЛАВНАЯ
 # ============================================================
@@ -226,16 +263,24 @@ def index():
             query = query.filter(~Account.id.in_(subq_has))
 
     # --- Сортировка ---
+    # Во вкладке ПРОДАНЫ по умолчанию сортируем по дате продажи (статус SALE),
+    # а не по дате регистрации аккаунта.
+    if tab == "sold" and sort_by == "reg_date":
+        sort_by = "sold_date"
     if sort_by == "status":
         query = query.order_by(Account.status.asc())
     elif sort_by == "email":
         query = query.order_by(Account.email.asc())
+    elif sort_by == "sold_date":
+        query = query.order_by(Account.sold_date.desc().nullslast(), Account.reg_date.desc())
     else:
         query = query.order_by(Account.reg_date.desc())
 
     query = query.options(selectinload(Account.active_from_registration), selectinload(Account.reliability_badge))
     if tab == 'work':
         query = query.options(selectinload(Account.work_incomes))
+    if tab == 'shop':
+        query = query.options(selectinload(Account.shop_orders), selectinload(Account.email_charge))
     all_accounts = query.all()
 
     # --- Вкладки (5 штук) ---
@@ -244,9 +289,12 @@ def index():
     pending = [a for a in all_accounts if a.is_pending_tab]
     sold    = [a for a in all_accounts if a.is_sold_tab]
     invalid = [a for a in all_accounts if a.is_invalid_tab]
+    shop    = [a for a in all_accounts if a.is_shop_tab]
 
     # --- Краткая статистика по текущей выборке ---
-    rescued_count = len(work) + len(sold) + len(working)
+    # Витрина — это живые (уже разблокированные) аккаунты, поэтому учитываем
+    # их в «Разблокированы», как и раньше во вкладке «В работе».
+    rescued_count = len(work) + len(sold) + len(working) + len(shop)
     blocked_count = len(invalid)
     stats_total = len(all_accounts)
     decided_count = rescued_count + blocked_count
@@ -279,7 +327,7 @@ def index():
         can_edit_others=can_edit_others,
         work=work, working=working, pending=pending, sold=sold, invalid=invalid,
         work_count=len(work), working_count=len(working), pending_count=len(pending),
-        sold_count=len(sold), invalid_count=len(invalid),
+        sold_count=len(sold), invalid_count=len(invalid), shop=shop, shop_count=len(shop),
         rescued_count=rescued_count, blocked_count=blocked_count,
         stats_total=stats_total, rescued_percent=rescued_percent,
         blocked_percent=blocked_percent,
