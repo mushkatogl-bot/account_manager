@@ -14,4 +14,5 @@ typing_extensions==4.16.0
 tzdata==2026.5
 Werkzeug==3.1.9
 openpyxl
+requests>=2.32,<3
 Pillow>=12.2,<13

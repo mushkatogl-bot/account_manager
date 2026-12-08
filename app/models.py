@@ -449,17 +449,6 @@ class SupportTicket(db.Model):
 # ============================================================
 # ВИТРИНА (TELEGRAM-БОТ): КАРТИНКА И ЗАКАЗЫ
 # ============================================================
-class ShopImage(db.Model):
-    __tablename__ = "shop_images"
-
-    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), primary_key=True)
-    image = db.Column(db.LargeBinary, nullable=False)
-
-    account = db.relationship(
-        "Account", backref=db.backref("shop_image", uselist=False, cascade="all, delete-orphan")
-    )
-
-
 class ShopOrder(db.Model):
     __tablename__ = "shop_orders"
 
@@ -474,6 +463,7 @@ class ShopOrder(db.Model):
     account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=False, index=True)
     client_order_id = db.Column(db.String(64), unique=True, nullable=False)
     xrocket_invoice_id = db.Column(db.String(64), unique=True, nullable=True)
+    pay_link = db.Column(db.String(255), nullable=True)
     status = db.Column(db.String(24), nullable=False, default=PENDING)
     amount = db.Column(db.Float, nullable=False)
     currency = db.Column(db.String(16), nullable=False, default="USDT")
@@ -496,6 +486,28 @@ class ShopOrder(db.Model):
 
     def __repr__(self):
         return f"<ShopOrder {self.client_order_id} {self.status}>"
+
+
+class ShopWebhookEvent(db.Model):
+    """Идемпотентность: каждое событие xRocket обрабатывается один раз."""
+
+    __tablename__ = "shop_webhook_events"
+
+    event_id = db.Column(db.String(64), primary_key=True)
+    received_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    payload = db.Column(db.Text, nullable=True)
+
+
+class ShopSetting(db.Model):
+    """Настройки витрины одного пользователя."""
+
+    __tablename__ = "shop_settings"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
+    enabled = db.Column(db.Boolean, nullable=False, default=False)
+    contact_username = db.Column(db.String(64), nullable=True)
+
+    user = db.relationship("User", backref=db.backref("shop_setting", uselist=False, cascade="all, delete-orphan"))
 
 
 # ============================================================

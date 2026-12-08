@@ -307,6 +307,12 @@ def index():
         from app.models import User
         users_for_filter = User.query.order_by(User.username.asc()).all()
 
+    # --- Настройки витрины (бот) ---
+    from app.models import ShopSetting
+    shop_setting = db.session.get(ShopSetting, current_user.id)
+    shop_enabled = bool(shop_setting and shop_setting.enabled)
+    shop_contact = shop_setting.contact_username if shop_setting else None
+
     # --- Активные фильтры ---
     has_active_filters = bool(
         date_from or date_to or filter_statuses or filter_devices
@@ -331,6 +337,7 @@ def index():
         rescued_count=rescued_count, blocked_count=blocked_count,
         stats_total=stats_total, rescued_percent=rescued_percent,
         blocked_percent=blocked_percent,
+        shop_enabled=shop_enabled, shop_contact=shop_contact,
     )
 
 

@@ -125,6 +125,23 @@
     </div>
 </form>
 
+{% if tab == 'shop' %}
+<section class="am-shop-settings" aria-label="Настройки бота">
+    <div>
+        <strong>{{ account_icon('sale') }} Витрина в Telegram-боте</strong>
+        <div class="small text-muted">
+            {% if shop_enabled %}Бот активен: покупатели видят аккаунты с ценой и куки.{% else %}Бот выключен: аккаунты не показываются покупателям.{% endif %}
+        </div>
+    </div>
+    <form method="post" action="{{ url_for('shop.enable' if not shop_enabled else 'shop.disable') }}" class="d-flex gap-2 align-items-center">
+        {% if not shop_enabled %}
+        <input type="text" name="contact_username" class="form-control form-control-sm" placeholder="@контакт" value="{{ shop_contact or '' }}" aria-label="Контакт для связи">
+        {% endif %}
+        <button type="submit" class="btn btn-sm {{ 'btn-outline-secondary' if shop_enabled else 'btn-success' }}">{{ 'Выключить бота' if shop_enabled else 'Включить бота' }}</button>
+    </form>
+</section>
+{% endif %}
+
 <!-- Таблица -->
 <div class="table-responsive" tabindex="0" role="region" aria-label="Таблица аккаунтов">
     <table class="table table-hover align-middle am-table" data-status-csrf="{{ account_status_csrf() }}">

@@ -12,3 +12,16 @@ class Config:
     )
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+
+    # --- Telegram-бот и xRocket Pay (витрина) ---
+    # Секреты берутся только из окружения Render, никогда из кода.
+    TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    XROCKET_API_TOKEN = os.environ.get("XROCKET_API_TOKEN", "")
+    XROCKET_WEBHOOK_SECRET = os.environ.get("XROCKET_WEBHOOK_SECRET", "")
+    XROCKET_BASE_URL = os.environ.get(
+        "XROCKET_BASE_URL", "https://pay.api.xrocket.exchange"
+    )
+    XROCKET_ASSET = os.environ.get("XROCKET_ASSET", "USDT")
+    SHOP_RESERVE_MINUTES = int(os.environ.get("SHOP_RESERVE_MINUTES", "15"))
+    # Публичный базовый URL сайта — для callback и deep-link'ов бота.
+    PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")
