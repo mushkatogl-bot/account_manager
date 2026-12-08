@@ -30,11 +30,15 @@ Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
 
-# Убираем старые/конфликтующие записи репозитория PostgreSQL.
-rm -f /etc/apt/sources.list.d/pgdg.list \
-      /etc/apt/keyrings/postgresql.gpg \
-      /etc/apt/keyrings/pgdg.gpg \
-      /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg 2>/dev/null
+# Чистим любые прежние записи PGDG: два Signed-By для одного источника
+# ломают apt целиком (именно так и произошло при первом запуске).
+clean_pgdg() {
+  grep -rl 'apt\.postgresql\.org' /etc/apt/sources.list.d/ 2>/dev/null \
+    | xargs -r rm -f
+  rm -f /etc/apt/keyrings/postgresql.gpg /etc/apt/keyrings/pgdg.gpg \
+        /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg 2>/dev/null
+}
+clean_pgdg
 
 apt-get update -qq || die "apt-get update не прошёл"
 
@@ -45,12 +49,14 @@ apt-get install -y -qq nginx git curl ca-certificates gnupg unzip \
 
 # ---------------------------------------------------------------- 2. PostgreSQL 18
 step "3. PostgreSQL 18 (дамп Render снят 18-й версией)"
-install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-  | gpg --dearmor -o /etc/apt/keyrings/pgdg.gpg
-echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
-  > /etc/apt/sources.list.d/pgdg.list
-apt-get update -qq
+# Репозиторий PGDG настраивает штатный скрипт из пакета postgresql-common.
+# Свой .list и свой keyring не создаём: два Signed-By для одного источника
+# ломают apt целиком.
+if [ ! -f /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh ]; then
+  die "нет /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh - переустанови postgresql-common"
+fi
+yes '' | /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null 2>&1
+apt-get update -qq || die "apt-get update не прошёл (PGDG)"
 apt-get install -y -qq postgresql-18 postgresql-client-18 >/dev/null || die "postgresql-18 не поставился"
 
 # pgdg тянет за собой cluster 18, но стандартный пакет мог оставить cluster 16
