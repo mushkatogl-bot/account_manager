@@ -12,6 +12,9 @@ from app import db
 from app import xrocket
 from app.models import Account, ShopOrder, ShopSetting, ShopWebhookEvent
 
+# Как глубоко в прошлое заглядывать при сверке заказов с xRocket.
+RECONCILE_WINDOW_DAYS = 14
+
 
 def reserve_seconds():
     return current_app.config["SHOP_RESERVE_MINUTES"] * 60
@@ -108,16 +111,78 @@ def create_order(account_id, *, tg_user_id, tg_username):
 
 
 def expire_stale_orders():
-    """Снимает резерв у неоплаченных заказов после истечения срока."""
+    """Снимает резерв у неоплаченных заказов после истечения срока.
+
+    xRocket никогда не присылает webhook об истечении счёта, поэтому решение
+    принимается здесь. Перед отменой счёт сверяется с xRocket: если оплата всё
+    же прошла (а событие не долетело), заказ становится оплаченным, а не
+    просроченным.
+    """
     now = datetime.utcnow()
     stale = db.session.scalars(
         select(ShopOrder).where(ShopOrder.status == ShopOrder.PENDING, ShopOrder.expires_at <= now)
     ).all()
     for order in stale:
+        if _remote_status(order) == "paid":
+            _mark_paid(order)
+            continue
         order.status = ShopOrder.EXPIRED
+        _cancel_remote(order)
     if stale:
         db.session.commit()
     return len(stale)
+
+
+def reconcile_orders(limit=20):
+    """Возвращает оплаченные, но «потерянные» заказы в оборот выдачи.
+
+    Спасает от двух дыр: webhook не дошёл (ошибка nginx/секрета/рестарта) и
+    заказ уже успели пометить expired/cancelled старым кодом. Заказ, по которому
+    xRocket говорит «paid», помечается оплаченным и выдаётся обычным путём.
+    """
+    since = datetime.utcnow() - timedelta(days=RECONCILE_WINDOW_DAYS)
+    candidates = db.session.scalars(
+        select(ShopOrder)
+        .where(
+            ShopOrder.status.in_([ShopOrder.PENDING, ShopOrder.EXPIRED, ShopOrder.CANCELLED]),
+            ShopOrder.created_at >= since,
+        )
+        .order_by(ShopOrder.id)
+        .limit(limit)
+    ).all()
+    recovered = 0
+    for order in candidates:
+        if _remote_status(order) == "paid":
+            _mark_paid(order)
+            recovered += 1
+    if recovered:
+        db.session.commit()
+    return recovered
+
+
+def cancel_reservation(order):
+    """Отменяет бронь: заказ -> cancelled, счёт в xRocket закрывается."""
+    order.status = ShopOrder.CANCELLED
+    db.session.commit()
+    _cancel_remote(order)
+
+
+def _remote_status(order):
+    """Статус счёта в xRocket ('paid', 'active', ...) либо None при сбое/404."""
+    try:
+        invoice = xrocket.get_invoice(client_invoice_id=order.client_order_id)
+    except Exception as error:  # noqa: BLE001 — сеть/токен/лимиты: сверка не должна ронять воркер
+        current_app.logger.warning("xRocket get_invoice %s failed: %s", order.client_order_id, error)
+        return None
+    return invoice.status if invoice else None
+
+
+def _cancel_remote(order):
+    """Закрывает счёт в xRocket, чтобы его нельзя было оплатить после резерва."""
+    try:
+        xrocket.cancel_invoice(client_invoice_id=order.client_order_id)
+    except Exception as error:  # noqa: BLE001 — бронь уже снята в БД, отмена счёта вторична
+        current_app.logger.warning("xRocket cancel %s failed: %s", order.client_order_id, error)
 
 
 def handle_event(event):

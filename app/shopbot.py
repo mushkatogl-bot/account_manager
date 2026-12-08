@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app import db
 from app.models import Account, ShopOrder, User
 from app.shop import (
+    cancel_reservation,
     create_order,
     expire_stale_orders,
     file_for_order,
@@ -20,8 +21,13 @@ from app.shop import (
     mark_delivered,
     mark_delivery_failed,
     pending_deliveries,
+    reconcile_orders,
     showcase,
 )
+
+# Как часто сверяться с xRocket напрямую (секунды). Webhook об истечении не
+# приходит, а оплаченный, но не полученный счёт не должен терять деньги.
+RECONCILE_EVERY_SECONDS = 60
 
 
 def _api(method, **kwargs):
@@ -158,8 +164,7 @@ def _cancel(chat_id):
     if order is None:
         send(chat_id, "Нет активной брони для отмены.")
         return
-    order.status = ShopOrder.CANCELLED
-    db.session.commit()
+    cancel_reservation(order)
     send(chat_id, "Бронь отменена, аккаунт снова в каталоге.")
 
 
@@ -189,9 +194,15 @@ def deliver_pending():
 def run(poll_seconds=3, idle_sleep=15):
     """Основной цикл: long polling + обслуживание заказов."""
     offset = 0
+    last_reconcile = 0.0
     while True:
         try:
             expire_stale_orders()
+            now = time.monotonic()
+            if now - last_reconcile >= RECONCILE_EVERY_SECONDS:
+                last_reconcile = now
+                # webhook мог не дойти — сверяемся с xRocket напрямую
+                reconcile_orders()
             deliver_pending()
             updates = _api("getUpdates", json={
                 "offset": offset, "timeout": poll_seconds,

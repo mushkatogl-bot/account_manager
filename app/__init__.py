@@ -23,6 +23,8 @@ def create_app():
     app.register_blueprint(routes.bp)
     app.register_blueprint(admin.bp)
     app.register_blueprint(accounting.bp)
+    # терпимость к хвостовой точке в URL вебхука xRocket
+    shop_views.install_path_tolerance(app)
 
     with app.app_context():
         db.create_all()

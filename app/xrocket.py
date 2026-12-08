@@ -96,6 +96,24 @@ def get_invoice(*, client_invoice_id):
     )
 
 
+def cancel_invoice(*, client_invoice_id):
+    """DELETE /api/v1/invoice — отмена счёта (active -> cancelled).
+
+    404 считаем успехом: счёта уже нет, отменять нечего.
+    """
+    response = requests.delete(
+        f"{_base_url()}/api/v1/invoice",
+        params={"clientInvoiceId": client_invoice_id},
+        headers={"Authorization": f"Bearer {_token()}", "Accept": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if response.status_code == 404:
+        return True
+    if response.status_code // 100 != 2:
+        _raise_problem(response)
+    return True
+
+
 def verify_signature(*, headers, raw_body):
     """Проверяет HMAC-SHA256 подпись xRocket (Signature-Version v1).
 

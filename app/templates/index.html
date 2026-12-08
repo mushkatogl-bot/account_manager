@@ -25,6 +25,7 @@
 <script src="{{ url_for('static', filename='quick-status.js') }}" defer></script>
 <script src="{{ url_for('static', filename='review-countdown.js') }}" defer></script>
 <script src="{{ url_for('static', filename='shop-price.js') }}" defer></script>
+<script src="{{ url_for('static', filename='shop-listing.js') }}" defer></script>
 {% macro account_icon(name) -%}
 <svg class="am-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='account-icons.svg') }}#{{ name }}"></use></svg>
 {%- endmacro %}
@@ -153,6 +154,7 @@
         <th style="width:140px;">Статус</th>
         {% if tab == 'work' %}<th style="width:130px;">Прибыль</th>{% endif %}
         {% if tab == 'shop' %}<th style="width:150px;">Цена ($)</th>{% endif %}
+        {% if tab in ('working', 'pending', 'work', 'shop') %}<th scope="col" class="am-listing-cell"><span class="visually-hidden">В бота</span></th>{% endif %}
         <th style="width:100px;">Создал</th>
         <th style="width:200px;">ИНФО</th>
         <th style="width:40px;"></th>
@@ -240,6 +242,23 @@
                     {% if tab == 'work' %}
                     <td>{% if can_open %}<span class="am-income" data-work-total="{{ a.id }}" title="Весь заработок, без вычета расходов">${{ '%.2f'|format(a.total_earned) }}</span>{% else %}<span class="text-muted" title="Нет доступа к заработку">—</span>{% endif %}</td>
                     {% endif %}
+                    {% if tab in ('working', 'pending', 'work', 'shop') %}
+                    <td class="am-listing-cell">
+                        {% if can_open %}
+                        <input type="checkbox" class="form-check-input am-listing-flag"
+                               {% if a.for_sale %}checked{% endif %}
+                               data-listing-url="{{ url_for('routes.account_shop_listing', acc_id=a.id) }}"
+                               title="Показывать в боте" aria-label="Показывать {{ a.email }} в боте">
+                        {% if tab == 'shop' %}
+                        <button type="button" class="am-sold-btn"
+                                data-sold-url="{{ url_for('routes.account_mark_sold', acc_id=a.id) }}"
+                                data-price="{{ a.sold_price if a.sold_price is not none else '' }}"
+                                title="Отметить проданным (например, продали в личке)"
+                                aria-label="Отметить {{ a.email }} проданным">{{ account_icon('online-ok') }}</button>
+                        {% endif %}
+                        {% else %}<span class="text-muted" title="Нет прав">—</span>{% endif %}
+                    </td>
+                    {% endif %}
                     <td>
                         <small class="text-muted">{{ a.creator_username }}</small>
                     </td>
@@ -295,7 +314,8 @@
                 {% endfor %}
             {% else %}
                 <tr>
-                    <td colspan="{% if tab in ('work', 'shop') %}8{% else %}7{% endif %}" class="text-center text-muted py-4">
+                    {% set cols = 7 + (1 if tab == 'work' else 0) + (1 if tab == 'shop' else 0) + (1 if tab in ('working', 'pending', 'work', 'shop') else 0) %}
+                    <td colspan="{{ cols }}" class="text-center text-muted py-4">
                         Пока нет аккаунтов в этой вкладке
                     </td>
                 </tr>
@@ -465,7 +485,7 @@
 
 <!-- ============ МОДАЛКА РЕДАКТИРОВАНИЯ ============ -->
 <div class="modal fade" id="editModal" tabindex="-1">
-  <div class="modal-dialog modal-lg">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable am-compact">
     <div class="modal-content">
       <form method="post" id="editForm">
           <input type="hidden" name="current_tab" id="edit_current_tab" value="{{ tab }}">
@@ -474,41 +494,16 @@
           <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
         </div>
         <div class="modal-body">
-          <div class="row g-3">
-            <div class="col-md-6">
+          <div class="row g-2">
+            <div class="col-md-4">
               <label class="form-label">Дата регистрации <span class="text-danger">*</span></label>
               <input type="date" name="reg_date" id="e_reg_date" class="form-control" required>
             </div>
-            <div class="col-md-6">
-              <label class="form-label">Время регистрации</label>
+            <div class="col-md-2">
+              <label class="form-label">Время</label>
               <input type="time" name="reg_time" id="e_reg_time" class="form-control">
             </div>
-            <div class="col-md-6">
-              <label class="form-label">Почта <span class="text-danger">*</span></label>
-              <input type="email" name="email" id="e_email" class="form-control" required>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Пароль от почты <span class="text-danger">*</span></label>
-              <input type="text" name="email_password" id="e_email_password" class="form-control" required>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Ник аккаунта</label>
-              <input type="text" name="nick" id="e_nick" class="form-control">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Пароль от аккаунта <span class="text-danger">*</span></label>
-              <input type="text" name="account_password" id="e_account_password" class="form-control" required>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Телефон</label>
-              <input type="text" name="phone" id="e_phone" class="form-control">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label">Цена за номер ($)</label>
-              <input type="number" step="0.01" min="0" name="cost_amount" id="e_cost_amount"
-                     class="form-control" placeholder="Оставьте пустым, чтобы сохранить цену">
-            </div>
-            <div class="col-md-6">
+            <div class="col-md-3">
               <label class="form-label">Статус</label>
               <select name="status" id="e_status" class="form-select">
                 <option value="online">online</option>
@@ -525,29 +520,58 @@
               </select>
             </div>
 
-            <!-- ТОП -->
-            <div class="col-md-6">
-              <label class="form-label">ТОП-статус</label>
-              <div class="form-check mt-2">
-                <input class="form-check-input" type="checkbox" name="is_top" id="e_is_top">
-                <label class="form-check-label" for="e_is_top" style="color:#7d3cff; font-weight:bold;">
-                  {{ account_icon('top') }} ТОП-аккаунт
-                </label>
-              </div>
-              <div class="form-check mt-2">
-                <input class="form-check-input" type="checkbox" name="very_reliable" id="e_very_reliable">
-                <label class="form-check-label" for="e_very_reliable"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
-              </div>
-              <div class="form-check mt-2">
-                <input class="form-check-input" type="checkbox" name="especially_reliable" id="e_especially_reliable">
-                <label class="form-check-label" for="e_especially_reliable"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+            <div class="col-md-3">
+              <label class="form-label">Ник аккаунта</label>
+              <input type="text" name="nick" id="e_nick" class="form-control">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Почта <span class="text-danger">*</span></label>
+              <input type="email" name="email" id="e_email" class="form-control" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Пароль от почты <span class="text-danger">*</span></label>
+              <input type="text" name="email_password" id="e_email_password" class="form-control" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Пароль от аккаунта <span class="text-danger">*</span></label>
+              <input type="text" name="account_password" id="e_account_password" class="form-control" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Телефон</label>
+              <input type="text" name="phone" id="e_phone" class="form-control">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label">Цена за номер ($)</label>
+              <input type="number" step="0.01" min="0" name="cost_amount" id="e_cost_amount"
+                     class="form-control" placeholder="пусто = сохранить">
+            </div>
+
+            <!-- ТОП и плашки надёжности: одной строкой -->
+            <div class="col-12">
+              <hr>
+              <div class="d-flex flex-wrap align-items-center gap-3">
+                <span class="text-muted small">Плашки:</span>
+                <div class="form-check form-check-inline m-0">
+                  <input class="form-check-input" type="checkbox" name="is_top" id="e_is_top">
+                  <label class="form-check-label" for="e_is_top" style="color:#7d3cff; font-weight:bold;">
+                    {{ account_icon('top') }} ТОП-аккаунт
+                  </label>
+                </div>
+                <div class="form-check form-check-inline m-0">
+                  <input class="form-check-input" type="checkbox" name="very_reliable" id="e_very_reliable">
+                  <label class="form-check-label" for="e_very_reliable"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+                </div>
+                <div class="form-check form-check-inline m-0">
+                  <input class="form-check-input" type="checkbox" name="especially_reliable" id="e_especially_reliable">
+                  <label class="form-check-label" for="e_especially_reliable"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+                </div>
               </div>
             </div>
 
             <!-- Комментарий -->
             <div class="col-12">
               <label class="form-label">Комментарий</label>
-              <textarea name="comment" id="e_comment" class="form-control" rows="4"
+              <textarea name="comment" id="e_comment" class="form-control am-tight" rows="2"
                         placeholder="Любые заметки по аккаунту..."></textarea>
             </div>
 
@@ -558,9 +582,9 @@
                 <span>{{ account_icon('cookie') }} Куки</span>
                 <span id="e_cookies_status" class="badge bg-secondary">нет</span>
               </label>
-              <textarea name="cookies_text" id="e_cookies_text" class="form-control" rows="5"
+              <textarea name="cookies_text" id="e_cookies_text" class="form-control am-tight" rows="3"
                         placeholder="Вставь сюда текст куки (JSON или Netscape)..."></textarea>
-              <div class="mt-2 d-flex gap-2">
+              <div class="mt-1 d-flex gap-2">
                 <a id="e_cookies_download" href="#" class="btn btn-sm btn-outline-primary" target="_blank">
                   {{ account_icon('export') }} Скачать куки
                 </a>
@@ -658,17 +682,12 @@
             <!-- ПРОДАЖА -->
             <div class="col-12">
               <hr>
-              <label class="form-label">{{ account_icon('sale') }} Продажа</label>
-              <div class="form-check mb-2">
-                <input class="form-check-input" type="checkbox" name="for_sale" id="e_for_sale">
-                <label class="form-check-label" for="e_for_sale">
-                  Выставлен на продажу
-                </label>
+              <div class="d-flex align-items-center gap-2">
+                <label class="form-label mb-0 text-nowrap">{{ account_icon('sale') }} Продажа · цена ($)</label>
+                <input type="number" step="0.01" name="sold_price" id="e_sold_price"
+                       class="form-control form-control-sm" style="max-width:9rem" placeholder="25">
+                <span id="e_sold_info" class="text-muted small"></span>
               </div>
-              <label class="form-label">Цена ($)</label>
-              <input type="number" step="0.01" name="sold_price" id="e_sold_price"
-                     class="form-control mb-2" placeholder="Например: 25">
-              <div id="e_sold_info" class="text-muted small"></div>
             </div>
 
             <!-- ОТПИСКИ -->
@@ -1027,7 +1046,6 @@ async function openAccount(id) {
     document.getElementById("e_device_iphone15").checked = data.device_iphone15;
     document.getElementById("e_active_from_registration").checked = data.active_from_registration;
 
-    document.getElementById("e_for_sale").checked = data.for_sale;
     document.getElementById("e_sold_price").value = data.sold_price;
     const soldInfo = document.getElementById("e_sold_info");
     if (data.sold_date) { soldInfo.textContent = `Продан: ${data.sold_date}`; }

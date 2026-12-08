@@ -9,6 +9,32 @@ from app.models import ShopSetting
 
 bp = Blueprint("shop", __name__)
 
+WEBHOOK_PATH = "/webhooks/xrocket"
+
+
+def install_path_tolerance(app):
+    """WSGI-обёртка: терпимость к хвостовой точке в URL вебхука.
+
+    В @xRocket адрес вводят вручную; точка на конце (".../webhooks/xrocket.")
+    даёт другой путь и 404, а xRocket после 10 неудач отключает вебхуки всего
+    приложения. Внутри маршрута спасать уже нечего: 404 поднимается на
+    матчинге URL, до before_request, поэтому путь чистится до роутинга.
+    """
+    inner = app.wsgi_app
+
+    def wrapped(environ, start_response):
+        raw = environ.get("RAW_URI") or environ.get("PATH_INFO", "")
+        path, _, query = raw.partition("?")
+        clean = path.rstrip(".")
+        if clean != path and clean == WEBHOOK_PATH:
+            app.logger.warning("Нормализован путь вебхука: %r -> %r", path, clean)
+            environ["PATH_INFO"] = clean
+            if environ.get("RAW_URI") is not None:
+                environ["RAW_URI"] = clean + ("?" + query if query else "")
+        return inner(environ, start_response)
+
+    app.wsgi_app = wrapped
+
 
 @bp.post("/webhooks/xrocket")
 def xrocket_webhook():

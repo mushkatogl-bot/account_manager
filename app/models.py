@@ -159,7 +159,7 @@ class Account(db.Model):
 
     @property
     def shop_ready(self):
-        """Можно ли показать аккаунт в боте: есть цена и куки."""
+        """Можно ли показать аккаунт в боте: выставлен вручную, есть цена и куки."""
         return bool(self.for_sale and not self.sold and self.sold_price and self.cookies_text)
 
     # ============================================================
@@ -184,11 +184,7 @@ class Account(db.Model):
         if self.status == "ALL gesperrt":
             return "invalid"
 
-        # 4. Витрина (бот): выставлен на продажу
-        if self.for_sale:
-            return "shop"
-
-        # 5. В работе — топовые
+        # 4. В работе — топовые
         if self.status in ("unloc online", "unloc online SMS", "TOP online", "Pending TOP", "online OK"):
             return "working"
 
@@ -217,7 +213,8 @@ class Account(db.Model):
 
     @property
     def is_shop_tab(self):
-        return self.tab_category == "shop"
+        # ????????? ??????? ?? ?????: ?? ??????? ?? ??????? ????????.
+        return bool(self.for_sale and not self.sold)
 
     # ============================================================
     # ПОДСВЕТКА PENDING TOP (ОСТАВЬТЕ ОТЗЫВ)

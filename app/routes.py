@@ -7,8 +7,9 @@ from flask_login import login_required, current_user
 from datetime import datetime
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge
-from app import db
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder
+from app import db, shop
+from sqlalchemy import select
 
 bp = Blueprint("routes", __name__)
 
@@ -124,6 +125,77 @@ def account_quick_status(acc_id):
         target=account.email, details=f'Статус: {old_status} → {new_status}',
     ))
     db.session.commit()
+    return '', 204
+
+
+@bp.post('/account/<int:acc_id>/shop-listing')
+@login_required
+def account_shop_listing(acc_id):
+    """Отдельный признак «в бота»: не меняет статус аккаунта."""
+    account = Account.query.get_or_404(acc_id)
+    if not _can_manage_work_income(account):
+        abort(403)
+    token = session.get('account_status_csrf')
+    if not token or not compare_digest(request.headers.get('X-Status-CSRF', '').encode(), token.encode()):
+        abort(403)
+
+    enable = request.form.get('enabled') == '1'
+    if enable and account.sold:
+        return {'error': 'already_sold'}, 409
+    account.for_sale = enable
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username, action='edit_account',
+        target=account.email, details='Витрина: в бота' if enable else 'Витрина: снят с продажи',
+    ))
+    db.session.commit()
+    return '', 204
+
+
+@bp.post('/account/<int:acc_id>/mark-sold')
+@login_required
+def account_mark_sold(acc_id):
+    """Ручная продажа (например, в личке, не через бота)."""
+    account = Account.query.get_or_404(acc_id)
+    if not _can_manage_work_income(account):
+        abort(403)
+    token = session.get('account_status_csrf')
+    if not token or not compare_digest(request.headers.get('X-Status-CSRF', '').encode(), token.encode()):
+        abort(403)
+
+    old_status = account.status
+    raw = request.form.get('price', '').strip()
+    try:
+        price = float(raw) if raw else account.sold_price
+        if price is not None and (not isfinite(price) or price < 0):
+            raise ValueError
+    except ValueError:
+        return {'error': 'invalid_price'}, 400
+
+    account.sold_price = price
+    account.sold = True
+    account.status = 'SALE'
+    account.for_sale = False
+    if not account.sold_date:
+        account.sold_date = datetime.utcnow()
+    # Открытая бронь через бота больше не имеет смысла: аккаунт продан вручную,
+    # а счёт в xRocket надо закрыть, иначе покупатель отдаст деньги за уже
+    # проданный аккаунт.
+    open_orders = db.session.scalars(
+        select(ShopOrder).where(
+            ShopOrder.account_id == account.id,
+            ShopOrder.status.in_([ShopOrder.PENDING, ShopOrder.FAILED]),
+        )
+    ).all()
+    _apply_account_status(account, old_status)
+    _record_status_change(account, old_status)
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username, action='edit_account',
+        target=account.email,
+        details='Продан вручную' + (f', цена ${price:.2f}' if price is not None else ''),
+    ))
+    db.session.commit()
+    for order in open_orders:
+        shop.cancel_reservation(order)
     return '', 204
 
 
@@ -292,9 +364,9 @@ def index():
     shop    = [a for a in all_accounts if a.is_shop_tab]
 
     # --- Краткая статистика по текущей выборке ---
-    # Витрина — это живые (уже разблокированные) аккаунты, поэтому учитываем
-    # их в «Разблокированы», как и раньше во вкладке «В работе».
-    rescued_count = len(work) + len(sold) + len(working) + len(shop)
+    # Витрина — это накладка поверх вкладок (аккаунт может быть и в WORK, и в Витрине),
+    # поэтому в статистику её не добавляем, чтобы не считать один аккаунт дважды.
+    rescued_count = len(work) + len(sold) + len(working)
     blocked_count = len(invalid)
     stats_total = len(all_accounts)
     decided_count = rescued_count + blocked_count
@@ -643,7 +715,6 @@ def account_edit(acc_id):
         return redirect(url_for("routes.index", tab=request.form.get("current_tab", "working")))
 
     # --- Продажа ---
-    a.for_sale = request.form.get("for_sale") == "on"
     price_str = request.form.get("sold_price", "").strip()
     try:
         a.sold_price = float(price_str) if price_str else None
