@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -148,7 +149,8 @@ with app.app_context():
         # клавиатура под полем ввода
         kb = last("sendMessage")
         assert kb and kb["json"]["reply_markup"]["is_persistent"] is True
-        assert kb["json"]["reply_markup"]["keyboard"][0][0]["text"] == "🛒 Каталог"
+        first_key = kb["json"]["reply_markup"]["keyboard"][0][0]
+        assert first_key.get("icon_custom_emoji_id") or first_key["text"].endswith("Каталог"), first_key
         print("OK: постоянная клавиатура отправлена")
 
         # ---------- 2. навигация редактирует экран, а не плодит сообщения ----------
@@ -163,7 +165,18 @@ with app.app_context():
         kb = markup_of(edit)["inline_keyboard"]
         assert any("card:" in b["callback_data"] for r in kb for b in r)
         assert not any(f"card:{gone_id}" in str(r) for r in kb), "проданный не в каталоге"
-        print("OK: каталог — editMessageMedia, новых сообщений нет")
+        # формат строки каталога: дата · ник*** · цена, ник замаскирован
+        first = next(b for row in kb for b in row if "card:" in b["callback_data"])
+        assert re.match(r"^\d{2}\.\d{2}\.\d{4} · \S{3}\*\*\* · \$\d+$", first["text"]), first["text"]
+        print("OK: каталог — editMessageMedia, формат «дата · ник*** · цена»")
+
+        # у топового аккаунта на кнопке стоит эмодзи ТОП
+        top_btn = next(b for row in kb for b in row if b["callback_data"] == f"card:{fresh_id}")
+        assert top_btn.get("icon_custom_emoji_id"), top_btn
+        # у обычного — иконки нет
+        plain_btn = next(b for row in kb for b in row if b["callback_data"] == f"card:{rec_id}")
+        assert "icon_custom_emoji_id" not in plain_btn, plain_btn
+        print("OK: эмодзи ТОП только у топовых строк")
 
         # ---------- 3. карточка: картинка прикрепляется к тому же экрану ----------
         REQ.clear()
@@ -189,7 +202,7 @@ with app.app_context():
         shopbot.handle_update({"callback_query": query(f"card:{fresh_id}", message_id=screen_id)})
         edit = last("editMessageMedia")
         assert edit["json"] and not edit["files"], "повтор должен идти чистым JSON с file_id"
-        assert edit["json"]["media"]["photo"] == "big_1"
+        assert edit["json"]["media"]["media"] == "big_1"
         print("OK: повторный показ карточки использует кэш file_id")
 
         # ---------- 4. прочее: правила + ссылка ----------
@@ -304,7 +317,7 @@ with app.app_context():
         assert "sendPhoto" in seq and "deleteMessage" in seq, seq   # служебная загрузка
         edits = [e for e in REQ if e["method"] == "editMessageMedia"]
         assert edits and edits[-1]["json"], "финальное редактирование должно быть JSON по file_id"
-        assert edits[-1]["json"]["media"]["photo"] == "big_1"
+        assert edits[-1]["json"]["media"]["media"] == "big_1"
         assert "2.0" in caption_of(edits[-1]), caption_of(edits[-1])
         print("OK: если attach:// отклонили — экран всё равно обновлён по file_id")
 

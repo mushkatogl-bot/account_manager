@@ -96,13 +96,23 @@ with app.app_context():
     db.session.commit()
 
     with mock.patch.object(shopbot.requests, "post", fake_post):
-        # ---------- 1. без привязки: обычный emoji в тексте кнопки ----------
-        shopemoji.ICONS.clear()
+        # ---------- 1. по умолчанию работают присланные владельцем эмодзи ----------
+        shopemoji.load_icons()
         buttons = menu_buttons()
-        assert buttons[0][0]["text"] == "\U0001f6d2 Каталог", buttons
-        assert "icon_custom_emoji_id" not in buttons[0][0]
-        assert reply_keyboard()["keyboard"][0][0]["text"] == "\U0001f6d2 Каталог"
-        print("OK: без привязки — обычный emoji в тексте кнопки")
+        assert buttons[0][0]["icon_custom_emoji_id"] == shopemoji.DEFAULT_ICON["catalog"], buttons
+        assert buttons[0][0]["text"] == "Каталог", buttons
+        assert reply_keyboard()["keyboard"][0][0]["icon_custom_emoji_id"] == shopemoji.DEFAULT_ICON["catalog"]
+        print("OK: дефолтные эмодзи стоят без всякой настройки")
+
+        # без дефолтов — обычный emoji в тексте, чтобы кнопки не остались пустыми
+        saved_defaults = dict(shopemoji.DEFAULT_ICON)
+        shopemoji.DEFAULT_ICON.clear()
+        shopemoji.ICONS.clear()
+        assert menu_buttons()[0][0]["text"] == "\U0001f6d2 Каталог"
+        assert "icon_custom_emoji_id" not in menu_buttons()[0][0]
+        shopemoji.DEFAULT_ICON.update(saved_defaults)
+        shopemoji.load_icons()
+        print("OK: без id вообще — откат на обычный emoji в тексте")
 
         # ---------- 2. /emoji catalog -> ждём эмодзи ----------
         REQ.clear()
@@ -154,15 +164,15 @@ with app.app_context():
                                             "text": "\U0001f44d",
                                             "entities": [{"type": "custom_emoji", "offset": 0,
                                                           "length": 1, "emoji_id": "999"}]}})
-        assert shopemoji.ICONS.get("buy") is None, "привязка только для владельца"
+        assert shopemoji.ICONS.get("buy") == shopemoji.DEFAULT_ICON["buy"], "привязка только для владельца"
         print("OK: посторонний привязать эмодзи не может")
 
-        # ---------- 8. /emojireset всё снимает ----------
+        # ---------- 8. /emojireset снимает свои, дефолты остаются ----------
         REQ.clear()
         shopbot.handle_update(text_message("/emojireset"))
-        assert not shopemoji.ICONS, shopemoji.ICONS
-        assert menu_buttons()[0][0]["text"] == "\U0001f6d2 Каталог"
-        print("OK: /emojireset возвращает обычные emoji")
+        assert shopemoji.ICONS.get("catalog") == shopemoji.DEFAULT_ICON["catalog"], shopemoji.ICONS
+        assert menu_buttons()[0][0]["icon_custom_emoji_id"] == shopemoji.DEFAULT_ICON["catalog"]
+        print("OK: /emojireset возвращает дефолтные эмодзи")
 
         # ---------- 9. список слотов ----------
         REQ.clear()
@@ -183,8 +193,9 @@ with app.app_context():
         # ---------- 11. битый JSON в базе не роняет бота ----------
         db.session.get(ShopSetting, uid).emoji_icons = "{битый json"
         db.session.commit()
-        assert shopemoji.load_icons() == {}
-        print("OK: битый JSON в настройках игнорируется")
+        loaded = shopemoji.load_icons()
+        assert loaded.get("catalog") == shopemoji.DEFAULT_ICON["catalog"], loaded
+        print("OK: битый JSON в настройках игнорируется, дефолты живы")
 
         # ---------- 12. авто-миграция колонок ----------
         from app.migrations import ensure_columns

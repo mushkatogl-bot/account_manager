@@ -44,13 +44,11 @@ LINE = (230, 230, 230)
 # арте: на тёмном фоне рисуем светлый вариант, на светлом — тёмный.
 INK_ON_ART = (255, 255, 255)
 MUTED_ON_ART = (226, 232, 235)
-PRICE_LIGHT = (255, 214, 96)        # яркое золото — на тёмном фоне
-PRICE_DARK = (176, 128, 18)         # приглушённое — на белом, иначе не читается
-PRICE_LIGHT_MINT = (132, 234, 192)  # то же для аккаунтов без ТОП
-PRICE_DARK_MINT = (17, 104, 76)
 LETTER_ON_ART = (74, 74, 74)
 
 BACKGROUNDS_DIR = os.path.join(os.path.dirname(__file__), "static", "shop_bg")
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+BANNER_FILENAME = "shop_banner.jpg"
 BACKGROUND_FILES = {
     "plain": "plain.jpg",
     "top_base": "top_base.jpg",
@@ -59,18 +57,17 @@ BACKGROUND_FILES = {
 }
 # Потолок на загружаемый фон: картинка идёт в каждом сообщении витрины,
 # Telegram отдаёт боту файлы до 20 МБ, а нам такие не нужны.
-MAX_BACKGROUND_BYTES = 6 * 1024 * 1024
+MAX_IMAGE_BYTES = 6 * 1024 * 1024
 
 # Где писать текст на арте — доли от размера, поэтому фон можно перерисовать
 # в другом масштабе: раскладка уедет вместе с картинкой.
 #   nick    — ник (над бейджами, справа от кружка)
 #   date    — дата регистрации, сразу после нарисованного «Aktiv seit»
-#   price   — цена (правый верх)
 #   letter  — буква в кружке аватара (запас, если кружок не нашёлся сам)
-# Размеры шрифта — тоже доли от высоты.
+# Размеры шрифта — тоже доли от высоты. Цену не рисуем: она в подписи.
 _COMMON = {
-    "nick": (0.30, 0.15), "date": (0.545, 0.855), "price": (0.97, 0.13),
-    "letter": (0.162, 0.29), "nick_size": 0.185, "date_size": 0.074, "price_size": 0.19,
+    "nick": (0.30, 0.15), "date": (0.545, 0.855),
+    "letter": (0.162, 0.29), "nick_size": 0.185, "date_size": 0.074,
 }
 LAYOUTS = {key: dict(_COMMON) for key in BACKGROUND_FILES}
 
@@ -148,24 +145,18 @@ def background_for(account):
     return "top_base"
 
 
-def background_path(key):
-    return os.path.join(BACKGROUNDS_DIR, BACKGROUND_FILES.get(key, BACKGROUND_FILES["plain"]))
+def save_image(data, path, min_width=400, min_height=120):
+    """Проверяет картинку и пишет её по указанному пути.
 
-
-def save_background(key, data):
-    """Кладёт нарисованный фон в папку витрины.
-
-    Имя файла всегда берётся из BACKGROUND_FILES, а не из того, что пришло с
-    картинкой: иначе присланный путь мог бы записать файл куда угодно.
+    Путь всегда задаёт код, а не пришедшее с файлом имя: иначе присланный
+    путь записал бы файл куда угодно. Пишем во временный файл и заменяем —
+    битая загрузка не может уничтожить хороший файл.
     """
-    if key not in BACKGROUND_FILES:
-        raise ValueError(f"неизвестный фон: {key}")
     if not data:
         raise ValueError("пустой файл")
-    if len(data) > MAX_BACKGROUND_BYTES:
-        raise ValueError(f"файл больше {MAX_BACKGROUND_BYTES // (1024 * 1024)} МБ")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError(f"файл больше {MAX_IMAGE_BYTES // (1024 * 1024)} МБ")
 
-    # принимаем только настоящую картинку нужных пропорций
     try:
         with Image.open(io.BytesIO(data)) as source:
             source.load()
@@ -173,20 +164,39 @@ def save_background(key, data):
             converted = source.convert("RGB")
     except (OSError, ValueError) as error:
         raise ValueError(f"это не читается как картинка: {error}") from error
-    if width < 400 or height < 120:
+    if width < min_width or height < min_height:
         raise ValueError(f"слишком маленькое разрешение: {width}x{height}")
 
-    path = background_path(key)
-    os.makedirs(BACKGROUNDS_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     temp = path + ".tmp"
-    # JPEG — то, что просит владелец; quality держим высоким, карточка мелкая
     converted.save(temp, format="JPEG", quality=90, optimize=True)
     os.replace(temp, path)
+    return path, (width, height)
+
+
+def background_path(key):
+    return os.path.join(BACKGROUNDS_DIR, BACKGROUND_FILES.get(key, BACKGROUND_FILES["plain"]))
+
+
+def save_background(key, data):
+    """Кладёт нарисованный фон в папку витрины и сбрасывает кэш карточек."""
+    if key not in BACKGROUND_FILES:
+        raise ValueError(f"неизвестный фон: {key}")
+    path, size = save_image(data, background_path(key))
     _background_cache.pop(key, None)
     # карточки уже загружены в Telegram по file_id — с новым фоном они должны
     # перерисоваться, а не отдаваться из кэша со старым артом
     bump_generation()
-    return path, (width, height)
+    return path, size
+
+
+def banner_path():
+    return os.path.join(STATIC_DIR, BANNER_FILENAME)
+
+
+def save_banner(data):
+    """Заменяет главную картинку меню. Баннер не влияет на карточки."""
+    return save_image(data, banner_path(), min_width=600, min_height=300)
 
 
 def background_generation():
@@ -364,14 +374,8 @@ def _render_on_art(data: CardData, background: Image.Image) -> bytes:
     x, y = layout["date"][0] * WIDTH, layout["date"][1] * HEIGHT
     _place(image, draw, (x, y), data.since, f_date)
 
-    # --- цена: золото у топовых, мятная у обычных; тон подстраиваем под фон ---
-    f_price = _font("bold", int(HEIGHT * layout["price_size"]))
-    x, y = layout["price"][0] * WIDTH, layout["price"][1] * HEIGHT
-    if data.background == "plain":
-        light, dark = PRICE_LIGHT_MINT, PRICE_DARK_MINT
-    else:
-        light, dark = PRICE_LIGHT, PRICE_DARK
-    _place(image, draw, (x, y), data.price, f_price, anchor="ra", light=light, dark=dark)
+    # Цену на арт не пишем: она есть в подписи к картинке и в списке каталога,
+    # а правый верх владелец может занять своей графикой.
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)
@@ -461,8 +465,6 @@ def _render_fallback(data: CardData) -> bytes:
         draw.rounded_rectangle((x, y, x + w, y + 44), radius=12, fill=PURPLE_BG)
         draw.text((x + w / 2, y + 22), label, font=font, fill=PURPLE_INK, anchor="mm")
         x += w + 12
-
-    draw.text((WIDTH - 48, top + 4), data.price, font=_font("bold", 54), fill=INK, anchor="ra")
 
     sep_y = top + avatar + 30
     draw.line((left, sep_y, WIDTH - left, sep_y), fill=LINE, width=2)

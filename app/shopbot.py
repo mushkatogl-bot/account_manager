@@ -61,7 +61,9 @@ from app.shopcopy import (
 # приходит, а оплаченный, но не полученный счёт не должен терять деньги.
 RECONCILE_EVERY_SECONDS = 60
 
-BANNER_PATH = os.path.join(os.path.dirname(__file__), "static", "shop_banner.jpg")
+# Баннер живёт в app/static/shop_banner.jpg и лежит в репозитории: его
+# закидывает владелец (сейчас — через git), деплой его не трогает.
+BANNER_PATH = shopcard.banner_path()
 
 CAPTION_LIMIT = 1024
 
@@ -74,6 +76,8 @@ CARD_FILE_IDS = {}                            # account_id -> (сигнатур�
 KEYBOARD_SENT = set()                         # чаты, где клавиатура уже показана
 PENDING_SLOT = {}                             # chat_id -> слот, ждущий эмодзи
 PENDING_BG = {}                               # chat_id -> фон, ждущий картинку
+# Признак «фон» в PENDING_BG, означающий главную картинку, а не фон карточки
+BANNER_KEY = "__banner__"
 
 
 def _api(method, **kwargs):
@@ -150,19 +154,28 @@ def reply_keyboard():
 
 
 def nav_back():
-    return [[{"text": "← Каталог", "callback_data": "catalog"},
+    return [[shopemoji.button("back", text="Каталог", callback_data="catalog"),
              shopemoji.button("home", callback_data="menu")]]
 
 
 def catalog_buttons(accounts):
+    """Строка каталога: дата реги · ник*** · цена. Иконка кнопки — плашка ТОП.
+
+    У кнопки Telegram ровно одно место под иконку, поэтому для топовых
+    аккаунтов ставим эмодзи ТОП, а обычным — ничего (пустая иконка ломает
+    выравнивание, поэтому просто без icon_custom_emoji_id).
+    """
     rows = []
+    top_icon = shopemoji.icon_id("top")
     for account in accounts[:30]:
         price = f"${account.sold_price:.0f}" if account.sold_price else "—"
-        # ник показываем замаскированным: список видят все покупатели
         name = mask_nick(account.nick or (account.email or "").split("@")[0] or f"#{account.id}")
-        since = account.reg_date.strftime("%d.%m.%Y") if account.reg_date else ""
-        label = f"{name} · {price}" + (f" · {since}" if since else "")
-        rows.append([{"text": label[:64], "callback_data": f"card:{account.id}"}])
+        since = account.reg_date.strftime("%d.%m.%Y") if account.reg_date else "—"
+        label = f"{since} · {name} · {price}"
+        button = {"text": label[:64], "callback_data": f"card:{account.id}"}
+        if account.is_top and top_icon:
+            button["icon_custom_emoji_id"] = top_icon
+        rows.append([button])
     if not rows:
         return [[{"text": "Пока нет аккаунтов", "callback_data": "noop"}]]
     rows.append([shopemoji.button("refresh", callback_data="catalog")])
@@ -283,8 +296,10 @@ def _edit_media(chat_id, message_id, ref, caption, buttons):
     нужна, и покупатель не видит лишнего мелькающего сообщения.
     """
     markup = {"inline_keyboard": buttons}
+    # В InputMediaPhoto файл лежит в поле media (не photo): Telegram отвечает
+    # "can't parse InputMedia: media not found", если назвать его иначе.
     if ref.get("file_id"):
-        media = {"type": "photo", "photo": ref["file_id"], "caption": caption, "parse_mode": "HTML"}
+        media = {"type": "photo", "media": ref["file_id"], "caption": caption, "parse_mode": "HTML"}
         try:
             _api("editMessageMedia", json={
                 "chat_id": chat_id, "message_id": message_id,
@@ -294,7 +309,7 @@ def _edit_media(chat_id, message_id, ref, caption, buttons):
         except RuntimeError as error:
             return _recover_edit(chat_id, message_id, caption, buttons, error)
 
-    media = {"type": "photo", "photo": "attach://photo", "caption": caption, "parse_mode": "HTML"}
+    media = {"type": "photo", "media": "attach://photo", "caption": caption, "parse_mode": "HTML"}
     try:
         message = _api("editMessageMedia",
                        data={"chat_id": chat_id, "message_id": message_id,
@@ -412,7 +427,7 @@ def shop_contact():
 
 def show_menu(chat_id):
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    caption = shopemoji.header("catalog", WELCOME) + f"\n\nБронь держится {minutes} минут."
+    caption = shopemoji.header("catalog", WELCOME.format(minutes=minutes))
     show_screen(chat_id, caption, menu_buttons())
 
 
@@ -474,7 +489,8 @@ def show_status(chat_id):
     lines = []
     for order in orders:
         account = db.session.get(Account, order.account_id)
-        name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
+        name = mask_nick((account.nick or account.email.split("@")[0]) if account
+                         else f"#{order.account_id}")
         lines.append(f"{name} · ${order.amount:.2f} · <code>{order.status}</code>")
     show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), menu_buttons())
 
@@ -517,6 +533,8 @@ def _resolve(text):
         return "emoji", EMOJI_COMMANDS.get(lowered, "list")
     if lowered.startswith("/bg") or lowered.startswith("/фон"):
         return "bg", None
+    if lowered.startswith("/banner") or lowered.startswith("/баннер"):
+        return "banner", None
     for keyword, action in SECTION_KEYWORDS.items():
         if keyword in lowered:
             return "section", action
@@ -545,6 +563,8 @@ def handle_update(update):
         return _emoji_command(chat_id, message, action)
     if kind == "bg":
         return _bg_command(chat_id, message)
+    if kind == "banner":
+        return _banner_command(chat_id, message)
 
     if action == "catalog":
         show_catalog(chat_id)
@@ -634,7 +654,7 @@ def _largest_file_id(message):
 
 
 def _try_save_background(chat_id, message):
-    """Кладёт присланный владельцем фон в app/static/shop_bg/."""
+    """Кладёт присланный владельцем фон в app/static/shop_bg/ или меняет баннер."""
     key = PENDING_BG.get(chat_id)
     if not key:
         return False
@@ -648,9 +668,16 @@ def _try_save_background(chat_id, message):
     PENDING_BG.pop(chat_id, None)
     try:
         data = _download_file(_api("getFile", json={"file_id": file_id})["file_path"])
+        if key == BANNER_KEY:
+            path, size = shopcard.save_banner(data)
+            # file_id баннера кэшируется — со старым картинку больше не отдаём
+            BANNER_FILE_ID["value"] = None
+            send(chat_id, f"✅ Главная картинка заменена ({size[0]}x{size[1]}). "
+                          "Проверь /start.")
+            return True
         path, size = shopcard.save_background(key, data)
     except (RuntimeError, ValueError, requests.RequestException, OSError) as error:
-        send(chat_id, f"❌ Не вышло сохранить фон «{key}»: {error}")
+        send(chat_id, f"❌ Не вышло сохранить: {error}")
         return True
 
     send(chat_id,
@@ -670,6 +697,13 @@ def _owner_only(chat_id):
          "Эта команда только для владельца бота.\n"
          f"Если это ты — добавь в .env строку <code>TELEGRAM_OWNER_ID={chat_id}</code> "
          "и выполни <code>systemctl restart account-manager-bot</code>.")
+
+
+def _banner_command(chat_id, message):
+    if not _is_owner(chat_id, message):
+        return _owner_only(chat_id)
+    PENDING_BG[chat_id] = BANNER_KEY
+    send(chat_id, "Пришли новую главную картинку (фото или файлом) — поставлю её в меню.")
 
 
 def _bg_command(chat_id, message):
@@ -765,9 +799,11 @@ def _on_callback(query):
         return show_catalog(chat_id)
 
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
+    # ник маскируем и здесь: полностью он не светится нигде в боте
+    name = mask_nick((account.nick or account.email.split("@")[0]) if account
+                     else f"#{order.account_id}")
     _answer(query["id"], "Аккаунт забронирован")
-    caption = (f"<b>{name}</b> · ${order.amount:.0f}\n\n"
+    caption = (f"{shopemoji.inline('reserve', '🔒')} <b>{name}</b> · ${order.amount:.0f}\n\n"
                + RESERVED.format(name=name, minutes=minutes,
                                  amount=order.amount, currency=order.currency))
     show_screen(chat_id, caption, paid_buttons(order, account), media="card", account=account)
@@ -838,18 +874,40 @@ BOT_COMMANDS = [
     {"command": "other", "description": "Правила и контакты"},
     {"command": "channel", "description": "Канал магазина"},
     {"command": "cancel", "description": "Отменить бронь"},
-    {"command": "emoji", "description": "Свои эмодзи на кнопках (владелец)"},
-    {"command": "bg", "description": "Загрузить фон карточки (владелец)"},
     {"command": "help", "description": "Как пользоваться"},
+]
+
+# Владельческие команды. Покупателю они не нужны, поэтому в общем меню их нет:
+# их показываем отдельным набором только в чате владельца (см. setup_bot).
+OWNER_COMMANDS = [
+    {"command": "emoji", "description": "Свои эмодзи на кнопках"},
+    {"command": "bg", "description": "Загрузить фон карточки"},
+    {"command": "banner", "description": "Заменить главную картинку"},
 ]
 
 
 def setup_bot():
-    """Список команд в меню «…»; клавиатура приходит с каждым сообщением."""
+    """Меню команд: общее — всем, владельческие — только в чате владельца.
+
+    Telegram умеет разные списки под разные scope. Благодаря этому покупатель
+    не видит служебных команд, хотя выполнить их по-прежнему может — там своя
+    проверка прав.
+    """
     try:
         _api("setMyCommands", json={"commands": BOT_COMMANDS})
     except RuntimeError as error:
-        log.warning("setMyCommands не прошёл: %s", error)
+        log.warning("setMyCommands (общий) не прошёл: %s", error)
+
+    owner = shopemoji.owner_id()
+    if not owner:
+        return
+    try:
+        _api("setMyCommands", json={
+            "commands": BOT_COMMANDS + OWNER_COMMANDS,
+            "scope": {"type": "chat", "chat_id": owner},
+        })
+    except RuntimeError as error:
+        log.warning("setMyCommands (владелец) не прошёл: %s", error)
 
 
 def run(poll_seconds=3, idle_sleep=15):

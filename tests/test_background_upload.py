@@ -199,7 +199,7 @@ with app.app_context():
 
         # ---------- 11. слишком большой файл ----------
         try:
-            shopcard.save_background("plain", b"0" * (shopcard.MAX_BACKGROUND_BYTES + 1))
+            shopcard.save_background("plain", b"0" * (shopcard.MAX_IMAGE_BYTES + 1))
             raise AssertionError("принял файл сверх лимита")
         except ValueError as error:
             assert "МБ" in str(error)
