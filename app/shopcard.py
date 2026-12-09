@@ -57,6 +57,9 @@ BACKGROUND_FILES = {
     "top_sehr": "top_sehr.jpg",
     "top_besonders": "top_besonders.jpg",
 }
+# Потолок на загружаемый фон: картинка идёт в каждом сообщении витрины,
+# Telegram отдаёт боту файлы до 20 МБ, а нам такие не нужны.
+MAX_BACKGROUND_BYTES = 6 * 1024 * 1024
 
 # Где писать текст на арте — доли от размера, поэтому фон можно перерисовать
 # в другом масштабе: раскладка уедет вместе с картинкой.
@@ -91,6 +94,9 @@ _FONT_CANDIDATES = {
 }
 _cache = {}
 _background_cache = {}
+# Меняется при загрузке нового фона: карточки, загруженные в Telegram раньше,
+# должны перерисоваться, а не отдаваться из кэша по старому file_id.
+_GENERATION = {"value": 1}
 
 
 def _font(weight, size):
@@ -146,9 +152,72 @@ def background_path(key):
     return os.path.join(BACKGROUNDS_DIR, BACKGROUND_FILES.get(key, BACKGROUND_FILES["plain"]))
 
 
+def save_background(key, data):
+    """Кладёт нарисованный фон в папку витрины.
+
+    Имя файла всегда берётся из BACKGROUND_FILES, а не из того, что пришло с
+    картинкой: иначе присланный путь мог бы записать файл куда угодно.
+    """
+    if key not in BACKGROUND_FILES:
+        raise ValueError(f"неизвестный фон: {key}")
+    if not data:
+        raise ValueError("пустой файл")
+    if len(data) > MAX_BACKGROUND_BYTES:
+        raise ValueError(f"файл больше {MAX_BACKGROUND_BYTES // (1024 * 1024)} МБ")
+
+    # принимаем только настоящую картинку нужных пропорций
+    try:
+        with Image.open(io.BytesIO(data)) as source:
+            source.load()
+            width, height = source.size
+            converted = source.convert("RGB")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"это не читается как картинка: {error}") from error
+    if width < 400 or height < 120:
+        raise ValueError(f"слишком маленькое разрешение: {width}x{height}")
+
+    path = background_path(key)
+    os.makedirs(BACKGROUNDS_DIR, exist_ok=True)
+    temp = path + ".tmp"
+    # JPEG — то, что просит владелец; quality держим высоким, карточка мелкая
+    converted.save(temp, format="JPEG", quality=90, optimize=True)
+    os.replace(temp, path)
+    _background_cache.pop(key, None)
+    # карточки уже загружены в Telegram по file_id — с новым фоном они должны
+    # перерисоваться, а не отдаваться из кэша со старым артом
+    bump_generation()
+    return path, (width, height)
+
+
+def background_generation():
+    """Меняется при каждом сохранении фона — входит в сигнатуру карточки."""
+    return _GENERATION["value"]
+
+
+def bump_generation():
+    _GENERATION["value"] += 1
+    return _GENERATION["value"]
+
+
 def missing_backgrounds():
     """Какие фоны ещё не положены в app/static/shop_bg — для лога и подсказки."""
     return [key for key in BACKGROUND_FILES if not os.path.exists(background_path(key))]
+
+
+def background_sizes():
+    """Что лежит сейчас: key -> (ширина, высота) или None."""
+    report = {}
+    for key in BACKGROUND_FILES:
+        path = background_path(key)
+        if not os.path.exists(path):
+            report[key] = None
+            continue
+        try:
+            with Image.open(path) as image:
+                report[key] = image.size
+        except OSError:
+            report[key] = None
+    return report
 
 
 def _load_background(key):

@@ -5,3 +5,9 @@ instance/
 .idea/
 *.db
 account.txt
+
+# фоны карточек загружает владелец через /bg прямо на сервере —
+# в репозитории их быть не должно, описание лежит в README.txt
+app/static/shop_bg/*.jpg
+app/static/shop_bg/*.png
+app/static/shop_bg/*.jpeg

@@ -73,6 +73,7 @@ BANNER_FILE_ID = {"value": None}             # кэш file_id баннера
 CARD_FILE_IDS = {}                            # account_id -> (сигнатура, file_id)
 KEYBOARD_SENT = set()                         # чаты, где клавиатура уже показана
 PENDING_SLOT = {}                             # chat_id -> слот, ждущий эмодзи
+PENDING_BG = {}                               # chat_id -> фон, ждущий картинку
 
 
 def _api(method, **kwargs):
@@ -255,6 +256,8 @@ def _card_signature(account):
     raw = "|".join(str(v) for v in (
         account.nick, account.email, account.status, account.sold_price, account.reg_date,
         account.is_top, bool(badge and badge.very_reliable), bool(badge and badge.especially_reliable),
+        # фон меняется независимо от аккаунта — новое поколение ломает старый кэш
+        shopcard.background_generation(),
     ))
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
@@ -512,6 +515,8 @@ def _resolve(text):
     lowered = text.lower().strip()
     if lowered.startswith("/emoji"):
         return "emoji", EMOJI_COMMANDS.get(lowered, "list")
+    if lowered.startswith("/bg") or lowered.startswith("/фон"):
+        return "bg", None
     for keyword, action in SECTION_KEYWORDS.items():
         if keyword in lowered:
             return "section", action
@@ -531,9 +536,15 @@ def handle_update(update):
     if _try_bind_emoji(chat_id, message):
         return
 
+    # владелец прислал картинку для фона — сохраняем на сервер
+    if _try_save_background(chat_id, message):
+        return
+
     kind, action = _resolve(text)
     if kind == "emoji":
         return _emoji_command(chat_id, message, action)
+    if kind == "bg":
+        return _bg_command(chat_id, message)
 
     if action == "catalog":
         show_catalog(chat_id)
@@ -598,10 +609,95 @@ def _is_owner(chat_id, message=None):
     return str(chat_id) in {str(v) for v in known}
 
 
+def _download_file(file_path):
+    """Скачивает файл, который бот получил от пользователя.
+
+    getFile отдаёт относительный путь; сами файлы тянутся GET-ом с
+    api.telegram.org и живут час, поэтому сохраняем сразу.
+    """
+    token = current_app.config["TELEGRAM_BOT_TOKEN"]
+    response = requests.get(f"https://api.telegram.org/file/bot{token}/{file_path}", timeout=60)
+    response.raise_for_status()
+    return response.content
+
+
+def _largest_file_id(message):
+    """(file_id, подпись) самой большой картинки в сообщении: фото или документ."""
+    photo = message.get("photo") or []
+    if photo:
+        best = max(photo, key=lambda size: size.get("file_size", 0))
+        return best["file_id"], (message.get("caption") or "").strip()
+    document = message.get("document")
+    if document:
+        return document["file_id"], (document.get("file_name") or "").strip()
+    return None, ""
+
+
+def _try_save_background(chat_id, message):
+    """Кладёт присланный владельцем фон в app/static/shop_bg/."""
+    key = PENDING_BG.get(chat_id)
+    if not key:
+        return False
+    if not _is_owner(chat_id, message):
+        return False
+    file_id, _ = _largest_file_id(message)
+    if not file_id:
+        send(chat_id, "Жду картинку — пришли её фото или файлом.")
+        return True
+
+    PENDING_BG.pop(chat_id, None)
+    try:
+        data = _download_file(_api("getFile", json={"file_id": file_id})["file_path"])
+        path, size = shopcard.save_background(key, data)
+    except (RuntimeError, ValueError, requests.RequestException, OSError) as error:
+        send(chat_id, f"❌ Не вышло сохранить фон «{key}»: {error}")
+        return True
+
+    send(chat_id,
+         f"✅ Фон «{key}» сохранён ({size[0]}x{size[1]}).\n"
+         f"Осталось без фона: {', '.join(shopcard.missing_backgrounds()) or 'ничего'}. "
+         "Карточки начнут использовать его сразу, рестарт не нужен.")
+    return True
+
+
+def _owner_only(chat_id):
+    """Владельческая команда от чужого чата.
+
+    Свой chat_id сообщаем: он не секрет (его видит сам пишущий), а без него
+    владельцу нечем объяснить боту, кто он, если TELEGRAM_OWNER_ID не задан.
+    """
+    send(chat_id,
+         "Эта команда только для владельца бота.\n"
+         f"Если это ты — добавь в .env строку <code>TELEGRAM_OWNER_ID={chat_id}</code> "
+         "и выполни <code>systemctl restart account-manager-bot</code>.")
+
+
+def _bg_command(chat_id, message):
+    if not _is_owner(chat_id, message):
+        return _owner_only(chat_id)
+
+    parts = (message.get("text") or "").split()
+    if len(parts) < 2:
+        report = shopcard.background_sizes()
+        lines = [f"<code>{key:<14}</code> " + (f"{size[0]}x{size[1]}" if size else "нет файла")
+                 for key, size in report.items()]
+        send(chat_id,
+             "<b>Фоны карточек</b>\n\n" + "\n".join(lines) +
+             "\n\nЗагрузка: <code>/bg top_sehr</code> — и пришли картинку.\n"
+             "Ключи: " + ", ".join(shopcard.BACKGROUND_FILES))
+        return
+
+    key = parts[1].strip().lower().lstrip("/")
+    if key not in shopcard.BACKGROUND_FILES:
+        send(chat_id, "Неизвестный фон. Есть: " + ", ".join(shopcard.BACKGROUND_FILES))
+        return
+    PENDING_BG[chat_id] = key
+    send(chat_id, f"Пришли картинку для фона «{key}» — сохраню её на сервер.")
+
+
 def _emoji_command(chat_id, message, mode):
     if not _is_owner(chat_id, message):
-        send(chat_id, "Эта команда только для владельца бота.")
-        return
+        return _owner_only(chat_id)
     if mode == "reset":
         shopemoji.reset_icons()
         send(chat_id, "✅ Все свои эмодзи сняты, кнопки вернулись к обычным.")
@@ -743,6 +839,7 @@ BOT_COMMANDS = [
     {"command": "channel", "description": "Канал магазина"},
     {"command": "cancel", "description": "Отменить бронь"},
     {"command": "emoji", "description": "Свои эмодзи на кнопках (владелец)"},
+    {"command": "bg", "description": "Загрузить фон карточки (владелец)"},
     {"command": "help", "description": "Как пользоваться"},
 ]
 
