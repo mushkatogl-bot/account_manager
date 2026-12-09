@@ -259,6 +259,76 @@ with app.app_context():
             assert order.status == ShopOrder.PENDING and order.tg_user_id == "5"
         print("OK: «Купить» — резерв и ссылка оплаты на том же экране")
 
+        # ---------- 6b. «Мои заказы»: строка заказа = кнопка к счёту ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query("status", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert edit, methods()
+        cap = caption_of(edit)
+        assert "ждёт оплаты" in cap, cap
+        kb = markup_of(edit)["inline_keyboard"]
+        order_btn = next(b for row in kb for b in row if b["callback_data"].startswith("order:"))
+        assert order_btn["text"].startswith("Счёт"), order_btn
+        print("OK: «Мои заказы» — у активной брони кнопка «Счёт»")
+
+        order_id = int(order_btn["callback_data"].split(":", 1)[1])
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"order:{order_id}", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        cap = caption_of(edit)
+        assert "забронирован" in cap and "$37" in cap, cap
+        rows = markup_of(edit)["inline_keyboard"]
+        assert rows[0][0]["url"] == "https://t.me/xRocket?start=inv_9", rows
+        assert rows[1][0]["callback_data"] == f"cancel:{order_id}", rows
+        print("OK: экран заказа — «Оплатить» и «Отменить бронь»")
+
+        # ---------- 6c. ссылка потерялась — счёт создаётся заново ----------
+        with app.app_context():
+            order = db.session.query(ShopOrder).filter_by(account_id=rec_id).one()
+            order.pay_link = None
+            db.session.commit()
+            oid = order.id
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"order:{oid}", message_id=screen_id)})
+        rows = markup_of(last("editMessageMedia"))["inline_keyboard"]
+        assert rows[0][0]["callback_data"] == f"pay:{oid}", rows
+        REQ.clear()
+        with mock.patch("app.shop.xrocket.create_invoice") as ci:
+            from app.xrocket import InvoiceResult
+            ci.return_value = InvoiceResult("inv_10", "ord_x", "active", "https://t.me/xRocket?start=inv_10")
+            shopbot.handle_update({"callback_query": query(f"pay:{oid}", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert edit, methods()
+        assert markup_of(edit)["inline_keyboard"][0][0]["url"] == "https://t.me/xRocket?start=inv_10"
+        print("OK: «Получить счёт» пересоздаёт счёт, если ссылка не сохранилась")
+
+        # ---------- 6d. отмена из списка ----------
+        with app.app_context():
+            order = db.session.query(ShopOrder).filter_by(account_id=rec_id).one()
+            order.pay_link = "https://t.me/xRocket?start=inv_10"
+            db.session.commit()
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"cancel:{oid}", message_id=screen_id, qid="q2")})
+        assert last("answerCallbackQuery")["json"]["text"] == "Бронь отменена", last("answerCallbackQuery")
+        with app.app_context():
+            assert db.session.get(ShopOrder, oid).status == ShopOrder.CANCELLED
+        # вернём бронь в работу для следующих шагов
+        with app.app_context():
+            order = db.session.get(ShopOrder, oid)
+            order.status = ShopOrder.PENDING
+            db.session.commit()
+        print("OK: «Отменить бронь» снимает именно этот заказ")
+
+        # ---------- 6e. повторное «Купить» по своей брони ведёт к счёту ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"buy:{rec_id}", message_id=screen_id, qid="q3")})
+        edit = last("editMessageMedia")
+        assert edit, methods()
+        assert "забронирован" in caption_of(edit), caption_of(edit)
+        assert markup_of(edit)["inline_keyboard"][0][0]["url"].endswith("inv_10")
+        assert "зарезервирован" not in caption_of(edit)
+        print("OK: повторный «Купить» показывает тот же счёт, а не ошибку")
+
         # ---------- 7. проданный аккаунт ----------
         REQ.clear()
         shopbot.handle_update({"callback_query": query(f"card:{gone_id}", message_id=screen_id)})

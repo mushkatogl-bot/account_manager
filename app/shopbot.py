@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 
 import requests
 from flask import current_app
@@ -32,8 +33,10 @@ from app import db
 from app import shopemoji
 from app.models import Account, ShopOrder, ShopSetting, User
 from app.shop import (
+    active_order,
     cancel_reservation,
     create_order,
+    ensure_invoice,
     expire_stale_orders,
     file_for_order,
     is_enabled,
@@ -479,20 +482,101 @@ def show_channel(chat_id):
     show_screen(chat_id, shopemoji.header("channel", CHANNEL_TEXT), buttons)
 
 
-def show_status(chat_id):
+ORDER_LABELS = {
+    ShopOrder.PENDING: "ждёт оплаты",
+    ShopOrder.PAID: "оплачен",
+    ShopOrder.DELIVERED: "выдан",
+    ShopOrder.CANCELLED: "отменён",
+    ShopOrder.EXPIRED: "бронь истекла",
+    ShopOrder.FAILED: "ошибка выдачи",
+}
+
+
+def _order_name(order):
+    account = db.session.get(Account, order.account_id)
+    return mask_nick((account.nick or account.email.split("@")[0]) if account
+                     else f"#{order.account_id}")
+
+
+def _minutes_left(order):
+    seconds = (order.expires_at - datetime.utcnow()).total_seconds()
+    return max(1, int(seconds // 60))
+
+
+def _print_order(order, name):
+    """Одна строка списка: ник · цена · человеческий статус."""
+    if order.is_active:
+        return f"<b>{name}</b> · ${order.amount:.0f} · ждёт оплаты, ещё {_minutes_left(order)} мин"
+    return f"<b>{name}</b> · ${order.amount:.0f} · {ORDER_LABELS.get(order.status, order.status)}"
+
+
+def show_status(chat_id, user_id=None):
+    user_id = user_id or chat_id
     orders = db.session.scalars(
-        select(ShopOrder).where(ShopOrder.tg_user_id == str(chat_id)).order_by(ShopOrder.id.desc()).limit(5)
+        select(ShopOrder).where(ShopOrder.tg_user_id == str(user_id))
+        .order_by(ShopOrder.id.desc()).limit(8)
     ).all()
     if not orders:
         show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\nУ вас пока нет заказов.", menu_buttons())
         return
-    lines = []
+
+    lines = ["📋 <b>Ваши заказы</b>", ""]
+    buttons = []
     for order in orders:
-        account = db.session.get(Account, order.account_id)
-        name = mask_nick((account.nick or account.email.split("@")[0]) if account
-                         else f"#{order.account_id}")
-        lines.append(f"{name} · ${order.amount:.2f} · <code>{order.status}</code>")
-    show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), menu_buttons())
+        name = _order_name(order)
+        lines.append(_print_order(order, name))
+        label = f"Счёт · {name} · ${order.amount:.0f}"
+        if len(label) > 64:
+            label = f"Счёт · {name}"
+        buttons.append([{"text": label, "callback_data": f"order:{order.id}"}])
+    lines += ["", "Нажми на заказ — покажу счёт и кнопку оплаты."]
+    buttons.append(nav_back()[-1])
+    show_screen(chat_id, "\n".join(lines), buttons)
+
+
+def show_order(chat_id, order_id, user_id=None):
+    """Счёт одного заказа: сумма, срок брони и рабочая кнопка оплаты."""
+    user_id = user_id or chat_id
+    order = db.session.get(ShopOrder, order_id)
+    if order is None or str(order.tg_user_id or "") != str(user_id):
+        show_screen(chat_id, "🚫 Заказ не найден.", menu_buttons())
+        return
+
+    name = _order_name(order)
+    back = [[shopemoji.button("orders", text="Мои заказы", callback_data="status")]]
+    price = f"${order.amount:.0f}"
+
+    if order.is_active:
+        link = order.pay_link
+        caption = (f"🔒 <b>{name}</b> забронирован на {_minutes_left(order)} мин.\n"
+                   f"К оплате: <b>{price}</b> ({order.currency})\n\n"
+                   "Переведи USDT через @xRocket — файл с данными придёт сюда "
+                   "автоматически.")
+        if link:
+            buttons = [[{"text": f"Оплатить {price}", "url": link}],
+                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}"}],
+                       back[0]]
+        else:
+            buttons = [[{"text": "Получить счёт", "callback_data": f"pay:{order.id}"}],
+                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}"}],
+                       back[0]]
+        show_screen(chat_id, caption, buttons)
+        return
+
+    if order.status in (ShopOrder.PAID, ShopOrder.DELIVERED):
+        caption = (f"✅ <b>{name}</b> · {price} — оплачен.\n\n"
+                   "Файл с данными отправлен в этот чат. Если его нет — напиши "
+                   "нам, выдадим повторно.")
+    elif order.status == ShopOrder.EXPIRED:
+        caption = (f"⌛ <b>{name}</b> · {price} — бронь истекла, "
+                   "аккаунт вернулся в каталог.")
+    elif order.status == ShopOrder.CANCELLED:
+        caption = f"🚫 <b>{name}</b> · {price} — бронь отменена."
+    else:
+        caption = (f"⚠️ <b>{name}</b> · {price} — {ORDER_LABELS.get(order.status, order.status)}. "
+                   "Напиши нам, разберёмся.")
+    show_screen(chat_id, caption,
+                [[shopemoji.button("contact", url=shop_contact())], back[0]])
 
 
 # ============================================================
@@ -549,6 +633,7 @@ def handle_update(update):
         return
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
+    user_id = (message.get("from") or {}).get("id") or chat_id
 
     # владелец прислал эмодзи — привязываем его id к ожидающему слоту
     if _try_bind_emoji(chat_id, message):
@@ -569,13 +654,13 @@ def handle_update(update):
     if action == "catalog":
         show_catalog(chat_id)
     elif action == "status":
-        show_status(chat_id)
+        show_status(chat_id, user_id)
     elif action == "other":
         show_rules(chat_id)
     elif action == "channel":
         show_channel(chat_id)
     elif action == "cancel":
-        _cancel(chat_id)
+        _cancel(chat_id, user_id)
     elif action == "help":
         send(chat_id,
              "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
@@ -773,7 +858,7 @@ def _on_callback(query):
         return show_catalog(chat_id)
     if data == "status":
         _answer(query["id"], "")
-        return show_status(chat_id)
+        return show_status(chat_id, user_id)
     if data == "other":
         _answer(query["id"], "")
         return show_rules(chat_id)
@@ -786,6 +871,13 @@ def _on_callback(query):
     if data.startswith("card:"):
         _answer(query["id"], "")
         return show_card(chat_id, int(data.split(":", 1)[1]))
+    if data.startswith("order:"):
+        _answer(query["id"], "")
+        return show_order(chat_id, int(data.split(":", 1)[1]), user_id)
+    if data.startswith("cancel:"):
+        return _cancel_one(chat_id, int(data.split(":", 1)[1]), query["id"], user_id)
+    if data.startswith("pay:"):
+        return _pay_again(chat_id, int(data.split(":", 1)[1]), query["id"], user_id)
     if not data.startswith("buy:"):
         _answer(query["id"], "")
         return
@@ -795,6 +887,11 @@ def _on_callback(query):
     try:
         order = create_order(account_id, tg_user_id=user_id, tg_username=from_user.get("username"))
     except LookupError as error:
+        # аккаунт уже у него в брони — не ругаемся, а показываем его счёт
+        mine = active_order(account_id)
+        if mine is not None and str(mine.tg_user_id or "") == str(user_id):
+            _answer(query["id"], "У тебя уже есть бронь этого аккаунта")
+            return show_order(chat_id, mine.id, user_id)
         _answer(query["id"], str(error), show_alert=True)
         return show_catalog(chat_id)
 
@@ -825,10 +922,11 @@ def _answer(callback_id, text, *, show_alert=False):
         pass
 
 
-def _cancel(chat_id):
+def _cancel(chat_id, user_id=None):
+    user_id = user_id or chat_id
     order = db.session.scalar(
         select(ShopOrder).where(
-            ShopOrder.tg_user_id == str(chat_id), ShopOrder.status == ShopOrder.PENDING
+            ShopOrder.tg_user_id == str(user_id), ShopOrder.status == ShopOrder.PENDING
         ).order_by(ShopOrder.id.desc()).limit(1)
     )
     if order is None:
@@ -836,6 +934,38 @@ def _cancel(chat_id):
         return
     cancel_reservation(order)
     send(chat_id, "✅ Бронь отменена, аккаунт снова в каталоге.", keyboard=reply_keyboard())
+
+
+def _cancel_one(chat_id, order_id, callback_id, user_id=None):
+    """Отмена конкретной брони из списка «Мои заказы»."""
+    user_id = user_id or chat_id
+    order = db.session.get(ShopOrder, order_id)
+    if order is None or str(order.tg_user_id or "") != str(user_id):
+        _answer(callback_id, "Заказ не найден", show_alert=True)
+        return show_status(chat_id, user_id)
+    if not order.is_active:
+        _answer(callback_id, "Эта бронь уже не активна", show_alert=True)
+        return show_order(chat_id, order_id, user_id)
+    cancel_reservation(order)
+    _answer(callback_id, "Бронь отменена")
+    show_status(chat_id, user_id)
+
+
+def _pay_again(chat_id, order_id, callback_id, user_id=None):
+    """Счёт не создался при брони — пробуем выпустить его ещё раз."""
+    user_id = user_id or chat_id
+    order = db.session.get(ShopOrder, order_id)
+    if order is None or str(order.tg_user_id or "") != str(user_id):
+        _answer(callback_id, "Заказ не найден", show_alert=True)
+        return show_status(chat_id, user_id)
+    link = ensure_invoice(order)
+    if not link:
+        _answer(callback_id,
+                "Счёт сейчас не создался. Попробуй через минуту или напиши нам.",
+                show_alert=True)
+        return show_order(chat_id, order_id, user_id)
+    _answer(callback_id, "Счёт готов")
+    show_order(chat_id, order_id, user_id)
 
 
 def deliver_pending():

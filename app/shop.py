@@ -110,6 +110,40 @@ def create_order(account_id, *, tg_user_id, tg_username):
     return order
 
 
+def ensure_invoice(order):
+    """Ссылка на оплату для экрана «Мои заказы».
+
+    Счёт в xRocket мог не создаться (сеть/ошибка API) — тогда order.pay_link
+    пуст, и покупатель видит бронь без кнопки «Оплатить». Здесь пробуем
+    выпустить счёт ещё раз, не создавая новую бронь. Возвращает ссылку или
+    None, если заказ уже не ждёт оплаты.
+    """
+    if order.status != ShopOrder.PENDING:
+        return order.pay_link
+    if order.pay_link:
+        return order.pay_link
+    seconds = max(60, int((order.expires_at - datetime.utcnow()).total_seconds()))
+    try:
+        invoice = xrocket.create_invoice(
+            client_invoice_id=order.client_order_id,
+            amount=order.amount,
+            currency=order.currency,
+            description=f"Account #{order.account_id}",
+            expires_in_ms=seconds * 1000,
+            tg_user_id=order.tg_user_id,
+            tg_username=order.tg_username,
+        )
+    except xrocket.XRocketError as error:
+        current_app.logger.warning(
+            "повторный счёт %s не создан: %s", order.client_order_id, error
+        )
+        return None
+    order.xrocket_invoice_id = invoice.invoice_id
+    order.pay_link = invoice.bot_link
+    db.session.commit()
+    return order.pay_link
+
+
 def expire_stale_orders():
     """Снимает резерв у неоплаченных заказов после истечения срока.
 
