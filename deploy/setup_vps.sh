@@ -45,7 +45,7 @@ apt-get update -qq || die "apt-get update не прошёл"
 step "2. Базовые пакеты"
 apt-get install -y -qq nginx git curl ca-certificates gnupg unzip \
   python3 python3-venv python3-pip certbot python3-certbot-nginx \
-  postgresql-common >/dev/null || die "не удалось поставить пакеты"
+  postgresql-common fonts-dejavu-core >/dev/null || die "не удалось поставить пакеты"
 
 # ---------------------------------------------------------------- 2. PostgreSQL 18
 step "3. PostgreSQL 18 (дамп Render снят 18-й версией)"

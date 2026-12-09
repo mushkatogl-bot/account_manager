@@ -1,10 +1,14 @@
-"""Рисунок товарной карточки аккаунта для Telegram-бота (PNG).
+"""Плашка аккаунта для Telegram-бота в стиле Kleinanzeigen.
 
-В базе картинок нет — карточка собирается из текстовых полей аккаунта:
-ник, статус, надёжность, цена. Пароли, куки и полные адреса почты на
-карточку не попадают: её видят все покупатели.
+Карточка рисуется из текстовых полей аккаунта: аватар-кружок с буквой, ник,
+«Privater Nutzer», «Aktiv seit <дата>», фиолетовые плашки надёжности и цена.
+Пароли, куки и полный адрес почты на карточку не попадают — её видят все.
 
-Высота подстраивается под содержимое, поэтому пустых блоков нет.
+Что сознательно НЕ рисуем (по сравнению с оригиналом Kleinanzeigen):
+  * блок «Verkaufsübersicht» справа;
+  * ссылку «Folge ich»;
+  * кружок «i» в углу;
+  * упоминание блокировок, разблокировок и переписки с поддержкой.
 """
 from __future__ import annotations
 
@@ -14,47 +18,20 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
-CARD_WIDTH = 1080
-MARGIN = 56
-PAD = 56
-RADIUS = 40
+WIDTH = 1080
+HEIGHT = 420
 
-INK = (24, 34, 40)
-MUTED = (110, 126, 134)
-LINE = (226, 233, 235)
-MINT = (54, 174, 133)
-MINT_DARK = (17, 104, 76)
-GOLD = (176, 128, 18)
-CARD_BG = (255, 255, 255)
-PAGE_BG = (238, 243, 245)
-
-# Подписи для покупателя: витрина работает в Telegram, язык выбирается магазином.
-LABELS = {
-    "ru": {
-        "reg": "Дата регистрации",
-        "device": "Регистрировался",
-        "phone": "Телефон",
-        "phone_yes": "привязан",
-        "unsub": "Отписок",
-        "cookies": "Куки сразу",
-        "top": "ТОП",
-        "active": "Льёт с реги",
-        "price_note": "оплата в USDT через @xRocket",
-        "on_request": "цена по запросу",
-    },
-    "de": {
-        "reg": "Registriert am",
-        "device": "Registrierung mit",
-        "phone": "Telefon",
-        "phone_yes": "verifiziert",
-        "unsub": "Abmeldungen",
-        "cookies": "Sofort Cookies",
-        "top": "TOP",
-        "active": "Aktiv ab Registrierung",
-        "price_note": "Zahlung in USDT über @xRocket",
-        "on_request": "Preis auf Anfrage",
-    },
-}
+# Палитра Kleinanzeigen
+PAGE = (255, 255, 255)
+INK = (26, 26, 26)
+MUTED = (112, 112, 112)
+FAINT = (160, 160, 160)
+AVATAR_BG = (196, 196, 196)
+AVATAR_INK = (74, 74, 74)
+PURPLE_BG = (232, 226, 252)
+PURPLE_INK = (106, 79, 224)
+LINE = (230, 230, 230)
+PRICE = (26, 26, 26)
 
 _FONT_CANDIDATES = {
     "regular": [
@@ -81,198 +58,20 @@ def _font(weight, size):
     return _cache[key]
 
 
-def mask_email(email):
-    """l***@gmx.de — домен виден, полный адрес покупателям не светится."""
-    if not email or "@" not in email:
-        return ""
-    local, domain = email.split("@", 1)
-    head = local[:2] if len(local) > 4 else local[:1]
-    return f"{head}***@{domain}"
+# Умлауты и русские буквы: если шрифта нет, Pillow возьмёт встроенный, и они
+# превратятся в пустые квадратики — это надо заметить до запуска бота.
+_GLYPH_PROBE = "äöüßЗуверласинг 01234567890$"
 
 
-@dataclass
-class CardData:
-    """Витринные поля аккаунта. Секретов (пароли, куки) здесь нет намеренно."""
-
-    title: str
-    subtitle: str = ""
-    price: str = ""
-    note: str = ""
-    chips: list = field(default_factory=list)
-    facts: list = field(default_factory=list)
-    shop_name: str = ""
-    accent: tuple = MINT
-
-
-def data_from_account(account, *, shop_name="", lang="ru", hide_email=False):
-    """CardData из аккаунта."""
-    t = LABELS.get(lang, LABELS["ru"])
-    title = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
-
-    chips = [account.status] if account.status else []
-    if account.is_top and (account.status or "").upper() != "TOP ONLINE":
-        chips.insert(0, t["top"])
-    badge = account.reliability_badge
-    if badge and badge.especially_reliable:
-        chips.append("Besonders zuverlässig")
-    elif badge and badge.very_reliable:
-        chips.append("Sehr zuverlässig")
-    if account.active_from_registration:
-        chips.append(t["active"])
-    if account.cookies_text:
-        chips.append(t["cookies"])
-
-    facts = []
-    if account.reg_date:
-        facts.append((t["reg"], account.reg_date.strftime("%d.%m.%Y")))
-    devices = [
-        label
-        for flag, label in (
-            (account.device_android, "Android"),
-            (account.device_iphone11, "iPhone 11"),
-            (account.device_iphone15, "iPhone 15"),
-            (account.is_on_pc, "PC"),
-        )
-        if flag
-    ]
-    if devices:
-        facts.append((t["device"], ", ".join(devices)))
-    if account.phone:
-        facts.append((t["phone"], t["phone_yes"]))
-    if account.unsubscribes:
-        facts.append((t["unsub"], str(len(account.unsubscribes))))
-
-    price = f"${account.sold_price:.0f}" if account.sold_price else t["on_request"]
-    return CardData(
-        title=title,
-        subtitle="" if hide_email else mask_email(account.email),
-        price=price,
-        note=t["price_note"],
-        chips=chips[:4],
-        facts=facts[:4],
-        shop_name=shop_name,
-        accent=GOLD if account.is_top else MINT,
-    )
-
-
-def render_card(data: CardData) -> bytes:
-    """PNG карточки: сначала замер, потом отрисовка — без пустых зон."""
-    ops, height = _layout(data)
-    image = Image.new("RGBA", (CARD_WIDTH, height), PAGE_BG + (255,))
-    draw = ImageDraw.Draw(image, "RGBA")
-    for call in ops:
-        call(draw)
-    buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format="PNG", optimize=True)
-    return buffer.getvalue()
-
-
-def _layout(data: CardData):
-    """Возвращает список рисующих замыканий и итоговую высоту."""
-    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
-    left = MARGIN + PAD
-    right = CARD_WIDTH - MARGIN - PAD
-    width = right - left
-
-    f_shop = _font("bold", 30)
-    f_title = _font("bold", 88)
-    f_sub = _font("regular", 40)
-    f_chip = _font("bold", 31)
-    f_label = _font("regular", 37)
-    f_value = _font("bold", 37)
-    f_price = _font("bold", 128)
-    f_note = _font("regular", 33)
-
-    title = _fit(probe, data.title, f_title, width)
-    rows = [(label, _fit(probe, value, f_value, width * 0.6)) for label, value in data.facts]
-
-    # вертикальные отступы
-    band_h = PAD + (44 if data.shop_name else 0) + 108 + (58 if data.subtitle else 0)
-    chips_h = _chips_height(probe, data.chips, f_chip, width) if data.chips else 0
-    facts_h = 60 * len(rows) if rows else 0
-    price_h = 150 + (44 if data.note else 0)
-
-    inner = band_h + (chips_h + 40 if chips_h else 0) + (facts_h + 44 if facts_h else 0) + price_h
-    card_h = inner + PAD * 2
-    height = card_h + MARGIN * 2
-    top = MARGIN
-    bottom = MARGIN + card_h
-    box = (MARGIN, top, CARD_WIDTH - MARGIN, bottom)
-
-    ops = []
-
-    # карточка с тенью
-    for offset, alpha in ((14, 12), (8, 16), (3, 20)):
-        ops.append(_rect(
-            (MARGIN + offset // 2, top + offset, CARD_WIDTH - MARGIN - offset // 2, bottom + offset),
-            RADIUS, INK + (alpha,),
-        ))
-    ops.append(_rect(box, RADIUS, CARD_BG + (255,), outline=LINE + (255,), width=2))
-
-    # цветная полоса сверху: скруглённые верхние углы, ровный низ
-    ops.append(_rect((MARGIN, top, CARD_WIDTH - MARGIN, top + band_h), RADIUS,
-                     data.accent + (22,)))
-    ops.append(_rect((MARGIN + 2, top + band_h - RADIUS, CARD_WIDTH - MARGIN - 2, top + band_h),
-                     0, CARD_BG + (255,)))
-    ops.append(_line((left, top + band_h, right, top + band_h), LINE + (255,), 2))
-
-    y = top + PAD
-    if data.shop_name:
-        ops.append(_text((left, y), data.shop_name.upper(), f_shop, data.accent))
-        y += 44
-    ops.append(_text((left, y), title, f_title, INK))
-    y += 108
-    if data.subtitle:
-        ops.append(_text((left, y), data.subtitle, f_sub, MUTED))
-    y = top + band_h + 34
-
-    if data.chips:
-        ops.extend(_chips_ops(data.chips, f_chip, left, y, right))
-        y += chips_h + 40
-
-    if rows:
-        for label, value in rows:
-            ops.append(_text((left, y), label, f_label, MUTED))
-            ops.append(_text((right, y + 6), value, f_value, INK, "ra"))
-            y += 60
-        ops.append(_line((left, y + 8, right, y + 8), LINE + (255,), 2))
-
-    price_y = bottom - PAD - 150
-    ops.append(_text((left, price_y), data.price, f_price, data.accent))
-    if data.note:
-        ops.append(_text((right, price_y + 92), data.note, f_note, MUTED, "ra"))
-
-    return ops, height
-
-
-def _chips_height(probe, chips, font, width):
-    x, rows = 0.0, 1
-    for chip in chips:
-        w = probe.textlength(chip, font=font) + 44
-        if x + w > width and x > 0:
-            rows += 1
-            x = w
-        else:
-            x += w + 14
-    return rows * 52 + (rows - 1) * 12
-
-
-def _chips_ops(chips, font, left, y, right):
-    ops, x, row_y = [], left, y
-    for chip in chips:
-        w = _probe_length(chip, font) + 44
-        if x + w > right and x > left:
-            x, row_y = left, row_y + 64
-        ops.append(_rect((x, row_y, x + w, row_y + 52), 26,
-                         MINT + (26,), outline=MINT + (120,), width=2))
-        ops.append(_text((x + w / 2, row_y + 26), chip, font, MINT_DARK, "mm"))
-        x += w + 14
-    return ops
-
-
-def _probe_length(value, font):
-    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
-    return probe.textlength(value, font=font)
+def font_report():
+    """(путь к шрифту, все ли нужные глифы рисуются) — для лога при старте."""
+    path = next((p for p in _FONT_CANDIDATES["regular"] if os.path.exists(p)), None)
+    if path is None:
+        return None, False
+    font = _font("regular", 32)
+    probe = Image.new("L", (1400, 60), 0)
+    ImageDraw.Draw(probe).text((10, 5), _GLYPH_PROBE, font=font, fill=255)
+    return path, probe.getbbox() is not None
 
 
 def _fit(draw, value, font, max_width):
@@ -283,19 +82,101 @@ def _fit(draw, value, font, max_width):
     return value.rstrip() + "…"
 
 
-def _rect(box, radius, fill, *, outline=None, width=0):
-    def call(draw):
-        draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
-    return call
+@dataclass
+class CardData:
+    """Витринные поля. Секретов здесь нет намеренно."""
+
+    name: str
+    price: str
+    since: str
+    badges: list = field(default_factory=list)
+    private_label: str = "Privater Nutzer"
 
 
-def _line(points, fill, width):
-    def call(draw):
-        draw.line(points, fill=fill, width=width)
-    return call
+def data_from_account(account):
+    """CardData из аккаунта: то же, что видит покупатель на Kleinanzeigen."""
+    name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
+    badges = []
+    if account.is_top:
+        badges.append("TOP-Zufriedenheit")
+    badge = account.reliability_badge
+    if badge and badge.especially_reliable:
+        badges.append("Besonders zuverlässig")
+    elif badge and badge.very_reliable:
+        badges.append("Sehr zuverlässig")
+    since = account.reg_date.strftime("%d.%m.%Y") if account.reg_date else "—"
+    price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
+    return CardData(name=name, price=price, since=since, badges=badges[:2])
 
 
-def _text(xy, value, font, fill, anchor=None):
-    def call(draw):
-        draw.text(xy, value, font=font, fill=fill, anchor=anchor)
-    return call
+def render_card(data: CardData) -> bytes:
+    """PNG 1080x420 — плашка товара."""
+    image = Image.new("RGB", (WIDTH, HEIGHT), PAGE)
+    draw = ImageDraw.Draw(image, "RGBA")
+
+    left = 56
+    right = WIDTH - 56
+    top = 52
+
+    # --- аватар: серый круг с первой буквой ---
+    avatar = 176
+    draw.ellipse((left, top, left + avatar, top + avatar), fill=AVATAR_BG)
+    letter = (data.name[:1] or "?").upper()
+    draw.text((left + avatar / 2, top + avatar / 2), letter, font=_font("bold", 66),
+              fill=AVATAR_INK, anchor="mm")
+
+    text_x = left + avatar + 40
+
+    # --- ник ---
+    draw.text((text_x, top + 6), _fit(draw, data.name, _font("bold", 60), right - text_x - 220),
+              font=_font("bold", 60), fill=INK)
+
+    # --- фиолетовые плашки ---
+    y = top + 88
+    x = text_x
+    for label in data.badges:
+        font = _font("bold", 29)
+        w = draw.textlength(label, font=font) + 40
+        if x + w > right:
+            break
+        draw.rounded_rectangle((x, y, x + w, y + 50), radius=12, fill=PURPLE_BG)
+        draw.text((x + w / 2, y + 25), label, font=font, fill=PURPLE_INK, anchor="mm")
+        x += w + 14
+
+    # --- цена справа вверху ---
+    price_font = _font("bold", 62)
+    draw.text((right, top + 4), data.price, font=price_font, fill=PRICE, anchor="ra")
+
+    # --- разделитель ---
+    sep_y = top + avatar + 44
+    draw.line((left, sep_y, right, sep_y), fill=LINE, width=2)
+
+    # --- нижняя строка: Privater Nutzer + Aktiv seit ---
+    bottom_y = sep_y + 52
+    x = left
+    x = _icon_person(draw, x, bottom_y + 20) + 16
+    draw.text((x, bottom_y), data.private_label, font=_font("regular", 34), fill=MUTED)
+    x += draw.textlength(data.private_label, font=_font("regular", 34)) + 56
+
+    x = _icon_bookmark(draw, x, bottom_y + 4) + 16
+    since_text = f"Aktiv seit {data.since}"
+    draw.text((x, bottom_y), since_text, font=_font("regular", 34), fill=MUTED)
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", optimize=True)
+    return buffer.getvalue()
+
+
+def _icon_person(draw, x, cy):
+    """Серый контурный значок пользователя. Возвращает правый край."""
+    r = 13
+    draw.ellipse((x + 9, cy - 22, x + 9 + 2 * r, cy - 22 + 2 * r), outline=FAINT, width=3)
+    draw.arc((x, cy + 2, x + 28, cy + 30), start=180, end=360, fill=FAINT, width=3)
+    return x + 32
+
+
+def _icon_bookmark(draw, x, cy):
+    """Серый значок закладки."""
+    pts = [(x, cy), (x + 24, cy), (x + 24, cy + 30), (x + 12, cy + 20), (x, cy + 30)]
+    draw.line(pts + [pts[0]], fill=FAINT, width=3, joint="curve")
+    return x + 32
