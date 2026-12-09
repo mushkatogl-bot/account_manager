@@ -292,7 +292,8 @@ body { background: var(--am-page); }
 .am-mail-reply .am-icon { width: 1.65rem; height: 1.65rem; }
 .am-mail-reply:hover { background: color-mix(in srgb, #36ae85 18%, transparent); }
 .am-mail-reply:disabled { opacity: .5; }
-.am-table > :not(caption) > * > .am-listing-cell { width: 3.25rem; min-width: 3.25rem; padding-inline: .2rem; text-align: center; }
+.am-table > :not(caption) > * > .am-listing-cell { width: 5.6rem; min-width: 5.6rem; padding-inline: .2rem; text-align: center; }
+.am-table th.am-listing-cell { line-height: 1.15; letter-spacing: .02em; font-size: .66rem; }
 .am-listing-cell .am-listing-flag { vertical-align: middle; cursor: pointer; }
 .am-listing-cell .am-listing-flag:disabled { opacity: .5; }
 .am-sold-btn { display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; margin-left: .15rem; padding: 0; border: 1px solid var(--am-line); border-radius: .4rem; background: var(--am-soft); color: #137454; vertical-align: middle; }
