@@ -26,5 +26,7 @@ class Config:
     # Telegram id владельца витрины: только он может привязывать кастомные
     # эмодзи командой /emoji (их id приходят в его же сообщениях).
     TELEGRAM_OWNER_ID = os.environ.get("TELEGRAM_OWNER_ID", "")
+    # Публичный канал магазина: ссылка на кнопку «Канал» в боте.
+    TELEGRAM_CHANNEL_URL = os.environ.get("TELEGRAM_CHANNEL_URL", "https://t.me/KASelfregs_TOP_Only")
     # Публичный базовый URL сайта — для callback и deep-link'ов бота.
     PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")

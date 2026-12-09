@@ -29,6 +29,8 @@ SLOTS = {
     "refresh": {"emoji": "🔄", "label": "Обновить"},
     "back": {"emoji": "↩️", "label": "← Каталог"},
     "contact": {"emoji": "📩", "label": "Связаться с продавцом"},
+    "channel": {"emoji": "📣", "label": "Канал"},
+    "subscribe": {"emoji": "⭐️", "label": "Подписаться"},
     "paid": {"emoji": "✅", "label": "Оплачено"},
     "warn": {"emoji": "⚠️", "label": "Внимание"},
 }

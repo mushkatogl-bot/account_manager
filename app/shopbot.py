@@ -43,10 +43,11 @@ from app.shop import (
     reconcile_orders,
     showcase,
 )
-from app.shopcard import data_from_account, font_report, render_card
+from app.shopcard import data_from_account, font_report, mask_nick, render_card
 from app.shopcopy import (
     CATALOG_EMPTY,
     CATALOG_HINT,
+    CHANNEL_TEXT,
     DELIVERED_NOTE,
     GENERAL_RULES,
     RESERVED,
@@ -128,6 +129,7 @@ def menu_buttons():
         [shopemoji.button("catalog", callback_data="catalog")],
         [shopemoji.button("orders", callback_data="status"),
          shopemoji.button("rules", callback_data="other")],
+        [shopemoji.button("channel", callback_data="channel")],
     ]
 
 
@@ -136,7 +138,8 @@ def reply_keyboard():
     return {
         "keyboard": [
             [shopemoji.button("catalog"), shopemoji.button("orders")],
-            [shopemoji.button("rules"), shopemoji.button("home")],
+            [shopemoji.button("rules"), shopemoji.button("channel")],
+            [shopemoji.button("home")],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -153,7 +156,8 @@ def catalog_buttons(accounts):
     rows = []
     for account in accounts[:30]:
         price = f"${account.sold_price:.0f}" if account.sold_price else "—"
-        name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
+        # ник показываем замаскированным: список видят все покупатели
+        name = mask_nick(account.nick or (account.email or "").split("@")[0] or f"#{account.id}")
         since = account.reg_date.strftime("%d.%m.%Y") if account.reg_date else ""
         label = f"{name} · {price}" + (f" · {since}" if since else "")
         rows.append([{"text": label[:64], "callback_data": f"card:{account.id}"}])
@@ -425,7 +429,7 @@ def show_card(chat_id, account_id):
     if account is None or not account.shop_ready:
         show_screen(chat_id, "🚫 Этот аккаунт уже продали или сняли с продажи.", menu_buttons())
         return
-    name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
+    name = mask_nick(account.nick or (account.email or "").split("@")[0] or f"#{account.id}")
     price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
     caption = f"<b>{name}</b> · {price}\n\n{rules_for(account)}"
     show_screen(chat_id, caption, card_buttons(account), media="card", account=account)
@@ -437,6 +441,23 @@ def show_rules(chat_id):
         nav_back()[-1],
     ]
     show_screen(chat_id, shopemoji.header("rules", GENERAL_RULES), buttons)
+
+
+def channel_url():
+    return current_app.config.get("TELEGRAM_CHANNEL_URL", "").strip()
+
+
+def show_channel(chat_id):
+    """Экран канала: зачем он нужен и кнопка подписки."""
+    url = channel_url()
+    if not url:
+        show_screen(chat_id, "Канал пока не настроен.", menu_buttons())
+        return
+    buttons = [
+        [shopemoji.button("subscribe", text="Подписаться", url=url)],
+        nav_back()[-1],
+    ]
+    show_screen(chat_id, shopemoji.header("channel", CHANNEL_TEXT), buttons)
 
 
 def show_status(chat_id):
@@ -473,6 +494,9 @@ SECTION_KEYWORDS = {
     "/правила": "other",
     "меню": "menu",
     "/start": "menu",
+    "канал": "channel",
+    "/channel": "channel",
+    "/канал": "channel",
     "/help": "help",
     "помощь": "help",
     "/cancel": "cancel",
@@ -516,13 +540,17 @@ def handle_update(update):
         show_status(chat_id)
     elif action == "other":
         show_rules(chat_id)
+    elif action == "channel":
+        show_channel(chat_id)
     elif action == "cancel":
         _cancel(chat_id)
     elif action == "help":
         send(chat_id,
              "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
-             "Прочее — правила замены и возврата, Меню — начало.\n"
-             "Команды: /start, /shop, /status, /other, /cancel, /emoji — свои эмодзи на кнопках.",
+             "Прочее — правила замены и возврата, Канал — новости магазина, "
+             "Меню — начало.\n"
+             "Команды: /start, /shop, /status, /other, /channel, /cancel, "
+             "/emoji — свои эмодзи на кнопках.",
              keyboard=reply_keyboard())
     else:
         show_menu(chat_id)
@@ -618,6 +646,9 @@ def _on_callback(query):
     if data == "other":
         _answer(query["id"], "")
         return show_rules(chat_id)
+    if data == "channel":
+        _answer(query["id"], "")
+        return show_channel(chat_id)
     if data == "menu":
         _answer(query["id"], "")
         return show_menu(chat_id)
@@ -708,6 +739,7 @@ BOT_COMMANDS = [
     {"command": "shop", "description": "Каталог аккаунтов"},
     {"command": "status", "description": "Мои заказы"},
     {"command": "other", "description": "Правила и контакты"},
+    {"command": "channel", "description": "Канал магазина"},
     {"command": "cancel", "description": "Отменить бронь"},
     {"command": "emoji", "description": "Свои эмодзи на кнопках (владелец)"},
     {"command": "help", "description": "Как пользоваться"},

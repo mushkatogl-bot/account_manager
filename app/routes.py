@@ -65,16 +65,56 @@ def account_status_csrf():
     return session['account_status_csrf']
 
 
-def _update_reliability_badges(account):
-    very = request.form.get('very_reliable') == 'on'
-    especially = request.form.get('especially_reliable') == 'on'
-    if very or especially:
+BADGE_TOP, BADGE_SEHR, BADGE_BESONDERS, BADGE_NONE = "top", "sehr", "besonders", "none"
+BADGE_CHOICES = (BADGE_TOP, BADGE_SEHR, BADGE_BESONDERS, BADGE_NONE)
+
+
+def _badge_choice(account):
+    """Текущая плашка аккаунта: одна из трёх либо ничего."""
+    badge = account.reliability_badge
+    if badge and badge.especially_reliable:
+        return BADGE_BESONDERS
+    if badge and badge.very_reliable:
+        return BADGE_SEHR
+    return BADGE_TOP if account.is_top else BADGE_NONE
+
+
+def _apply_badge_choice(account, value):
+    """Плашка ровно одна — как на Kleinanzeigen.
+
+    ТОП-аккаунт живёт в Account.is_top, надёжность — в ReliabilityBadge,
+    поэтому выбор нормализуем в оба поля сразу и снимаем лишнее.
+    """
+    account.is_top = value == BADGE_TOP
+    if value in (BADGE_SEHR, BADGE_BESONDERS):
         if account.reliability_badge is None:
             account.reliability_badge = ReliabilityBadge()
-        account.reliability_badge.very_reliable = very
-        account.reliability_badge.especially_reliable = especially
+        account.reliability_badge.very_reliable = value == BADGE_SEHR
+        account.reliability_badge.especially_reliable = value == BADGE_BESONDERS
     else:
         account.reliability_badge = None
+
+
+def _apply_badge_from_form(account):
+    value = (request.form.get("badge") or "").strip()
+    if value not in BADGE_CHOICES:
+        # Старая форма или закешированная страница: три чекбокса.
+        # Если отмечено несколько — берём самую сильную плашку.
+        if request.form.get("especially_reliable") == "on":
+            value = BADGE_BESONDERS
+        elif request.form.get("very_reliable") == "on":
+            value = BADGE_SEHR
+        elif request.form.get("is_top") == "on":
+            value = BADGE_TOP
+        else:
+            value = BADGE_NONE
+    _apply_badge_choice(account, value)
+
+
+def _ensure_top_badge(account):
+    """«TOP online» без плашки не бывает — встанет первая, просто ТОП."""
+    if account.status == "TOP online" and _badge_choice(account) == BADGE_NONE:
+        account.is_top = True
 
 
 def _apply_account_status(account, old_status):
@@ -89,6 +129,9 @@ def _apply_account_status(account, old_status):
         account.pending_since = datetime.utcnow()
     elif account.status != "Pending TOP":
         account.pending_since = None
+
+    # «TOP online» без плашки не бывает — держим инвариант на любой смене статуса
+    _ensure_top_badge(account)
 
 
 def _record_status_change(account, old_status):
@@ -527,8 +570,8 @@ def account_add():
     a.device_iphone11 = request.form.get("device_iphone11") == "on"
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
-    a.is_top = request.form.get("is_top") == "on"
-    _update_reliability_badges(a)
+    _apply_badge_from_form(a)
+    _ensure_top_badge(a)
     if request.form.get('active_from_registration') == 'on':
         a.active_from_registration = ActiveFromRegistration()
 
@@ -629,6 +672,7 @@ def account_json(acc_id):
         "phone": a.phone or "",
         "status": a.status or "online",
         "is_top": a.is_top,
+        "badge": _badge_choice(a),
         "very_reliable": bool(a.reliability_badge and a.reliability_badge.very_reliable),
         "especially_reliable": bool(a.reliability_badge and a.reliability_badge.especially_reliable),
         "for_sale": a.for_sale,
@@ -743,9 +787,9 @@ def account_edit(acc_id):
     a.device_iphone11 = request.form.get("device_iphone11") == "on"
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
-    # --- ТОП ---
-    a.is_top = request.form.get("is_top") == "on"
-    _update_reliability_badges(a)
+    # --- Плашка (ровно одна) ---
+    _apply_badge_from_form(a)
+    _ensure_top_badge(a)
     if request.form.get('active_from_registration') == 'on':
         if a.active_from_registration is None:
             a.active_from_registration = ActiveFromRegistration()

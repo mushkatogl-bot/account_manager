@@ -201,11 +201,27 @@ with app.app_context():
         assert url == "https://t.me/HeisenbergBr35", url
         print("OK: «Прочее» — правила + @HeisenbergBr35")
 
+        # ---------- 4b. канал: кнопка в меню + экран с подпиской ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query("channel", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert edit, methods()
+        assert "Канал магазина" in caption_of(edit), caption_of(edit)
+        row = markup_of(edit)["inline_keyboard"][0][0]
+        assert row["url"] == "https://t.me/KASelfregs_TOP_Only", row
+        assert "Подписаться" in row["text"], row
+        # тап по текстовой кнопке клавиатуры ведёт туда же
+        REQ.clear()
+        shopbot.handle_update({"message": {"chat": {"id": 777}, "text": "\U0001f4e3 Канал"}})
+        assert "editMessageMedia" in methods(), methods()
+        assert "KASelfregs_TOP_Only" in caption_of(last("editMessageMedia")) + json.dumps(markup_of(last("editMessageMedia")))
+        print("OK: «Канал» — экран + кнопка «Подписаться» на нужный t.me")
+
         # ---------- 5. команды ----------
         REQ.clear()
         shopbot.setup_bot()
         cmds = last("setMyCommands")
-        assert cmds and {c["command"] for c in cmds["json"]["commands"]} >= {"start", "shop", "status", "other"}
+        assert cmds and {c["command"] for c in cmds["json"]["commands"]} >= {"start", "shop", "status", "other", "channel"}
         print("OK: список команд в меню «…» задан")
 
         # тап по клавиатуре (текстовое сообщение) ведёт в каталог
