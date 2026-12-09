@@ -1,15 +1,21 @@
 """Плашка аккаунта для Telegram-бота: нарисованный фон + живые данные.
 
-Владелец магазина рисует 4 фона (обычный аккаунт, ТОП, Sehr zuverlässig,
-Besonders zuverlässig), а бот поверх пишет только то, что меняется: ник и дату
-регистрации. Надёжность и «топ» на картинке уже нарисованы, поэтому бейджи в
-код не попадают.
+Владелец магазина рисует 4 фона, бот поверх дописывает только то, чего на фоне
+нет: букву в кружке аватара, ник, дату после «Aktiv seit» и цену. Бейджи
+надёжности уже нарисованы на фоне, поэтому в код они не попадают.
 
-Ник и почта на карточке всегда маскируются: карточку видят все покупатели.
-Пароли и куки на неё не попадают ни в каком виде.
+Фоны выбираются по двум признакам (TOP и уровень надёжности):
 
-Если нужного фона нет, используется нейтральная белая плашка — продажа не
-должна зависеть от наличия картинки.
+    plain          — аккаунт без ТОП-плашки
+    top_base       — TOP + базовая «Zuverlässig» (ставится автоматически)
+    top_sehr       — TOP + «Sehr zuverlässig» (выбирается руками)
+    top_besonders  — TOP + «Besonders zuverlässig» (выбирается руками)
+
+Ник и почта всегда маскируются: карточку видят все покупатели. Пароли и куки
+на карточку не попадают ни в каком виде.
+
+Если фона нет, используется нейтральная белая плашка — продажа не должна
+зависеть от наличия картинки.
 """
 from __future__ import annotations
 
@@ -19,44 +25,55 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
+# Канвас под пропорции арта (~2.5:1). Фон подгоняется без искажений.
 WIDTH = 1080
-HEIGHT = 600
+HEIGHT = 432
 
 # Палитра для белой плашки-заглушки (стиль Kleinanzeigen)
 PAGE = (255, 255, 255)
 INK = (26, 26, 26)
 MUTED = (112, 112, 112)
 AVATAR_BG = (196, 196, 196)
+AVATAR_INK = (74, 74, 74)
 PURPLE_BG = (232, 226, 252)
 PURPLE_INK = (106, 79, 224)
 LINE = (230, 230, 230)
 
-# Текст поверх произвольного арта читаем только при затемнённой полосе снизу.
-SCRIM_TOP = 300          # от какой высоты начинается затемнение
+# Текст поверх арта: цвет + тёмная обводка, чтобы читалось на любом фоне.
+# Пары «светлый/тёмный» — какой цвет взять в зависимости от яркости места на
+# арте: на тёмном фоне рисуем светлый вариант, на светлом — тёмный.
 INK_ON_ART = (255, 255, 255)
-MUTED_ON_ART = (214, 222, 226)
-PRICE_GOLD = (255, 206, 86)
-PRICE_MINT = (126, 231, 188)
+MUTED_ON_ART = (226, 232, 235)
+PRICE_LIGHT = (255, 214, 96)        # яркое золото — на тёмном фоне
+PRICE_DARK = (176, 128, 18)         # приглушённое — на белом, иначе не читается
+PRICE_LIGHT_MINT = (132, 234, 192)  # то же для аккаунтов без ТОП
+PRICE_DARK_MINT = (17, 104, 76)
+LETTER_ON_ART = (74, 74, 74)
 
 BACKGROUNDS_DIR = os.path.join(os.path.dirname(__file__), "static", "shop_bg")
-
-# Слот фона -> имя файла. Приоритет выбора — в background_for().
 BACKGROUND_FILES = {
     "plain": "plain.jpg",
-    "top": "top.jpg",
-    "sehr": "sehr.jpg",
-    "besonders": "besonders.jpg",
+    "top_base": "top_base.jpg",
+    "top_sehr": "top_sehr.jpg",
+    "top_besonders": "top_besonders.jpg",
 }
 
-# Где лежит текст на каждом фоне: доли от размера канваса, поэтому фон можно
-# перерисовать в другом масштабе — раскладка уедет вместе с ним.
-LAYOUTS = {
-    "plain": {"nick": (0.055, 0.62), "since": (0.055, 0.78), "price": (0.945, 0.66)},
-    "top": {"nick": (0.055, 0.62), "since": (0.055, 0.78), "price": (0.945, 0.66)},
-    "sehr": {"nick": (0.055, 0.62), "since": (0.055, 0.78), "price": (0.945, 0.66)},
-    "besonders": {"nick": (0.055, 0.62), "since": (0.055, 0.78), "price": (0.945, 0.66)},
-    "fallback": {"nick": (0.055, 0.62), "since": (0.055, 0.78), "price": (0.945, 0.66)},
+# Где писать текст на арте — доли от размера, поэтому фон можно перерисовать
+# в другом масштабе: раскладка уедет вместе с картинкой.
+#   nick    — ник (над бейджами, справа от кружка)
+#   date    — дата регистрации, сразу после нарисованного «Aktiv seit»
+#   price   — цена (правый верх)
+#   letter  — буква в кружке аватара (запас, если кружок не нашёлся сам)
+# Размеры шрифта — тоже доли от высоты.
+_COMMON = {
+    "nick": (0.30, 0.15), "date": (0.545, 0.855), "price": (0.97, 0.13),
+    "letter": (0.162, 0.29), "nick_size": 0.185, "date_size": 0.074, "price_size": 0.19,
 }
+LAYOUTS = {key: dict(_COMMON) for key in BACKGROUND_FILES}
+
+# Серый кружок аватара на арте: по нему находим центр, чтобы буква легла ровно.
+AVATAR_GREY = (196, 196, 196)
+AVATAR_TOLERANCE = 26
 
 _FONT_CANDIDATES = {
     "regular": [
@@ -94,18 +111,15 @@ def font_report():
     path = next((p for p in _FONT_CANDIDATES["regular"] if os.path.exists(p)), None)
     if path is None:
         return None, False
-    font = _font("regular", 32)
     probe = Image.new("L", (1400, 60), 0)
-    ImageDraw.Draw(probe).text((10, 5), _GLYPH_PROBE, font=font, fill=255)
+    ImageDraw.Draw(probe).text((10, 5), _GLYPH_PROBE, font=_font("regular", 32), fill=255)
     return path, probe.getbbox() is not None
 
 
 def mask_nick(nick):
     """Первые 3 буквы и звёздочки: vincent -> vin***."""
     value = (nick or "").strip()
-    if not value:
-        return ""
-    return value[:3] + "***"
+    return value[:3] + "***" if value else ""
 
 
 def mask_email(email):
@@ -117,31 +131,35 @@ def mask_email(email):
 
 
 def background_for(account):
-    """Какой фон взять. Sehr и Besonders взаимоисключающие, как галки на сайте."""
+    """Какой фон взять: TOP обязателен для топовых, надёжность уточняет его."""
+    if not account.is_top:
+        return "plain"
     badge = account.reliability_badge
     if badge and badge.especially_reliable:
-        return "besonders"
+        return "top_besonders"
     if badge and badge.very_reliable:
-        return "sehr"
-    if account.is_top:
-        return "top"
-    return "plain"
+        return "top_sehr"
+    return "top_base"
 
 
 def background_path(key):
     return os.path.join(BACKGROUNDS_DIR, BACKGROUND_FILES.get(key, BACKGROUND_FILES["plain"]))
 
 
+def missing_backgrounds():
+    """Какие фоны ещё не положены в app/static/shop_bg — для лога и подсказки."""
+    return [key for key in BACKGROUND_FILES if not os.path.exists(background_path(key))]
+
+
 def _load_background(key):
-    """Фон в размере канваса; None — файла нет."""
     if key in _background_cache:
         return _background_cache[key]
     path = background_path(key)
     image = None
     if os.path.exists(path):
         try:
-            source = Image.open(path).convert("RGB")
-            image = _cover_resize(source, WIDTH, HEIGHT)
+            with Image.open(path) as source:
+                image = _cover_resize(source.convert("RGB"), WIDTH, HEIGHT)
         except OSError:
             image = None
     _background_cache[key] = image
@@ -157,9 +175,60 @@ def _cover_resize(image, width, height):
     return sized.crop((left, top, left + width, top + height))
 
 
+def _is_avatar_grey(rgb):
+    r, g, b = rgb
+    return (abs(r - AVATAR_GREY[0]) <= AVATAR_TOLERANCE
+            and abs(g - AVATAR_GREY[1]) <= AVATAR_TOLERANCE
+            and abs(b - AVATAR_GREY[2]) <= AVATAR_TOLERANCE
+            and max(r, g, b) - min(r, g, b) <= 12)
+
+
+def _find_avatar_circle(image):
+    """Центр и радиус серого кружка аватара: буква встанет ровно по месту.
+
+    Просто собрать все пиксели «в цвет» нельзя: антиалиасинг тёмного текста
+    даёт промежуточные серые, и рамка разъезжается на всю картинку. Поэтому
+    берём только строки с длинным непрерывным прогоном нужного цвета — такой
+    прогон есть у залитого круга и нет у букв.
+    """
+    scale = 2
+    small = image.convert("RGB").resize((WIDTH // scale, HEIGHT // scale))
+    px = small.load()
+    min_run = max(8, small.width // 12)
+
+    rows = []
+    for y in range(small.height):
+        run_start, best = None, (0, 0)
+        for x in range(small.width):
+            if _is_avatar_grey(px[x, y]):
+                if run_start is None:
+                    run_start = x
+            elif run_start is not None:
+                if x - run_start > best[1] - best[0]:
+                    best = (run_start, x)
+                run_start = None
+            if run_start is not None and x == small.width - 1 and x + 1 - run_start > best[1] - best[0]:
+                best = (run_start, x + 1)
+        if best[1] - best[0] >= min_run:
+            rows.append((y, best[0], best[1]))
+
+    if not rows:
+        return None
+
+    # Экватор круга — строки с самым длинным прогоном: они дают и центр, и
+    # радиус. Строк обычно несколько подряд (окрашенный круг даёт «плато»),
+    # поэтому берём среднее по ним: иначе центр уехал бы на верх плато.
+    longest = max(row[2] - row[1] for row in rows)
+    plateau = [row for row in rows if row[2] - row[1] == longest]
+    start = min(row[1] for row in plateau)
+    end = max(row[2] for row in plateau)
+    y = sum(row[0] for row in plateau) / len(plateau)
+    return (int((start + end) / 2) * scale, int(y) * scale, max(1, (end - start) // 2 * scale))
+
+
 @dataclass
 class CardData:
-    """Витринные поля. Только ник (маской) и дата — остальное нарисовано на фоне."""
+    """Витринные поля. С секретов здесь нет намеренно."""
 
     name: str
     since: str
@@ -170,18 +239,20 @@ class CardData:
 
 
 def data_from_account(account):
-    """CardData из аккаунта. Никаких паролей, куки и полных адресов."""
+    """CardData из аккаунта. Бейджи — только для белой заглушки."""
     raw_name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
     since = account.reg_date.strftime("%d.%m.%Y") if account.reg_date else "—"
     price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
     badge = account.reliability_badge
     badges = []
     if account.is_top:
-        badges.append("TOP-Zufriedenheit")
-    if badge and badge.especially_reliable:
-        badges.append("Besonders zuverlässig")
-    elif badge and badge.very_reliable:
-        badges.append("Sehr zuverlässig")
+        badges.append("TOP Zufriedenheit")
+        if badge and badge.especially_reliable:
+            badges.append("Besonders zuverlässig")
+        elif badge and badge.very_reliable:
+            badges.append("Sehr zuverlässig")
+        else:
+            badges.append("Zuverlässig")
     return CardData(
         name=mask_nick(raw_name),
         since=since,
@@ -201,53 +272,90 @@ def render_card(data: CardData) -> bytes:
 
 
 def _render_on_art(data: CardData, background: Image.Image) -> bytes:
-    image = background.convert("RGBA")
-    _darken_bottom(image)
+    image = background.convert("RGB")
     draw = ImageDraw.Draw(image, "RGBA")
+    layout = LAYOUTS.get(data.background, LAYOUTS["plain"])
 
-    layout = LAYOUTS.get(data.background, LAYOUTS["fallback"])
-    f_nick = _font("bold", 76)
-    f_since = _font("regular", 40)
-    f_price = _font("bold", 96)
+    # --- буква в кружке аватара ---
+    cx, cy, radius = _find_avatar_circle(image) or (
+        layout["letter"][0] * WIDTH, layout["letter"][1] * HEIGHT, HEIGHT * 0.28
+    )
+    radius = max(1, min(radius, HEIGHT // 2 - 4))
+    _place(image, draw, (cx, cy), (data.name[:1] or "?").upper(),
+           _font("bold", int(radius * 0.85)), anchor="mm",
+           light=LETTER_ON_ART, dark=LETTER_ON_ART)
 
-    accent = PRICE_GOLD if data.background in ("top", "besonders") else PRICE_MINT
-    max_nick = WIDTH * 0.62
-
+    # --- ник ---
+    f_nick = _font("bold", int(HEIGHT * layout["nick_size"]))
     x, y = layout["nick"][0] * WIDTH, layout["nick"][1] * HEIGHT
-    _draw_stroked(draw, (x, y), _fit(draw, data.name, f_nick, max_nick), f_nick, INK_ON_ART)
+    _place(image, draw, (x, y), _fit(draw, data.name, f_nick, WIDTH * 0.66), f_nick)
 
-    x, y = layout["since"][0] * WIDTH, layout["since"][1] * HEIGHT
-    _draw_stroked(draw, (x, y), f"Aktiv seit {data.since}", f_since, MUTED_ON_ART)
+    # --- дата регистрации (после нарисованного «Aktiv seit») ---
+    f_date = _font("bold", int(HEIGHT * layout["date_size"]))
+    x, y = layout["date"][0] * WIDTH, layout["date"][1] * HEIGHT
+    _place(image, draw, (x, y), data.since, f_date)
 
+    # --- цена: золото у топовых, мятная у обычных; тон подстраиваем под фон ---
+    f_price = _font("bold", int(HEIGHT * layout["price_size"]))
     x, y = layout["price"][0] * WIDTH, layout["price"][1] * HEIGHT
-    _draw_stroked(draw, (x, y), data.price, f_price, accent, anchor="ra")
+    if data.background == "plain":
+        light, dark = PRICE_LIGHT_MINT, PRICE_DARK_MINT
+    else:
+        light, dark = PRICE_LIGHT, PRICE_DARK
+    _place(image, draw, (x, y), data.price, f_price, anchor="ra", light=light, dark=dark)
 
     buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format="PNG", optimize=True)
+    image.save(buffer, format="PNG", optimize=True)
     return buffer.getvalue()
 
 
-def _darken_bottom(image):
-    """Вертикальный градиент: сверху чисто, снизу плотная тень под текст."""
-    scrim = Image.new("L", (1, HEIGHT), 0)
-    top = SCRIM_TOP
-    for y in range(HEIGHT):
-        if y <= top:
-            scrim.putpixel((0, y), 0)
-        else:
-            ratio = (y - top) / (HEIGHT - top)
-            scrim.putpixel((0, y), int(200 * ratio ** 0.8) + 40)
-    overlay = Image.new("RGBA", image.size, (8, 12, 14, 0))
-    black = Image.new("RGBA", image.size, (8, 12, 14, 255))
-    mask = scrim.resize(image.size)
-    overlay = Image.composite(black, overlay, mask)
-    image.alpha_composite(overlay)
+def _region_is_dark(image, box):
+    """Тёмный ли участок арта (по медианной яркости) — туда нужен светлый текст."""
+    left, top, right, bottom = (int(v) for v in box)
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(image.width, right), min(image.height, bottom)
+    if right <= left or bottom <= top:
+        return False
+    region = image.convert("L").crop((left, top, right, bottom)).resize((24, 24))
+    values = sorted(region.getdata())
+    return values[len(values) // 2] < 140
 
 
-def _draw_stroked(draw, xy, text, font, fill, anchor=None):
-    """Текс с тёмной обводкой — читается и на светлых участках арта."""
-    draw.text(xy, text, font=font, fill=fill, anchor=anchor,
-              stroke_width=3, stroke_fill=(10, 14, 16, 220))
+def _text_box(xy, text, font, anchor):
+    """Прямоугольник, который займёт текст — по нему судим о фоне под ним.
+
+    Якорь PIL — две буквы: горизонталь (l/m/r) и вертикаль (a/m/s/b).
+    """
+    probe = ImageDraw.Draw(Image.new("L", (8, 8)))
+    w = probe.textlength(text, font=font)
+    ascent, descent = font.getmetrics()
+    h = ascent + descent
+    left, top = xy
+    horizontal = (anchor or "la")[0]
+    vertical = (anchor or "la")[1]
+    if horizontal == "m":
+        left -= w / 2
+    elif horizontal == "r":
+        left -= w
+    if vertical == "m":
+        top -= h / 2
+    elif vertical == "b":
+        top -= h
+    return (left - 6, top - 6, left + w + 6, top + h + 6)
+
+
+def _place(image, draw, xy, text, font, anchor=None, light=INK_ON_ART, dark=INK):
+    """Пишет текст цветом, читаемым на этом месте арта.
+
+    На светлом фоне — тёмный текст без обводки (белая буква с чёрной каймой на
+    белом выглядит грязно). На тёмном/пёстром — светлый с тёмной обводкой.
+    """
+    box = _text_box(xy, text, font, anchor)
+    if _region_is_dark(image, box):
+        draw.text(xy, text, font=font, fill=light, anchor=anchor,
+                  stroke_width=3, stroke_fill=(12, 16, 18, 210))
+    else:
+        draw.text(xy, text, font=font, fill=dark, anchor=anchor)
 
 
 def _fit(draw, value, font, max_width):
@@ -263,38 +371,36 @@ def _render_fallback(data: CardData) -> bytes:
     image = Image.new("RGB", (WIDTH, HEIGHT), PAGE)
     draw = ImageDraw.Draw(image, "RGBA")
 
-    left, top = 56, 44
-    avatar = 168
+    left, top = 48, 36
+    avatar = min(150, HEIGHT - 90)
     draw.ellipse((left, top, left + avatar, top + avatar), fill=AVATAR_BG)
     letter = (data.name[:1] or "?").upper()
-    draw.text((left + avatar / 2, top + avatar / 2), letter, font=_font("bold", 62),
-              fill=(74, 74, 74), anchor="mm")
+    draw.text((left + avatar / 2, top + avatar / 2), letter,
+              font=_font("bold", int(avatar * 0.38)), fill=AVATAR_INK, anchor="mm")
 
-    text_x = left + avatar + 40
-    draw.text((text_x, top + 8), _fit(draw, data.name, _font("bold", 58), WIDTH - text_x - 240),
-              font=_font("bold", 58), fill=INK)
+    text_x = left + avatar + 36
+    draw.text((text_x, top + 4), _fit(draw, data.name, _font("bold", 54), WIDTH - text_x - 230),
+              font=_font("bold", 54), fill=INK)
 
-    y = top + 84
+    y = top + 74
     x = text_x
     for label in data.badges:
-        font = _font("bold", 28)
-        w = draw.textlength(label, font=font) + 38
-        if x + w > WIDTH - 56:
+        font = _font("bold", 26)
+        w = draw.textlength(label, font=font) + 34
+        if x + w > WIDTH - 48:
             break
-        draw.rounded_rectangle((x, y, x + w, y + 48), radius=12, fill=PURPLE_BG)
-        draw.text((x + w / 2, y + 24), label, font=font, fill=PURPLE_INK, anchor="mm")
-        x += w + 14
+        draw.rounded_rectangle((x, y, x + w, y + 44), radius=12, fill=PURPLE_BG)
+        draw.text((x + w / 2, y + 22), label, font=font, fill=PURPLE_INK, anchor="mm")
+        x += w + 12
 
-    price_font = _font("bold", 58)
-    draw.text((WIDTH - 56, top + 6), data.price, font=price_font, fill=INK, anchor="ra")
+    draw.text((WIDTH - 48, top + 4), data.price, font=_font("bold", 54), fill=INK, anchor="ra")
 
-    sep_y = top + avatar + 40
+    sep_y = top + avatar + 30
     draw.line((left, sep_y, WIDTH - left, sep_y), fill=LINE, width=2)
-
-    bottom_y = sep_y + 46
-    draw.text((left, bottom_y), "Privater Nutzer", font=_font("regular", 33), fill=MUTED)
-    draw.text((left + 330, bottom_y), f"Aktiv seit {data.since}",
-              font=_font("regular", 33), fill=MUTED)
+    bottom_y = sep_y + 34
+    draw.text((left, bottom_y), "Privater Nutzer", font=_font("regular", 30), fill=MUTED)
+    draw.text((left + 300, bottom_y), f"Aktiv seit {data.since}",
+              font=_font("regular", 30), fill=MUTED)
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)

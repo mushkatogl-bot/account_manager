@@ -43,6 +43,7 @@ from app.shop import (
     reconcile_orders,
     showcase,
 )
+from app import shopcard
 from app.shopcard import data_from_account, font_report, mask_nick, render_card
 from app.shopcopy import (
     CATALOG_EMPTY,
@@ -766,6 +767,10 @@ def run(poll_seconds=3, idle_sleep=15):
         log.info("карточки рендерятся шрифтом %s", path)
 
     shopemoji.load_icons()   # свои эмодзи на кнопках, привязанные через /emoji
+    missing = shopcard.missing_backgrounds()
+    if missing:
+        log.warning("не хватает фонов карточки: %s — вместо них будет белая заглушка "
+                    "(файлы кладутся в app/static/shop_bg/)", ", ".join(missing))
     setup_bot()
 
     offset = 0

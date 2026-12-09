@@ -455,28 +455,28 @@
               </select>
             </div>
 
-            <!-- Плашка: ровно одна, как на Kleinanzeigen -->
+            <!-- Плашки: ТОП — отдельная галка, надёжность — один из трёх -->
             <div class="col-md-6">
-              <label class="form-label">Плашка</label>
+              <label class="form-label">Плашки</label>
               <div class="form-check mt-2">
-                <input class="form-check-input" type="radio" name="badge" value="top" id="add_badge_top" checked>
-                <label class="form-check-label" for="add_badge_top" style="color:#7d3cff; font-weight:bold;">
-                  {{ account_icon('top') }} ТОП-аккаунт
+                <input class="form-check-input" type="checkbox" name="is_top" id="add_is_top" checked>
+                <label class="form-check-label" for="add_is_top" style="color:#7d3cff; font-weight:bold;">
+                  {{ account_icon('top') }} TOP Zufriedenheit
                 </label>
               </div>
               <div class="form-check mt-2">
-                <input class="form-check-input" type="radio" name="badge" value="sehr" id="add_badge_sehr">
-                <label class="form-check-label" for="add_badge_sehr"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+                <input class="form-check-input" type="radio" name="reliability" value="zuverlaessig" id="add_rel_base" checked>
+                <label class="form-check-label" for="add_rel_base"><span class="am-reliability-badge">👍 Zuverlässig</span> <small class="text-muted">(базовая)</small></label>
               </div>
               <div class="form-check mt-2">
-                <input class="form-check-input" type="radio" name="badge" value="besonders" id="add_badge_besonders">
-                <label class="form-check-label" for="add_badge_besonders"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+                <input class="form-check-input" type="radio" name="reliability" value="sehr" id="add_rel_sehr">
+                <label class="form-check-label" for="add_rel_sehr"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
               </div>
               <div class="form-check mt-2">
-                <input class="form-check-input" type="radio" name="badge" value="none" id="add_badge_none">
-                <label class="form-check-label text-muted" for="add_badge_none">Без плашки</label>
+                <input class="form-check-input" type="radio" name="reliability" value="besonders" id="add_rel_besonders">
+                <label class="form-check-label" for="add_rel_besonders"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
               </div>
-              <small class="text-muted">Для статуса «TOP online» плашка обязательна — останется «ТОП-аккаунт».</small>
+              <small class="text-muted">Для статуса «TOP online» галка TOP ставится автоматически.</small>
             </div>
           </div>
         </div>
@@ -551,30 +551,30 @@
                      class="form-control" placeholder="пусто = сохранить">
             </div>
 
-            <!-- Плашка: ровно одна, как на Kleinanzeigen -->
+            <!-- Плашки: TOP — отдельная галка, надёжность — один из трёх -->
             <div class="col-12">
               <hr>
               <div class="d-flex flex-wrap align-items-center gap-3">
-                <span class="text-muted small">Плашка:</span>
+                <span class="text-muted small">Плашки:</span>
                 <div class="form-check form-check-inline m-0">
-                  <input class="form-check-input" type="radio" name="badge" value="top" id="e_badge_top">
-                  <label class="form-check-label" for="e_badge_top" style="color:#7d3cff; font-weight:bold;">
-                    {{ account_icon('top') }} ТОП-аккаунт
+                  <input class="form-check-input" type="checkbox" name="is_top" id="e_is_top">
+                  <label class="form-check-label" for="e_is_top" style="color:#7d3cff; font-weight:bold;">
+                    {{ account_icon('top') }} TOP Zufriedenheit
                   </label>
                 </div>
                 <div class="form-check form-check-inline m-0">
-                  <input class="form-check-input" type="radio" name="badge" value="sehr" id="e_badge_sehr">
-                  <label class="form-check-label" for="e_badge_sehr"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+                  <input class="form-check-input" type="radio" name="reliability" value="zuverlaessig" id="e_rel_base">
+                  <label class="form-check-label" for="e_rel_base"><span class="am-reliability-badge">👍 Zuverlässig</span></label>
                 </div>
                 <div class="form-check form-check-inline m-0">
-                  <input class="form-check-input" type="radio" name="badge" value="besonders" id="e_badge_besonders">
-                  <label class="form-check-label" for="e_badge_besonders"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+                  <input class="form-check-input" type="radio" name="reliability" value="sehr" id="e_rel_sehr">
+                  <label class="form-check-label" for="e_rel_sehr"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
                 </div>
                 <div class="form-check form-check-inline m-0">
-                  <input class="form-check-input" type="radio" name="badge" value="none" id="e_badge_none">
-                  <label class="form-check-label text-muted" for="e_badge_none">Без плашки</label>
+                  <input class="form-check-input" type="radio" name="reliability" value="besonders" id="e_rel_besonders">
+                  <label class="form-check-label" for="e_rel_besonders"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
                 </div>
-                <small id="e_badge_hint" class="text-muted d-none">Статус «TOP online» — плашка обязательна, встанет «ТОП-аккаунт».</small>
+                <small id="e_badge_hint" class="text-muted d-none">Статус «TOP online» — галка TOP поставится автоматически.</small>
               </div>
             </div>
 
@@ -1000,26 +1000,19 @@ accountFilter.querySelectorAll('[data-user-filter]').forEach(button => {
 });
 
 // ============ МОДАЛКА ============
-// Плашка — одиночный выбор: top / sehr / besonders / none.
-function setBadge(prefix, value) {
-    const allowed = ["top", "sehr", "besonders", "none"];
-    const chosen = allowed.includes(value) ? value : "none";
-    for (const item of allowed) {
-        const input = document.getElementById(`${prefix}_${item}`);
+// Надёжность — одиночный выбор из трёх; TOP Zufriedenheit — отдельная галка,
+// они стоят рядом, как на Kleinanzeigen.
+const RELIABILITY_LEVELS = ["zuverlaessig", "sehr", "besonders"];
+
+function setReliability(prefix, value) {
+    const chosen = RELIABILITY_LEVELS.includes(value) ? value : RELIABILITY_LEVELS[0];
+    for (const item of RELIABILITY_LEVELS) {
+        const input = document.getElementById(`${prefix}_${item === "zuverlaessig" ? "base" : item}`);
         if (input) input.checked = (item === chosen);
     }
-    badgeHint();
 }
 
-function currentBadge(prefix) {
-    for (const item of ["top", "sehr", "besonders", "none"]) {
-        const input = document.getElementById(`${prefix}_${item}`);
-        if (input && input.checked) return item;
-    }
-    return "none";
-}
-
-// «TOP online» без плашки не бывает: подсказка + автовозврат на «ТОП-аккаунт».
+// «TOP online» без TOP-плашки не бывает: подсказка + автовозврат галки.
 function badgeHint() {
     const status = document.getElementById("e_status");
     const hint = document.getElementById("e_badge_hint");
@@ -1029,8 +1022,10 @@ function badgeHint() {
 
 function enforceTopBadge() {
     const status = document.getElementById("e_status");
-    if (!status || status.value !== "TOP online") return;
-    if (currentBadge("e_badge") === "none") setBadge("e_badge", "top");
+    const top = document.getElementById("e_is_top");
+    if (!status || !top || status.value !== "TOP online") return;
+    top.checked = true;
+    badgeHint();
 }
 
 async function openAccount(id) {
@@ -1083,8 +1078,10 @@ async function openAccount(id) {
         cookiesDl.href = "#";
     }
 
-    // Плашка — одиночный выбор (radio), как на Kleinanzeigen
-    setBadge("e_badge", data.badge || (data.is_top ? "top" : "none"));
+    // Плашки: TOP — галка, надёжность — одиночный выбор
+    document.getElementById("e_is_top").checked = !!data.is_top;
+    setReliability("e_rel", data.reliability || "zuverlaessig");
+    badgeHint();
     document.getElementById("e_payment_sent").checked = data.payment_sent;
     document.getElementById("e_is_on_pc").checked = data.is_on_pc;
 
@@ -1394,24 +1391,19 @@ document.addEventListener("DOMContentLoaded", function() {
 });
 
 
-// ============ ПЛАШКА И СТАТУС ============
-// «TOP online» без плашки не бывает: при выборе такого статуса пустой выбор
-// автоматически становится «ТОП-аккаунт».
+// ============ ПЛАШКИ И СТАТУС ============
+// «TOP online» без TOP-плашки не бывает: при выборе такого статуса галка
+// TOP Zufriedenheit ставится автоматически.
 document.addEventListener("DOMContentLoaded", function() {
     const status = document.getElementById("e_status");
-    if (!status) return;
-    status.addEventListener("change", enforceTopBadge);
-    for (const item of ["top", "sehr", "besonders", "none"]) {
-        const input = document.getElementById(`e_badge_${item}`);
-        if (input) input.addEventListener("change", badgeHint);
-    }
-    // форма добавления: статус тоже влияет на доступность «Без плашки»
+    if (status) status.addEventListener("change", enforceTopBadge);
+
+    // форма добавления: тот же инвариант
     const addStatus = document.getElementById("add_status");
-    if (addStatus) {
+    const addTop = document.getElementById("add_is_top");
+    if (addStatus && addTop) {
         addStatus.addEventListener("change", function() {
-            if (this.value === "TOP online" && currentBadge("add_badge") === "none") {
-                setBadge("add_badge", "top");
-            }
+            if (this.value === "TOP online") addTop.checked = true;
         });
     }
 });

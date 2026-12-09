@@ -65,55 +65,54 @@ def account_status_csrf():
     return session['account_status_csrf']
 
 
-BADGE_TOP, BADGE_SEHR, BADGE_BESONDERS, BADGE_NONE = "top", "sehr", "besonders", "none"
-BADGE_CHOICES = (BADGE_TOP, BADGE_SEHR, BADGE_BESONDERS, BADGE_NONE)
+# Плашка «TOP Zufriedenheit» на Kleinanzeigen стоит рядом с плашкой надёжности
+# и не конкурирует с ней: TOP — это Account.is_top, надёжность — ReliabilityBadge.
+# Базовый уровень надёжности («Zuverlässig») рисуется на фоне автоматически,
+# поэтому в базе у него нет отдельного флага: это ТОП без sehr и besonders.
+RELIABILITY_BASE, RELIABILITY_SEHR, RELIABILITY_BESONDERS = "zuverlaessig", "sehr", "besonders"
+RELIABILITY_CHOICES = (RELIABILITY_BASE, RELIABILITY_SEHR, RELIABILITY_BESONDERS)
 
 
-def _badge_choice(account):
-    """Текущая плашка аккаунта: одна из трёх либо ничего."""
+def _reliability_choice(account):
+    """Текущий уровень надёжности: besonders > sehr > базовый Zuverlässig."""
     badge = account.reliability_badge
     if badge and badge.especially_reliable:
-        return BADGE_BESONDERS
+        return RELIABILITY_BESONDERS
     if badge and badge.very_reliable:
-        return BADGE_SEHR
-    return BADGE_TOP if account.is_top else BADGE_NONE
+        return RELIABILITY_SEHR
+    return RELIABILITY_BASE
 
 
-def _apply_badge_choice(account, value):
-    """Плашка ровно одна — как на Kleinanzeigen.
-
-    ТОП-аккаунт живёт в Account.is_top, надёжность — в ReliabilityBadge,
-    поэтому выбор нормализуем в оба поля сразу и снимаем лишнее.
-    """
-    account.is_top = value == BADGE_TOP
-    if value in (BADGE_SEHR, BADGE_BESONDERS):
+def _apply_reliability_choice(account, value):
+    """Sehr и besonders взаимоисключающие; базовый уровень — оба сняты."""
+    if value in (RELIABILITY_SEHR, RELIABILITY_BESONDERS):
         if account.reliability_badge is None:
             account.reliability_badge = ReliabilityBadge()
-        account.reliability_badge.very_reliable = value == BADGE_SEHR
-        account.reliability_badge.especially_reliable = value == BADGE_BESONDERS
+        account.reliability_badge.very_reliable = value == RELIABILITY_SEHR
+        account.reliability_badge.especially_reliable = value == RELIABILITY_BESONDERS
     else:
         account.reliability_badge = None
 
 
-def _apply_badge_from_form(account):
-    value = (request.form.get("badge") or "").strip()
-    if value not in BADGE_CHOICES:
-        # Старая форма или закешированная страница: три чекбокса.
-        # Если отмечено несколько — берём самую сильную плашку.
+def _apply_badges_from_form(account):
+    """TOP — отдельная галка, надёжность — одиночный выбор из трёх."""
+    account.is_top = request.form.get("is_top") == "on"
+
+    value = (request.form.get("reliability") or "").strip()
+    if value not in RELIABILITY_CHOICES:
+        # Закешированная страница со старыми чекбоксами: берём сильнейший.
         if request.form.get("especially_reliable") == "on":
-            value = BADGE_BESONDERS
+            value = RELIABILITY_BESONDERS
         elif request.form.get("very_reliable") == "on":
-            value = BADGE_SEHR
-        elif request.form.get("is_top") == "on":
-            value = BADGE_TOP
+            value = RELIABILITY_SEHR
         else:
-            value = BADGE_NONE
-    _apply_badge_choice(account, value)
+            value = RELIABILITY_BASE
+    _apply_reliability_choice(account, value)
 
 
 def _ensure_top_badge(account):
-    """«TOP online» без плашки не бывает — встанет первая, просто ТОП."""
-    if account.status == "TOP online" and _badge_choice(account) == BADGE_NONE:
+    """«TOP online» без ТОП-плашки не бывает — она ставится автоматически."""
+    if account.status == "TOP online":
         account.is_top = True
 
 
@@ -570,7 +569,7 @@ def account_add():
     a.device_iphone11 = request.form.get("device_iphone11") == "on"
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
-    _apply_badge_from_form(a)
+    _apply_badges_from_form(a)
     _ensure_top_badge(a)
     if request.form.get('active_from_registration') == 'on':
         a.active_from_registration = ActiveFromRegistration()
@@ -672,7 +671,7 @@ def account_json(acc_id):
         "phone": a.phone or "",
         "status": a.status or "online",
         "is_top": a.is_top,
-        "badge": _badge_choice(a),
+        "reliability": _reliability_choice(a),
         "very_reliable": bool(a.reliability_badge and a.reliability_badge.very_reliable),
         "especially_reliable": bool(a.reliability_badge and a.reliability_badge.especially_reliable),
         "for_sale": a.for_sale,
@@ -788,7 +787,7 @@ def account_edit(acc_id):
     a.device_iphone15 = request.form.get("device_iphone15") == "on"
 
     # --- Плашка (ровно одна) ---
-    _apply_badge_from_form(a)
+    _apply_badges_from_form(a)
     _ensure_top_badge(a)
     if request.form.get('active_from_registration') == 'on':
         if a.active_from_registration is None:
