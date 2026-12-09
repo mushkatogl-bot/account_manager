@@ -190,14 +190,15 @@ def card_buttons(account):
     price = f"${account.sold_price:.0f}" if account.sold_price else ""
     return [
         [shopemoji.button("buy", text=f"Купить{(' за ' + price) if price else ''}",
-                          callback_data=f"buy:{account.id}")],
+                          style="success", callback_data=f"buy:{account.id}")],
         nav_back()[-1],
     ]
 
 
 def paid_buttons(order, account):
     return [
-        [{"text": "Оплатить", "url": order.pay_link or order_bot_link(order)}],
+        [{"text": "Оплатить", "url": order.pay_link or order_bot_link(order),
+          "style": "success"}],
         [shopemoji.button("orders", text="Мой статус", callback_data="status")],
         nav_back()[-1],
     ]
@@ -553,12 +554,15 @@ def show_order(chat_id, order_id, user_id=None):
                    "Переведи USDT через @xRocket — файл с данными придёт сюда "
                    "автоматически.")
         if link:
-            buttons = [[{"text": f"Оплатить {price}", "url": link}],
-                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}"}],
+            buttons = [[{"text": f"Оплатить {price}", "url": link, "style": "success"}],
+                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}",
+                         "style": "danger"}],
                        back[0]]
         else:
-            buttons = [[{"text": "Получить счёт", "callback_data": f"pay:{order.id}"}],
-                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}"}],
+            buttons = [[{"text": "Получить счёт", "callback_data": f"pay:{order.id}",
+                         "style": "success"}],
+                       [{"text": "Отменить бронь", "callback_data": f"cancel:{order.id}",
+                         "style": "danger"}],
                        back[0]]
         show_screen(chat_id, caption, buttons)
         return

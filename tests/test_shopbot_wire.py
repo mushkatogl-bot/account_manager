@@ -188,6 +188,7 @@ with app.app_context():
         assert "$37" in cap
         btns = markup_of(edit)["inline_keyboard"]
         assert btns[0][0]["callback_data"] == f"buy:{rec_id}"
+        assert btns[0][0]["style"] == "success", btns[0][0]
         assert edit["files"] and "photo" in edit["files"], "картинка крепится attach:// в тот же запрос"
         print("OK: плашка восстановленного аккаунта с его условиями")
 
@@ -279,7 +280,9 @@ with app.app_context():
         assert "забронирован" in cap and "$37" in cap, cap
         rows = markup_of(edit)["inline_keyboard"]
         assert rows[0][0]["url"] == "https://t.me/xRocket?start=inv_9", rows
+        assert rows[0][0]["style"] == "success", rows[0][0]
         assert rows[1][0]["callback_data"] == f"cancel:{order_id}", rows
+        assert rows[1][0]["style"] == "danger", rows[1][0]
         print("OK: экран заказа — «Оплатить» и «Отменить бронь»")
 
         # ---------- 6c. ссылка потерялась — счёт создаётся заново ----------
@@ -292,6 +295,7 @@ with app.app_context():
         shopbot.handle_update({"callback_query": query(f"order:{oid}", message_id=screen_id)})
         rows = markup_of(last("editMessageMedia"))["inline_keyboard"]
         assert rows[0][0]["callback_data"] == f"pay:{oid}", rows
+        assert rows[0][0]["style"] == "success", rows[0][0]
         REQ.clear()
         with mock.patch("app.shop.xrocket.create_invoice") as ci:
             from app.xrocket import InvoiceResult
