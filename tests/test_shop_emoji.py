@@ -194,13 +194,36 @@ with app.app_context():
                 conn.exec_driver_sql("ALTER TABLE shop_settings DROP COLUMN emoji_icons")
             cols = {c["name"] for c in db.inspect(engine).get_columns("shop_settings")}
             assert "emoji_icons" not in cols
-            added = ensure_columns(engine)
-            assert "shop_settings.emoji_icons" in added, added
+            added, failed = ensure_columns(engine)
+            assert "shop_settings.emoji_icons" in added, (added, failed)
+            assert failed == []
             cols = {c["name"] for c in db.inspect(engine).get_columns("shop_settings")}
             assert "emoji_icons" in cols
-            assert ensure_columns(engine) == [], "повторный запуск ничего не добавляет"
+            assert ensure_columns(engine) == ([], []), "повторный запуск ничего не добавляет"
             # данные на месте
             assert db.session.get(ShopSetting, uid) is not None
         print("OK: недостающая колонка досоздаётся при старте, повтор безопасен")
+
+        # ---------- 13. отказ по правам не роняет приложение ----------
+        import app.migrations as migrations
+        with app.app_context():
+            with db.engine.begin() as conn:
+                conn.exec_driver_sql("ALTER TABLE shop_settings DROP COLUMN emoji_icons")
+            real_add = migrations._add
+            try:
+                def denied(engine, table, column, sqltype):
+                    raise RuntimeError("psycopg.errors.InsufficientPrivilege: must be owner of table shop_settings")
+                migrations._add = denied
+                added, failed = ensure_columns(db.engine)
+            finally:
+                migrations._add = real_add
+            assert added == [] and len(failed) == 1, (added, failed)
+            name, reason, command = failed[0]
+            assert name == "shop_settings.emoji_icons"
+            assert "owner" in reason and "emoji_icons" in command
+            # как только права есть — колонка догоняется без ручных действий
+            added, failed = ensure_columns(db.engine)
+            assert added == ["shop_settings.emoji_icons"] and failed == []
+        print("OK: нехватка прав возвращает готовую команду, а не падение")
 
 print("\nPASS: кастомные эмодзи на кнопках, права владельца, авто-миграция колонок")

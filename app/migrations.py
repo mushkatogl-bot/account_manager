@@ -5,6 +5,11 @@
 столбцы не дописывает. Из-за этого воркер уже падал в проде
 (shop_orders.pay_link). Здесь список колонок, которые досоздаются при старте
 приложения; операции идемпотентны.
+
+Права: если таблицы достались другой роли (дамп Render поднимали через
+postgres — таблицы остались за postgres, а приложение ходит как
+account_manager), ALTER не пройдёт. Такую колонку возвращаем в failed, чтобы
+вызовущий показал готовую команду, а не ронял всё приложение.
 """
 from __future__ import annotations
 
@@ -17,18 +22,49 @@ MISSING_COLUMNS = [
 ]
 
 
+def alter_statement(table, column, sqltype):
+    """Команда для ручного выполнения от владельца таблицы."""
+    return f'alter table {table} add column if not exists {column} {sqltype};'
+
+
+def _columns(engine, table):
+    return {c["name"] for c in inspect(engine).get_columns(table)}
+
+
+def _add(engine, table, column, sqltype):
+    """Добавляет колонку.
+
+    IF NOT EXISTS не используем: его не понимает SQLite (локальный запуск).
+    Гонку нескольких воркеров gunicorn закрывает проверка после ошибки —
+    если колонка появилась, значит её успел добавить сосед, это успех.
+    """
+    with engine.begin() as connection:
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sqltype}"))
+
+
 def ensure_columns(engine):
-    """Добавляет недостающие колонки. Возвращает список того, что добавили."""
-    added = []
-    tables = set(inspect(engine).get_table_names())
+    """Добавляет недостающие колонки.
+
+    Возвращает (added, failed). Каждую колонку добавляем отдельно, чтобы
+    отказ по правам не мешал остальным.
+    """
+    added, failed = [], []
+    try:
+        tables = set(inspect(engine).get_table_names())
+    except Exception:  # noqa: BLE001 — нет доступа к метаданным, молча выходим
+        return added, failed
+
     for table, column, sqltype in MISSING_COLUMNS:
         if table not in tables:
             continue
-        # инспектор кэширует результат, поэтому берём новый на каждую колонку
-        existing = {c["name"] for c in inspect(engine).get_columns(table)}
-        if column in existing:
-            continue
-        with engine.begin() as connection:
-            connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sqltype}"))
-        added.append(f"{table}.{column}")
-    return added
+        try:
+            if column in _columns(engine, table):
+                continue
+            _add(engine, table, column, sqltype)
+            added.append(f"{table}.{column}")
+        except Exception as error:  # noqa: BLE001 — права/таймаут/заблокированная таблица
+            if column in _columns(engine, table):
+                continue  # колонку добавил параллельный воркер — это успех
+            failed.append((f"{table}.{column}", str(error).splitlines()[0],
+                           alter_statement(table, column, sqltype)))
+    return added, failed

@@ -28,10 +28,18 @@ def create_app():
 
     with app.app_context():
         db.create_all()
-        # create_all не дописывает колонки существующим таблицам
+        # create_all не дописывает колонки существующим таблицам.
+        # Неудачу (например, таблицы принадлежат другой роли) не считаем
+        # фатальной: без этой колонки работает только витрина-косметика,
+        # а падать всему сайту из-за миграции нельзя.
         from app.migrations import ensure_columns
-        for name in ensure_columns(db.engine):
+        added, failed = ensure_columns(db.engine)
+        for name in added:
             print(f"ℹ️ Добавлена колонка {name}")
+        for name, reason, command in failed:
+            print(f"⚠️ Не удалось добавить {name}: {reason}\n"
+                  f"   Выполни от владельца таблиц, например:\n"
+                  f"   sudo -u postgres psql -d account_manager -c \"{command}\"")
 
         # ==================================================
         # ВРЕМЕННО: автосоздание двух пользователей
