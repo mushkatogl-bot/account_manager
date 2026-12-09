@@ -1,19 +1,25 @@
-"""Telegram-воркер витрины: меню, каталог, карточка аккаунта, оплата, выдача.
+"""Telegram-воркер витрины: один экран, который меняется на месте.
 
-Запускается отдельным процессом (systemd-сервис account-manager-bot), а не
-внутри Flask-запроса: long polling + фоновая выдача файлов.
+Запускается отдельным процессом (systemd-сервис account-manager-bot):
+long polling + фоновая выдача файлов.
+
+Экран — одно сообщение с картинкой, подписью и кнопками. Навигация
+(каталог → аккаунт → условия → оплата) редактирует его через
+editMessageMedia, а не шлёт новое сообщение. Плюс постоянная клавиатура под
+полем ввода и список команд в меню «…».
 
 Экраны:
-  /start      — баннер магазина и кнопки меню
-  /shop       — каталог: список аккаунтов кнопками
-  card:<id>   — нарисованная плашка аккаунта + условия + кнопка оплаты
-  buy:<id>    — резерв на SHOP_RESERVE_MINUTES и счёт xRocket
-  /status     — мои заказы
-  /cancel     — снять бронь
-  /other      — общие правила замены/возврата и ссылка для связи
+  меню      — баннер + кнопки
+  каталог   — баннер + список аккаунтов кнопками
+  карточка  — плашка аккаунта + его условия + «Купить»
+  бронь     — плашка + ссылка на оплату
+  статус    — мои заказы
+  правила   — общие правила + ссылка для связи
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import time
@@ -54,7 +60,15 @@ RECONCILE_EVERY_SECONDS = 60
 
 BANNER_PATH = os.path.join(os.path.dirname(__file__), "static", "shop_banner.jpg")
 
+CAPTION_LIMIT = 1024
+
 log = logging.getLogger(__name__)
+
+# Состояние одного экрана на чат. Воркер однопоточный, словарь безопасен.
+SCREENS = {}                                  # chat_id -> message_id
+BANNER_FILE_ID = {"value": None}             # кэш file_id баннера
+CARD_FILE_IDS = {}                            # account_id -> (сигнатура, file_id)
+KEYBOARD_SENT = set()                         # чаты, где клавиатура уже показана
 
 
 def _api(method, **kwargs):
@@ -66,10 +80,16 @@ def _api(method, **kwargs):
     return data["result"]
 
 
-def send(chat_id, text, *, buttons=None):
+# ============================================================
+# ОТПРАВКА
+# ============================================================
+
+def send(chat_id, text, *, buttons=None, keyboard=None):
+    """Обычное сообщение — для уведомлений, не для экрана."""
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-    if buttons:
-        payload["reply_markup"] = {"inline_keyboard": buttons}
+    markup = {"inline_keyboard": buttons} if buttons else keyboard
+    if markup:
+        payload["reply_markup"] = markup
     return _api("sendMessage", json=payload)
 
 
@@ -81,26 +101,17 @@ def send_file(chat_id, filename, text):
     )
 
 
-def send_photo(chat_id, image, *, filename="image.jpg", caption="", buttons=None):
-    """Отправляет картинку; caption — подписью (лимит Telegram 1024 символа)."""
-    data = {"chat_id": chat_id, "caption": caption[:1024], "parse_mode": "HTML"}
-    if buttons:
-        data["reply_markup"] = {"inline_keyboard": buttons}
-    return _api("sendPhoto", data=data,
-                files={"photo": (filename, image, "image/jpeg" if filename.endswith((".jpg", ".jpeg")) else "image/png")})
+def _photo_payload(chat_id, caption, markup):
+    """Поля multipart-запроса sendPhoto.
 
-
-def owner_ids():
-    return [u.id for u in db.session.scalars(select(User)).all() if is_enabled(u.id)]
-
-
-def shop_contact():
-    """Ссылка для связи владельца витрины (первая включённая настройка)."""
-    settings = db.session.scalars(select(ShopSetting).where(ShopSetting.enabled.is_(True))).all()
-    for setting in settings:
-        if setting.contact_username:
-            return contact_link(setting.contact_username)
-    return contact_link(None)
+    reply_markup здесь обязан быть JSON-строкой: dict requests сериализует её
+    как Python-репрезентацию, Telegram отвечает 400 — и картинки в боте не
+    появляется вовсе.
+    """
+    data = {"chat_id": chat_id, "caption": caption[:CAPTION_LIMIT], "parse_mode": "HTML"}
+    if markup:
+        data["reply_markup"] = json.dumps(markup, ensure_ascii=False)
+    return data
 
 
 # ============================================================
@@ -113,6 +124,20 @@ MENU_BUTTONS = [
      {"text": "ℹ️ Прочее", "callback_data": "other"}],
 ]
 
+# Постоянная клавиатура: разделы всегда под полем ввода, экран при этом один.
+REPLY_KEYBOARD = {
+    "keyboard": [
+        [{"text": "🛒 Каталог"}, {"text": "📦 Мои заказы"}],
+        [{"text": "ℹ️ Прочее"}, {"text": "🏠 Меню"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+    "input_field_placeholder": "Выбери раздел",
+}
+
+NAV_BACK = [[{"text": "← Каталог", "callback_data": "catalog"},
+             {"text": "🏠 Меню", "callback_data": "menu"}]]
+
 
 def catalog_buttons(accounts):
     rows = []
@@ -124,8 +149,8 @@ def catalog_buttons(accounts):
         rows.append([{"text": label[:64], "callback_data": f"card:{account.id}"}])
     if not rows:
         return [[{"text": "Пока нет аккаунтов", "callback_data": "noop"}]]
-    rows.append([{"text": "🔄 Обновить", "callback_data": "catalog"},
-                 {"text": "ℹ️ Прочее", "callback_data": "other"}])
+    rows.append([{"text": "🔄 Обновить", "callback_data": "catalog"}])
+    rows.append(NAV_BACK[-1])
     return rows
 
 
@@ -133,74 +158,311 @@ def card_buttons(account):
     price = f"${account.sold_price:.0f}" if account.sold_price else ""
     return [
         [{"text": f"💳 Купить{(' за ' + price) if price else ''}", "callback_data": f"buy:{account.id}"}],
-        [{"text": "← Каталог", "callback_data": "catalog"}],
+        NAV_BACK[-1],
+    ]
+
+
+def paid_buttons(order, account):
+    return [
+        [{"text": "Оплатить", "url": order.pay_link or order_bot_link(order)}],
+        [{"text": "📦 Мой статус", "callback_data": "status"}],
+        NAV_BACK[-1],
     ]
 
 
 # ============================================================
-# ЭКРАНЫ
+# ЭКРАН
 # ============================================================
+
+def show_screen(chat_id, caption, buttons, *, media="banner", account=None):
+    """Меняет экран на месте; новое сообщение — только если менять нечего."""
+    caption = caption[:CAPTION_LIMIT]
+    ref = _photo_ref(chat_id, media, account)
+    message_id = SCREENS.get(chat_id)
+
+    if message_id:
+        if ref and _edit_media(chat_id, message_id, ref, caption, buttons):
+            return
+        if not ref and _edit_caption(chat_id, message_id, caption, buttons):
+            return
+
+    SCREENS[chat_id] = _send_screen(chat_id, caption, buttons, ref)
+    # первый экран в чате: сразу под ним кладём постоянную клавиатуру
+    if not message_id:
+        ensure_keyboard(chat_id)
+
+
+def _photo_ref(chat_id, media, account):
+    """Описание картинки для экрана: file_id, свежие байты или None.
+
+    None — экран отдаётся текстом (нет баннера или не удалось нарисовать).
+    """
+    if media == "banner":
+        if BANNER_FILE_ID["value"]:
+            return {"file_id": BANNER_FILE_ID["value"]}
+        try:
+            with open(BANNER_PATH, "rb") as fh:
+                return {"bytes": fh.read(), "filename": "shop_banner.jpg"}
+        except OSError:
+            log.warning("баннер витрины не найден: %s", BANNER_PATH)
+            return None
+
+    if media == "card" and account is not None:
+        signature = _card_signature(account)
+        cached = CARD_FILE_IDS.get(account.id)
+        if cached and cached[0] == signature:
+            return {"file_id": cached[1]}
+        try:
+            image = render_card(data_from_account(account))
+        except Exception:  # noqa: BLE001 — картинка не должна блокировать продажу
+            log.exception("не удалось нарисовать карточку #%s", account.id)
+            return None
+        return {"bytes": image, "filename": f"card_{account.id}.png", "account_id": account.id,
+                "signature": signature}
+
+    return None
+
+
+def _remember_file_id(ref, message):
+    """Кэшируем file_id отправленной картинки, чтобы дальше только редактировать."""
+    file_id = _file_id_of(message)
+    if not file_id:
+        return
+    if ref.get("account_id") is not None:
+        CARD_FILE_IDS[ref["account_id"]] = (ref["signature"], file_id)
+    elif ref.get("filename") == "shop_banner.jpg":
+        BANNER_FILE_ID["value"] = file_id
+
+
+def _card_signature(account):
+    badge = account.reliability_badge
+    raw = "|".join(str(v) for v in (
+        account.nick, account.email, account.status, account.sold_price, account.reg_date,
+        account.is_top, bool(badge and badge.very_reliable), bool(badge and badge.especially_reliable),
+    ))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _mime(filename):
+    return "image/jpeg" if filename.lower().endswith((".jpg", ".jpeg")) else "image/png"
+
+
+def _file_id_of(message):
+    """Самый крупный вариант до 900 КБ — его можно редактировать без ограничений."""
+    sizes = (message or {}).get("photo") or []
+    for size in reversed(sizes):
+        if size.get("file_size", 0) <= 900 * 1024:
+            return size["file_id"]
+    return sizes[0]["file_id"] if sizes else None
+
+
+def _edit_media(chat_id, message_id, ref, caption, buttons):
+    """Меняет картинку + подпись + кнопки того же сообщения.
+
+    file_id — один JSON-запрос. Свежие байты — тот же запрос в multipart, где
+    фото прикрепляется как attach://photo: отдельная «служебная» загрузка не
+    нужна, и покупатель не видит лишнего мелькающего сообщения.
+    """
+    markup = {"inline_keyboard": buttons}
+    if ref.get("file_id"):
+        media = {"type": "photo", "photo": ref["file_id"], "caption": caption, "parse_mode": "HTML"}
+        try:
+            _api("editMessageMedia", json={
+                "chat_id": chat_id, "message_id": message_id,
+                "media": media, "reply_markup": markup,
+            })
+            return True
+        except RuntimeError as error:
+            return _recover_edit(chat_id, message_id, caption, buttons, error)
+
+    media = {"type": "photo", "photo": "attach://photo", "caption": caption, "parse_mode": "HTML"}
+    try:
+        message = _api("editMessageMedia",
+                       data={"chat_id": chat_id, "message_id": message_id,
+                             "media": json.dumps(media, ensure_ascii=False),
+                             "reply_markup": json.dumps(markup, ensure_ascii=False)},
+                       files={"photo": (ref["filename"], ref["bytes"], _mime(ref["filename"]))})
+        # ответ содержит уже загруженное фото — запоминаем file_id, чтобы
+        # следующий показ этого же экрана был чистым JSON-редактированием
+        _remember_file_id(ref, message)
+        return True
+    except RuntimeError as error:
+        # attach:// в editMessageMedia формально разрешён, но капризен; если не
+        # прошёл — один раз загружаем файл отдельно и редактируем по file_id.
+        file_id = _upload_once(chat_id, ref["bytes"], ref["filename"])
+        if file_id:
+            cached = {"file_id": file_id, "account_id": ref.get("account_id"),
+                      "signature": ref.get("signature"), "filename": ref["filename"]}
+            _remember_file_id(cached, {"photo": [{"file_id": file_id, "file_size": 1}]})
+            return _edit_media(chat_id, message_id, cached, caption, buttons)
+        return _recover_edit(chat_id, message_id, caption, buttons, error)
+
+
+def _upload_once(chat_id, image, filename):
+    """Загрузка картинки ради file_id; служебное сообщение сразу удаляется."""
+    try:
+        message = _api("sendPhoto",
+                       data=_photo_payload(chat_id, "·", None),
+                       files={"photo": (filename, image, _mime(filename))})
+    except RuntimeError as error:
+        log.warning("загрузка %s не удалась: %s", filename, error)
+        return None
+    file_id = _file_id_of(message)
+    try:
+        _api("deleteMessage", json={"chat_id": chat_id, "message_id": message["message_id"]})
+    except RuntimeError:
+        pass
+    return file_id
+
+
+def _recover_edit(chat_id, message_id, caption, buttons, error):
+    if "not modified" in str(error).lower():
+        # картинка та же — достаточно обновить подпись и кнопки
+        return _edit_caption(chat_id, message_id, caption, buttons)
+    log.warning("редактирование экрана не удалось (%s) — отправлю новое сообщение", error)
+    return False
+
+
+def _edit_caption(chat_id, message_id, caption, buttons):
+    try:
+        _api("editMessageCaption", json={
+            "chat_id": chat_id, "message_id": message_id,
+            "caption": caption, "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": buttons},
+        })
+        return True
+    except RuntimeError:
+        return False
+
+
+def _send_screen(chat_id, caption, buttons, ref):
+    markup = {"inline_keyboard": buttons}
+    try:
+        if ref and ref.get("file_id"):
+            message = _api("sendPhoto", json={
+                "chat_id": chat_id, "photo": ref["file_id"], "caption": caption,
+                "parse_mode": "HTML", "reply_markup": markup,
+            })
+        elif ref:
+            message = _api("sendPhoto",
+                           data=_photo_payload(chat_id, caption, markup),
+                           files={"photo": (ref["filename"], ref["bytes"], _mime(ref["filename"]))})
+        else:
+            message = send(chat_id, caption, buttons=buttons)
+        if ref:
+            _remember_file_id(ref, message)
+        return message.get("message_id")
+    except RuntimeError as error:
+        log.warning("экран не отправлен: %s", error)
+        return None
+
+
+def ensure_keyboard(chat_id):
+    """Показывает постоянную клавиатуру один раз на чат.
+
+    Telegram разрешает на сообщении только один reply_markup, поэтому
+    клавиатура не влезает в экран с inline-кнопками. is_persistent держит её
+    под полем ввода и после сообщений без разметки; если сервер её не
+    поддерживает, клавиатура придёт вместе с этим коротким сообщением.
+    """
+    if chat_id in KEYBOARD_SENT:
+        return
+    try:
+        send(chat_id, "Выбери раздел 👇", keyboard=REPLY_KEYBOARD)
+    except RuntimeError as error:
+        log.warning("клавиатура не отправлена: %s", error)
+        return
+    KEYBOARD_SENT.add(chat_id)
+
+
+# ============================================================
+# СОДЕРЖИМОЕ ЭКРАНОВ
+# ============================================================
+
+def owner_ids():
+    return [u.id for u in db.session.scalars(select(User)).all() if is_enabled(u.id)]
+
+
+def shop_contact():
+    settings = db.session.scalars(select(ShopSetting).where(ShopSetting.enabled.is_(True))).all()
+    for setting in settings:
+        if setting.contact_username:
+            return contact_link(setting.contact_username)
+    return contact_link(None)
+
 
 def show_menu(chat_id):
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    caption = WELCOME + f"\n\nБронь держится {minutes} минут."
-    try:
-        with open(BANNER_PATH, "rb") as fh:
-            send_photo(chat_id, fh.read(), filename="shop_banner.jpg",
-                       caption=caption, buttons=MENU_BUTTONS)
-        return
-    except (OSError, RuntimeError) as error:
-        log.warning("баннер витрины не отправлен (%s), показываю текст", error)
-    send(chat_id, caption, buttons=MENU_BUTTONS)
+    show_screen(chat_id, WELCOME + f"\n\nБронь держится {minutes} минут.", MENU_BUTTONS)
 
 
 def show_catalog(chat_id):
     accounts = showcase(owner_ids())
-    if not accounts:
-        send(chat_id, CATALOG_EMPTY, buttons=MENU_BUTTONS)
-        return
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    send(chat_id,
-         f"🛒 <b>Доступные аккаунты</b> ({len(accounts)})\n\n" + CATALOG_HINT.format(minutes=minutes),
-         buttons=catalog_buttons(accounts))
+    if not accounts:
+        show_screen(chat_id, f"🛒 <b>Доступные аккаунты</b>\n\n{CATALOG_EMPTY}", MENU_BUTTONS)
+        return
+    caption = (f"🛒 <b>Доступные аккаунты</b> ({len(accounts)})\n\n"
+               + CATALOG_HINT.format(minutes=minutes))
+    show_screen(chat_id, caption, catalog_buttons(accounts))
 
 
 def show_card(chat_id, account_id):
-    """Плашка аккаунта + условия по его типу + кнопка оплаты."""
     account = db.session.get(Account, account_id)
     if account is None or not account.shop_ready:
-        send(chat_id, "Этот аккаунт уже продали или сняли с продажи.",
-             buttons=[{"text": "← Каталог", "callback_data": "catalog"}])
+        show_screen(chat_id, "🚫 Этот аккаунт уже продали или сняли с продажи.", MENU_BUTTONS)
         return
-
     name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
     price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
     caption = f"<b>{name}</b> · {price}\n\n{rules_for(account)}"
-    buttons = card_buttons(account)
-
-    try:
-        image = render_card(data_from_account(account))
-    except Exception:  # noqa: BLE001 — картинка не должна ломать продажу
-        log.exception("не удалось нарисовать карточку #%s", account_id)
-        send(chat_id, caption, buttons=buttons)
-        return
-
-    try:
-        send_photo(chat_id, image, filename=f"card_{account.id}.png", caption=caption, buttons=buttons)
-    except RuntimeError:
-        send(chat_id, caption, buttons=buttons)
+    show_screen(chat_id, caption, card_buttons(account), media="card", account=account)
 
 
-def show_other(chat_id):
-    send(chat_id, GENERAL_RULES, buttons=[
+def show_rules(chat_id):
+    buttons = [
         [{"text": "📩 Связаться с продавцом", "url": shop_contact()}],
-        [{"text": "🛒 Каталог", "callback_data": "catalog"}],
-    ])
+        NAV_BACK[-1],
+    ]
+    show_screen(chat_id, GENERAL_RULES, buttons)
+
+
+def show_status(chat_id):
+    orders = db.session.scalars(
+        select(ShopOrder).where(ShopOrder.tg_user_id == str(chat_id)).order_by(ShopOrder.id.desc()).limit(5)
+    ).all()
+    if not orders:
+        show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\nУ вас пока нет заказов.", MENU_BUTTONS)
+        return
+    lines = []
+    for order in orders:
+        account = db.session.get(Account, order.account_id)
+        name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
+        lines.append(f"{name} · ${order.amount:.2f} · <code>{order.status}</code>")
+    show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), MENU_BUTTONS)
 
 
 # ============================================================
 # ОБРАБОТКА АПДЕЙТОВ
 # ============================================================
+
+MENU_TEXTS = {
+    "🛒 Каталог": "catalog",
+    "/shop": "catalog",
+    "/каталог": "catalog",
+    "/catalog": "catalog",
+    "📦 Мои заказы": "status",
+    "/status": "status",
+    "ℹ️ Прочее": "other",
+    "/other": "other",
+    "/прочее": "other",
+    "/правила": "other",
+    "🏠 Меню": "menu",
+    "/start": "menu",
+    "/help": "help",
+    "/помощь": "help",
+    "/cancel": "cancel",
+}
+
 
 def handle_update(update):
     if "callback_query" in update:
@@ -208,28 +470,32 @@ def handle_update(update):
     message = update.get("message") or update.get("edited_message")
     if not message:
         return
-    text = (message.get("text") or "").strip().lower()
     chat_id = message["chat"]["id"]
-    if text.startswith(("/start", "/menu")):
-        show_menu(chat_id)
-    elif text.startswith(("/shop", "/каталог", "/catalog")):
+    text = (message.get("text") or "").strip()
+    action = MENU_TEXTS.get(text) or MENU_TEXTS.get(text.lower())
+
+    if action == "catalog":
         show_catalog(chat_id)
-    elif text.startswith("/status"):
-        _status(chat_id)
-    elif text.startswith("/cancel"):
+    elif action == "status":
+        show_status(chat_id)
+    elif action == "other":
+        show_rules(chat_id)
+    elif action == "cancel":
         _cancel(chat_id)
-    elif text.startswith(("/other", "/прочее", "/правила")):
-        show_other(chat_id)
-    elif text.startswith("/help"):
+    elif action == "help":
         send(chat_id,
-             "Команды: /shop — каталог, /status — мои заказы, /cancel — отменить бронь, "
-             "/other — правила замены и возврата.")
+             "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
+             "Прочее — правила замены и возврата, Меню — начало.\n"
+             "Команды: /start, /shop, /status, /other, /cancel.",
+             keyboard=REPLY_KEYBOARD)
     else:
         show_menu(chat_id)
 
 
 def _on_callback(query):
     chat_id = query["message"]["chat"]["id"]
+    # помним экран чата, чтобы менять именно его
+    SCREENS.setdefault(chat_id, query["message"]["message_id"])
     from_user = query.get("from") or {}
     user_id = from_user.get("id")
     data = query.get("data") or ""
@@ -239,10 +505,10 @@ def _on_callback(query):
         return show_catalog(chat_id)
     if data == "status":
         _answer(query["id"], "")
-        return _status(chat_id)
+        return show_status(chat_id)
     if data == "other":
         _answer(query["id"], "")
-        return show_other(chat_id)
+        return show_rules(chat_id)
     if data == "menu":
         _answer(query["id"], "")
         return show_menu(chat_id)
@@ -254,6 +520,7 @@ def _on_callback(query):
         return
 
     account_id = int(data.split(":", 1)[1])
+    account = db.session.get(Account, account_id)
     try:
         order = create_order(account_id, tg_user_id=user_id, tg_username=from_user.get("username"))
     except LookupError as error:
@@ -261,15 +528,12 @@ def _on_callback(query):
         return show_catalog(chat_id)
 
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    account = db.session.get(Account, order.account_id)
     name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
     _answer(query["id"], "Аккаунт забронирован")
-    send(chat_id,
-         RESERVED.format(name=name, minutes=minutes, amount=order.amount, currency=order.currency),
-         buttons=[
-             [{"text": "Оплатить", "url": order.pay_link or order_bot_link(order)}],
-             [{"text": "Мой статус", "callback_data": "status"}],
-         ])
+    caption = (f"<b>{name}</b> · ${order.amount:.0f}\n\n"
+               + RESERVED.format(name=name, minutes=minutes,
+                                 amount=order.amount, currency=order.currency))
+    show_screen(chat_id, caption, paid_buttons(order, account), media="card", account=account)
 
 
 def order_bot_link(order):
@@ -288,21 +552,6 @@ def _answer(callback_id, text, *, show_alert=False):
         pass
 
 
-def _status(chat_id):
-    orders = db.session.scalars(
-        select(ShopOrder).where(ShopOrder.tg_user_id == str(chat_id)).order_by(ShopOrder.id.desc()).limit(5)
-    ).all()
-    if not orders:
-        send(chat_id, "У вас пока нет заказов.", buttons=MENU_BUTTONS)
-        return
-    lines = []
-    for order in orders:
-        account = db.session.get(Account, order.account_id)
-        name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
-        lines.append(f"{name} · ${order.amount:.2f} · <code>{order.status}</code>")
-    send(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), buttons=MENU_BUTTONS)
-
-
 def _cancel(chat_id):
     order = db.session.scalar(
         select(ShopOrder).where(
@@ -310,10 +559,10 @@ def _cancel(chat_id):
         ).order_by(ShopOrder.id.desc()).limit(1)
     )
     if order is None:
-        send(chat_id, "Нет активной брони для отмены.", buttons=MENU_BUTTONS)
+        send(chat_id, "Нет активной брони для отмены.", keyboard=REPLY_KEYBOARD)
         return
     cancel_reservation(order)
-    send(chat_id, "Бронь отменена, аккаунт снова в каталоге.", buttons=MENU_BUTTONS)
+    send(chat_id, "✅ Бронь отменена, аккаунт снова в каталоге.", keyboard=REPLY_KEYBOARD)
 
 
 def deliver_pending():
@@ -341,6 +590,28 @@ def deliver_pending():
     return delivered
 
 
+# ============================================================
+# НАСТРОЙКА БОТА
+# ============================================================
+
+BOT_COMMANDS = [
+    {"command": "start", "description": "Меню"},
+    {"command": "shop", "description": "Каталог аккаунтов"},
+    {"command": "status", "description": "Мои заказы"},
+    {"command": "other", "description": "Правила и контакты"},
+    {"command": "cancel", "description": "Отменить бронь"},
+    {"command": "help", "description": "Как пользоваться"},
+]
+
+
+def setup_bot():
+    """Список команд в меню «…»; клавиатура приходит с каждым сообщением."""
+    try:
+        _api("setMyCommands", json={"commands": BOT_COMMANDS})
+    except RuntimeError as error:
+        log.warning("setMyCommands не прошёл: %s", error)
+
+
 def run(poll_seconds=3, idle_sleep=15):
     """Основной цикл: long polling + обслуживание заказов."""
     path, glyphs_ok = font_report()
@@ -351,6 +622,8 @@ def run(poll_seconds=3, idle_sleep=15):
         log.warning("шрифт %s не рисует нужные символы — проверьте набор глифов", path)
     else:
         log.info("карточки рендерятся шрифтом %s", path)
+
+    setup_bot()
 
     offset = 0
     last_reconcile = 0.0

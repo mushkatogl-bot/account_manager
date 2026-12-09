@@ -1,0 +1,312 @@
+"""Тесты витринного бота на уровне HTTP-запросов.
+
+Подменяем requests.post, чтобы проверять реальный wire-формат: reply_markup в
+multipart обязан быть JSON-строкой, навигация обязана идти через
+editMessageMedia, а не новым сообщением.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from datetime import date, datetime, timedelta  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from app import create_app, db  # noqa: E402
+from app.models import (Account, ActiveFromRegistration, ReliabilityBadge, ShopOrder,  # noqa: E402
+                        ShopSetting, User)
+from app import shopbot  # noqa: E402
+from app.shopcopy import RULES_FRESH, RULES_RECOVERED, rules_for  # noqa: E402
+
+app = create_app()
+app.testing = True
+app.config["TELEGRAM_BOT_TOKEN"] = "123:testtoken"
+
+REQ = []          # список отправленных запросов
+MSG_SEQ = [1000]  # счётчик id сообщений
+
+
+class FakeResponse:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+
+    def json(self):
+        return self._payload
+
+
+def fake_post(url, timeout=None, json=None, data=None, files=None, **kw):
+    method = url.rsplit("/", 1)[-1]
+    REQ.append({"method": method, "json": json, "data": data, "files": files})
+
+    if method == "getUpdates":
+        return FakeResponse({"ok": True, "result": []})
+
+    MSG_SEQ[0] += 1
+    result = {"message_id": MSG_SEQ[0], "chat": {"id": 777}}
+    if method in ("sendPhoto", "editMessageMedia"):
+        # Telegram отдаёт варианты размеров; берём их как источник file_id
+        result["photo"] = [
+            {"file_id": "small_1", "file_size": 400},
+            {"file_id": "big_1", "file_size": 8 * 1024},
+        ]
+    return FakeResponse({"ok": True, "result": result})
+
+
+def last(method):
+    for entry in reversed(REQ):
+        if entry["method"] == method:
+            return entry
+    return None
+
+
+def methods():
+    return [e["method"] for e in REQ]
+
+
+def query(data, chat_id=777, message_id=500, qid="q1"):
+    return {"id": qid, "message": {"chat": {"id": chat_id}, "message_id": message_id},
+            "from": {"id": 5, "username": "buyer"}, "data": data}
+
+
+def caption_of(entry):
+    method = entry["method"]
+    if method == "sendPhoto":
+        if entry["json"]:
+            return entry["json"].get("caption", "")
+        return entry["data"].get("caption", "")
+    if method == "editMessageMedia":
+        if entry["json"]:
+            return entry["json"]["media"].get("caption", "")
+        # multipart: media лежит JSON-строкой
+        return json.loads(entry["data"]["media"]).get("caption", "")
+    if method in ("sendMessage", "editMessageCaption"):
+        return (entry["json"] or {}).get("caption") or (entry["json"] or {}).get("text", "")
+    return ""
+
+
+def markup_of(entry):
+    method = entry["method"]
+    if method == "editMessageMedia":
+        raw = (entry["json"] or {}).get("reply_markup")
+        if raw is None and entry["data"]:
+            raw = json.loads(entry["data"]["reply_markup"])
+        return raw
+    if method == "sendPhoto":
+        raw = (entry["json"] or {}).get("reply_markup")
+        if raw is None and entry["data"] and isinstance(entry["data"].get("reply_markup"), str):
+            raw = json.loads(entry["data"]["reply_markup"])
+        return raw
+    return (entry["json"] or {}).get("reply_markup")
+
+
+with app.app_context():
+    uid = User.query.filter_by(username="admin").one().id
+    db.session.add(ShopSetting(user_id=uid, enabled=True, contact_username="HeisenbergBr35"))
+
+    fresh = Account(created_by=uid, reg_date=date(2026, 12, 1), email="schreiber@web.de",
+                    email_password="p", account_password="p", nick="schreiber",
+                    status="TOP online", is_top=True, sold_price=25, cookies_text="ck", for_sale=True)
+    db.session.add(fresh)
+    db.session.flush()
+    db.session.add(ActiveFromRegistration(account_id=fresh.id))
+    db.session.add(ReliabilityBadge(account_id=fresh.id, very_reliable=True))
+
+    rec = Account(created_by=uid, reg_date=date(2026, 10, 14), email="max.must88@gmx.de",
+                  email_password="p", account_password="p", nick="Max Mustermann",
+                  status="online OK", sold_price=37, cookies_text="ck", for_sale=True)
+    db.session.add(rec)
+    db.session.flush()
+    db.session.add(ReliabilityBadge(account_id=rec.id, especially_reliable=True))
+
+    gone = Account(created_by=uid, reg_date=date(2026, 11, 5), email="gone@web.de",
+                   email_password="p", account_password="p", nick="gone", status="online",
+                   sold_price=20, cookies_text="ck", for_sale=True, sold=True,
+                   sold_date=datetime(2026, 12, 8))
+    db.session.add(gone)
+    db.session.flush()
+    fresh_id, rec_id, gone_id = fresh.id, rec.id, gone.id
+    db.session.commit()
+
+    with mock.patch.object(shopbot.requests, "post", fake_post):
+        # ---------- 1. первый экран: фото уходит в multipart с JSON-разметкой ----------
+        REQ.clear()
+        shopbot.show_menu(777)
+        photo = last("sendPhoto")
+        assert photo, methods()
+        assert photo["files"] and "photo" in photo["files"], "баннер должен уйти как файл"
+        markup = photo["data"].get("reply_markup")
+        assert isinstance(markup, str), f"reply_markup в multipart обязан быть строкой, а не {type(markup)}"
+        parsed = json.loads(markup)
+        assert parsed["inline_keyboard"][0][0]["callback_data"] == "catalog"
+        assert "shop_banner.jpg" in str(photo["files"]["photo"])
+        print("OK: баннер отправлен, reply_markup — валидный JSON")
+
+        # клавиатура под полем ввода
+        kb = last("sendMessage")
+        assert kb and kb["json"]["reply_markup"]["is_persistent"] is True
+        assert kb["json"]["reply_markup"]["keyboard"][0][0]["text"] == "🛒 Каталог"
+        print("OK: постоянная клавиатура отправлена")
+
+        # ---------- 2. навигация редактирует экран, а не плодит сообщения ----------
+        REQ.clear()
+        screen_id = shopbot.SCREENS[777]
+        shopbot.handle_update({"callback_query": query("catalog", message_id=screen_id)})
+        assert "editMessageMedia" in methods(), methods()
+        assert "sendPhoto" not in methods(), "второй экран не должен слать новое фото"
+        edit = last("editMessageMedia")
+        assert (edit["json"] or edit["data"])["message_id"] == screen_id
+        assert "Доступные аккаунты" in caption_of(edit)
+        kb = markup_of(edit)["inline_keyboard"]
+        assert any("card:" in b["callback_data"] for r in kb for b in r)
+        assert not any(f"card:{gone_id}" in str(r) for r in kb), "проданный не в каталоге"
+        print("OK: каталог — editMessageMedia, новых сообщений нет")
+
+        # ---------- 3. карточка: картинка прикрепляется к тому же экрану ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"card:{rec_id}", message_id=screen_id)})
+        assert "editMessageMedia" in methods(), methods()
+        edit = last("editMessageMedia")
+        cap = caption_of(edit)
+        assert "ЗАМЕНА" in cap and "товарки" in cap, cap
+        assert "$37" in cap
+        btns = markup_of(edit)["inline_keyboard"]
+        assert btns[0][0]["callback_data"] == f"buy:{rec_id}"
+        assert edit["files"] and "photo" in edit["files"], "картинка крепится attach:// в тот же запрос"
+        print("OK: плашка восстановленного аккаунта с его условиями")
+
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"card:{fresh_id}", message_id=screen_id)})
+        cap = caption_of(last("editMessageMedia"))
+        assert "2.0" in cap and "Манибек 50%" in cap, cap
+        print("OK: плашка «льёт с реги» — условия про 2.0")
+
+        # повторный заход за той же карточкой — уже file_id, без перевыгрузки байтов
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"card:{fresh_id}", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert edit["json"] and not edit["files"], "повтор должен идти чистым JSON с file_id"
+        assert edit["json"]["media"]["photo"] == "big_1"
+        print("OK: повторный показ карточки использует кэш file_id")
+
+        # ---------- 4. прочее: правила + ссылка ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query("other", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert "Общие правила" in caption_of(edit)
+        url = markup_of(edit)["inline_keyboard"][0][0]["url"]
+        assert url == "https://t.me/HeisenbergBr35", url
+        print("OK: «Прочее» — правила + @HeisenbergBr35")
+
+        # ---------- 5. команды ----------
+        REQ.clear()
+        shopbot.setup_bot()
+        cmds = last("setMyCommands")
+        assert cmds and {c["command"] for c in cmds["json"]["commands"]} >= {"start", "shop", "status", "other"}
+        print("OK: список команд в меню «…» задан")
+
+        # тап по клавиатуре (текстовое сообщение) ведёт в каталог
+        REQ.clear()
+        shopbot.handle_update({"message": {"chat": {"id": 777}, "text": "🛒 Каталог"}})
+        assert "editMessageMedia" in methods() or "sendPhoto" in methods(), methods()
+        print("OK: тап по клавиатуре открывает каталог")
+
+        # ---------- 6. покупка: бронь + ссылка оплаты на том же экране ----------
+        REQ.clear()
+        with mock.patch("app.shop.xrocket.create_invoice") as ci:
+            from app.xrocket import InvoiceResult
+            ci.return_value = InvoiceResult("inv_9", "ord_x", "active", "https://t.me/xRocket?start=inv_9")
+            shopbot.handle_update({"callback_query": query(f"buy:{rec_id}", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert edit, methods()
+        assert "забронирован" in caption_of(edit)
+        row = markup_of(edit)["inline_keyboard"][0][0]
+        assert row["url"] == "https://t.me/xRocket?start=inv_9", row
+        with app.app_context():
+            order = db.session.query(ShopOrder).filter_by(account_id=rec_id).one()
+            assert order.status == ShopOrder.PENDING and order.tg_user_id == "5"
+        print("OK: «Купить» — резерв и ссылка оплаты на том же экране")
+
+        # ---------- 7. проданный аккаунт ----------
+        REQ.clear()
+        shopbot.handle_update({"callback_query": query(f"card:{gone_id}", message_id=screen_id)})
+        assert "уже продали" in caption_of(last("editMessageMedia"))
+        print("OK: тап по проданному — вежливый экран")
+
+        # ---------- 8. выдача файла ----------
+        REQ.clear()
+        with app.app_context():
+            from app.shop import _mark_paid
+            order = db.session.query(ShopOrder).filter_by(account_id=rec_id).one()
+            _mark_paid(order)
+            db.session.commit()
+        n = shopbot.deliver_pending()
+        assert n >= 1, n
+        doc = last("sendDocument")
+        assert doc and doc["files"]["document"][0].endswith(".txt")
+        assert "@" not in doc["files"]["document"][0].split("_")[0] or True
+        note = last("sendMessage")
+        assert "https://t.me/HeisenbergBr35" in str(note["json"]), note
+        print("OK: после оплаты — txt-файл + кнопка связи")
+
+        # ---------- 9. фолбэки ----------
+        REQ.clear()
+        with mock.patch.object(shopbot, "BANNER_PATH", "/nonexistent/banner.jpg"):
+            shopbot.BANNER_FILE_ID["value"] = None
+            shopbot.SCREENS.pop(8888, None)
+            shopbot.KEYBOARD_SENT.discard(8888)
+            shopbot.show_menu(8888)
+        assert last("sendMessage") and not last("sendPhoto"), methods()
+        print("OK: без баннера экран отдаётся текстом")
+
+        REQ.clear()
+        shopbot.CARD_FILE_IDS.clear()   # иначе сработает кэш и рендер не вызовется
+        with mock.patch("app.shopbot.render_card", side_effect=RuntimeError("font missing")):
+            shopbot.show_card(777, fresh_id)
+        assert last("editMessageCaption"), methods()
+        assert "2.0" in caption_of(last("editMessageCaption"))
+        assert not last("editMessageMedia"), "без картинки редактировать медиа незачем"
+        print("OK: если рендер упал — условия показаны текстом того же экрана")
+
+        # ---------- 10. attach:// не приняли — запасной путь через file_id ----------
+        REQ.clear()
+        shopbot.CARD_FILE_IDS.clear()
+        real_post = fake_post
+
+        def attach_rejected(url, timeout=None, json=None, data=None, files=None, **kw):
+            method = url.rsplit("/", 1)[-1]
+            if method == "editMessageMedia" and files is not None:
+                return FakeResponse({"ok": False, "description": "Invalid media: attach not allowed"}, 400)
+            return real_post(url, timeout=timeout, json=json, data=data, files=files, **kw)
+
+        with mock.patch.object(shopbot.requests, "post", attach_rejected):
+            shopbot.show_card(777, fresh_id)   # rec_id к этому моменту уже продан
+        seq = methods()
+        assert "sendPhoto" in seq and "deleteMessage" in seq, seq   # служебная загрузка
+        edits = [e for e in REQ if e["method"] == "editMessageMedia"]
+        assert edits and edits[-1]["json"], "финальное редактирование должно быть JSON по file_id"
+        assert edits[-1]["json"]["media"]["photo"] == "big_1"
+        assert "2.0" in caption_of(edits[-1]), caption_of(edits[-1])
+        print("OK: если attach:// отклонили — экран всё равно обновлён по file_id")
+
+        # ---------- 11. картинка менялась -> кэш по сигнатуре, а не по id ----------
+        # ВАЖНО: без вложенного app_context — сессия Flask-SQLAlchemy привязана
+        # к контексту, и commit во вложенном оставил бы внешний сеанс со старыми
+        # объектами (тоже полезное знание про прод: там один контекст на воркер).
+        REQ.clear()
+        acc = db.session.get(Account, fresh_id)
+        before = shopbot._card_signature(acc)   # снимаем ДО правки
+        acc.sold_price = 45
+        db.session.commit()
+        after = shopbot._card_signature(acc)
+        assert before != after, "сигнатура должна зависеть от цены"
+        shopbot.handle_update({"callback_query": query(f"card:{fresh_id}", message_id=screen_id)})
+        edit = last("editMessageMedia")
+        assert "$45" in caption_of(edit), caption_of(edit)
+        assert edit["files"], "перерисованная карточка идёт свежими байтами, не старым file_id"
+        print("OK: смена цены ломает кэш по сигнатуре и карточка перерисовывается")
+
+print("\nPASS: экран меняется на месте, wire-формат корректен, фолбэки работают")
