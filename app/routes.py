@@ -15,8 +15,12 @@ bp = Blueprint("routes", __name__)
 
 ACCOUNT_STATUSES = (
     "online", "online OK", "Gesperrt", "TOP online", "unloc online", "unloc online SMS", "online Loshung",
-    "Pending TOP", "Anmelden", "ALL gesperrt", "SALE",
+    "Pending TOP", "Anmelden", "ALL gesperrt",
 )
+
+# SALE больше не статус: «продан» — это отдельный флаг Account.sold. Статус
+# описывает состояние аккаунта (заблокирован, онлайн и т.п.) и после продажи
+# остаётся прежним.
 
 
 @bp.app_template_global()
@@ -74,17 +78,17 @@ def _update_reliability_badges(account):
 
 
 def _apply_account_status(account, old_status):
+    """Статус описывает состояние аккаунта и больше не влияет на флаг продажи.
+
+    Раньше «SALE» был статусом, поэтому смена статуса после продажи (например,
+    аккаунт заблокировали) стирала продажу: sold=False и sold_date=None, хотя
+    деньги уже пришли и файл отдан. Теперь sold — отдельный признак, который
+    меняется только явно (оплата в боте, кнопка «Продан», чекбокс в модалке).
+    """
     if account.status == "Pending TOP" and old_status != "Pending TOP":
         account.pending_since = datetime.utcnow()
     elif account.status != "Pending TOP":
         account.pending_since = None
-
-    account.sold = account.status == "SALE"
-    if account.sold:
-        if not account.sold_date:
-            account.sold_date = datetime.utcnow()
-    else:
-        account.sold_date = None
 
 
 def _record_status_change(account, old_status):
@@ -162,7 +166,6 @@ def account_mark_sold(acc_id):
     if not token or not compare_digest(request.headers.get('X-Status-CSRF', '').encode(), token.encode()):
         abort(403)
 
-    old_status = account.status
     raw = request.form.get('price', '').strip()
     try:
         price = float(raw) if raw else account.sold_price
@@ -173,10 +176,11 @@ def account_mark_sold(acc_id):
 
     account.sold_price = price
     account.sold = True
-    account.status = 'SALE'
     account.for_sale = False
     if not account.sold_date:
         account.sold_date = datetime.utcnow()
+    # Статус не трогаем: продажа — отдельный флаг, а состояние аккаунта
+    # (online / ALL gesperrt / …) остаётся прежним.
     # Открытая бронь через бота больше не имеет смысла: аккаунт продан вручную,
     # а счёт в xRocket надо закрыть, иначе покупатель отдаст деньги за уже
     # проданный аккаунт.
@@ -186,8 +190,6 @@ def account_mark_sold(acc_id):
             ShopOrder.status.in_([ShopOrder.PENDING, ShopOrder.FAILED]),
         )
     ).all()
-    _apply_account_status(account, old_status)
-    _record_status_change(account, old_status)
     db.session.add(Log(
         user_id=current_user.id, username=current_user.username, action='edit_account',
         target=account.email,
@@ -335,7 +337,7 @@ def index():
             query = query.filter(~Account.id.in_(subq_has))
 
     # --- Сортировка ---
-    # Во вкладке ПРОДАНЫ по умолчанию сортируем по дате продажи (статус SALE),
+    # Во вкладке ПРОДАНЫ по умолчанию сортируем по дате продажи (флаг sold),
     # а не по дате регистрации аккаунта.
     if tab == "sold" and sort_by == "reg_date":
         sort_by = "sold_date"
@@ -482,6 +484,8 @@ def account_add():
     account_password = request.form.get("account_password", "").strip()
     phone = request.form.get("phone", "").strip() or None
     status = request.form.get("status", "online")
+    if status not in ACCOUNT_STATUSES:
+        status = "online"
 
     if not reg_date_str or not email or not email_password or not account_password:
         flash("Заполните все обязательные поля!", "danger")
@@ -542,9 +546,6 @@ def account_add():
     if a.payment_amount and a.payment_amount > 0:
         a.payment_sent = True
 
-    if status == "SALE":
-        a.sold = True
-        a.sold_date = datetime.utcnow()
     if status == "Pending TOP":
         a.pending_since = datetime.utcnow()
 
@@ -702,6 +703,8 @@ def account_edit(acc_id):
     a.account_password = request.form.get("account_password", "").strip()
     a.phone = request.form.get("phone", "").strip() or None
     a.status = request.form.get("status", "online")
+    if a.status not in ACCOUNT_STATUSES:
+        a.status = "online"  # SALE и прочие неизвестные статусы не записываем
     a.comment = request.form.get("comment", "").strip() or None
     cost_str = request.form.get("cost_amount", "").strip()
     try:
@@ -720,6 +723,14 @@ def account_edit(acc_id):
         a.sold_price = float(price_str) if price_str else None
     except ValueError:
         a.sold_price = None
+
+    # sold — самостоятельный флаг: ставится/снимается чекбоксом в модалке
+    # (или кнопкой «Продан» / оплатой в боте) и не зависит от статуса.
+    a.sold = request.form.get("sold") == "on"
+    if a.sold and not a.sold_date:
+        a.sold_date = datetime.utcnow()
+    if not a.sold:
+        a.sold_date = None
 
     _apply_account_status(a, old_status)
 

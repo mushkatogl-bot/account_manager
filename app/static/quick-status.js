@@ -8,12 +8,6 @@
             const previous = select.dataset.currentStatus;
             const status = select.value;
             if (previous === status) return;
-            if ((status === 'SALE' || previous === 'SALE') && !confirm(
-                status === 'SALE' ? 'Отметить аккаунт как проданный? Цена продажи не изменится.' : 'Снять отметку о продаже?'
-            )) {
-                select.value = previous;
-                return;
-            }
             select.disabled = true;
             try {
                 const response = await fetch(select.dataset.statusUrl, {

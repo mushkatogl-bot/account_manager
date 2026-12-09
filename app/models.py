@@ -176,8 +176,8 @@ class Account(db.Model):
         if self.is_work:
             return "work"
 
-        # 2. Проданные
-        if self.sold or self.status == "SALE":
+        # 2. Проданные — по флагу sold, статус описывает только состояние
+        if self.sold:
             return "sold"
 
         # 3. Полностью заблокированные

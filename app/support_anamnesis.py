@@ -39,12 +39,12 @@ def _outcome(account, tickets):
         sources.append('UNLOCK в карточке или тикете')
     if account.is_work:
         sources.append('WORK')
-    if account.sold or account.status == 'SALE':
+    if account.sold:
         sources.append('продан')
     if blocked:
         sources.append('ALL Gesperrt')
     if sources:
-        success = unlocked or account.is_work or account.sold or account.status == 'SALE'
+        success = unlocked or account.is_work or account.sold
         outcome = 'оба исхода' if blocked and success else 'разблокирован' if success else 'навсегда'
         return outcome, ', '.join(sources)
     return 'неизвестно', 'нет подтверждённого исхода'

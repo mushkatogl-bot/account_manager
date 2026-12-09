@@ -233,7 +233,8 @@ def _mark_paid(order):
     if account is not None and not account.sold:
         account.sold = True
         account.for_sale = False
-        account.status = "SALE"
+        # Статус не меняем: продажа — это флаг sold, а статус описывает
+        # реальное состояние аккаунта (он может быть и ALL gesperrt).
         account.sold_date = order.paid_at or datetime.utcnow()
 
 
