@@ -1,8 +1,13 @@
 """Плашка аккаунта для Telegram-бота: нарисованный фон + живые данные.
 
 Владелец магазина рисует 4 фона, бот поверх дописывает только то, чего на фоне
-нет: букву в кружке аватара, ник, дату после «Aktiv seit» и цену. Бейджи
-надёжности уже нарисованы на фоне, поэтому в код они не попадают.
+нет: букву в кружке аватара, ник и дату после «Aktiv seit». Бейджи надёжности
+уже нарисованы на фоне, поэтому в код они не попадают. Цену на картинку не
+пишем — она в подписи.
+
+Фон берётся в своём размере, без центр-кропа: раньше бот обрезал арт под
+1080×432 и срезал кружок с иконками у краёв. Текст масштабируется от высоты
+фона, поэтому подходит и 1080×432, и увеличенная копия.
 
 Фоны выбираются по двум признакам (TOP и уровень надёжности):
 
@@ -25,9 +30,13 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
-# Канвас под пропорции арта (~2.5:1). Фон подгоняется без искажений.
+# Канвас под пропорции арта (~2.5:1). Фон рисуется в своём размере, без
+# обрезки: арт владельца может быть шире, и раньше центр-кроп срезал кружок
+# аватара и иконки по краям.
 WIDTH = 1080
 HEIGHT = 432
+# Огромный арт в каждом сообщении не нужен: 2000 px хватает с запасом.
+MAX_BACKGROUND_WIDTH = 2000
 
 # Палитра для белой плашки-заглушки (стиль Kleinanzeigen)
 PAGE = (255, 255, 255)
@@ -45,6 +54,12 @@ LINE = (230, 230, 230)
 INK_ON_ART = (255, 255, 255)
 MUTED_ON_ART = (226, 232, 235)
 LETTER_ON_ART = (74, 74, 74)
+
+FONTS_DIR = os.path.join(os.path.dirname(__file__), "static", "fonts")
+INTER_FONT = os.path.join(FONTS_DIR, "Inter-Variable.ttf")
+# Inter — открытый шрифт (OFL), близкий к тому, которым нарисован арт: DejaVu
+# Sans слишком широкий и жирный, из-за него ник и дата выглядели «растянутыми».
+_WEIGHTS = {"regular": 400, "medium": 500, "semibold": 600, "bold": 700}
 
 BACKGROUNDS_DIR = os.path.join(os.path.dirname(__file__), "static", "shop_bg")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -65,9 +80,12 @@ MAX_IMAGE_BYTES = 6 * 1024 * 1024
 #   date    — дата регистрации, сразу после нарисованного «Aktiv seit»
 #   letter  — буква в кружке аватара (запас, если кружок не нашёлся сам)
 # Размеры шрифта — тоже доли от высоты. Цену не рисуем: она в подписи.
+# Ник — полужирный и заметно мельче, чем раньше (0.185H давал «плакат»);
+# дата — обычной жирности, по базовой линии, как подпись на арте.
 _COMMON = {
-    "nick": (0.30, 0.15), "date": (0.545, 0.855),
-    "letter": (0.162, 0.29), "nick_size": 0.185, "date_size": 0.074,
+    "nick": (0.3426, 0.271), "date": (0.522, 0.914),
+    "letter": (0.162, 0.29), "nick_size": 0.115, "date_size": 0.070,
+    "letter_size": 0.82,
 }
 LAYOUTS = {key: dict(_COMMON) for key in BACKGROUND_FILES}
 
@@ -97,11 +115,33 @@ _GENERATION = {"value": 1}
 
 
 def _font(weight, size):
+    """Шрифт нужной жирности. Inter — вариативный, вес выставляем по оси."""
     key = (weight, size)
-    if key not in _cache:
-        path = next((p for p in _FONT_CANDIDATES[weight] if os.path.exists(p)), None)
-        _cache[key] = ImageFont.truetype(path, size) if path else ImageFont.load_default(size)
-    return _cache[key]
+    if key in _cache:
+        return _cache[key]
+    font = None
+    if os.path.exists(INTER_FONT):
+        try:
+            font = ImageFont.truetype(INTER_FONT, size)
+            values = []
+            for axis in font.get_variation_axes():
+                name = axis.get("name", b"")
+                if isinstance(name, bytes):
+                    name = name.decode("utf-8", "ignore")
+                if "weight" in name.lower():
+                    values.append(_WEIGHTS.get(weight, 400))
+                else:
+                    values.append(axis.get("default", axis["minimum"]))
+            if values:
+                font.set_variation_by_axes(values)
+        except (OSError, ValueError):
+            font = None
+    if font is None:
+        candidates = _FONT_CANDIDATES["regular" if weight in ("regular", "medium") else "bold"]
+        path = next((p for p in candidates if os.path.exists(p)), None)
+        font = ImageFont.truetype(path, size) if path else ImageFont.load_default(size)
+    _cache[key] = font
+    return font
 
 
 # Умлауты и русские буквы: если шрифта нет, Pillow возьмёт встроенный, и они
@@ -231,6 +271,7 @@ def background_sizes():
 
 
 def _load_background(key):
+    """Арт как есть: без центр-кропа, иначе срезаются кружок и иконки у краёв."""
     if key in _background_cache:
         return _background_cache[key]
     path = background_path(key)
@@ -238,20 +279,16 @@ def _load_background(key):
     if os.path.exists(path):
         try:
             with Image.open(path) as source:
-                image = _cover_resize(source.convert("RGB"), WIDTH, HEIGHT)
+                image = source.convert("RGB")
         except OSError:
             image = None
+    if image is not None and image.width > MAX_BACKGROUND_WIDTH:
+        scale = MAX_BACKGROUND_WIDTH / image.width
+        image = image.resize(
+            (MAX_BACKGROUND_WIDTH, max(1, round(image.height * scale))), Image.LANCZOS
+        )
     _background_cache[key] = image
     return image
-
-
-def _cover_resize(image, width, height):
-    """Заполняет канвас без искажений: масштаб по большей стороне + кроп по центру."""
-    scale = max(width / image.width, height / image.height)
-    sized = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
-    left = (sized.width - width) // 2
-    top = (sized.height - height) // 2
-    return sized.crop((left, top, left + width, top + height))
 
 
 def _is_avatar_grey(rgb):
@@ -271,7 +308,7 @@ def _find_avatar_circle(image):
     прогон есть у залитого круга и нет у букв.
     """
     scale = 2
-    small = image.convert("RGB").resize((WIDTH // scale, HEIGHT // scale))
+    small = image.convert("RGB").resize((max(1, image.width // scale), max(1, image.height // scale)))
     px = small.load()
     min_run = max(8, small.width // 12)
 
@@ -353,26 +390,27 @@ def render_card(data: CardData) -> bytes:
 def _render_on_art(data: CardData, background: Image.Image) -> bytes:
     image = background.convert("RGB")
     draw = ImageDraw.Draw(image, "RGBA")
+    width, height = image.size
     layout = LAYOUTS.get(data.background, LAYOUTS["plain"])
 
     # --- буква в кружке аватара ---
     cx, cy, radius = _find_avatar_circle(image) or (
-        layout["letter"][0] * WIDTH, layout["letter"][1] * HEIGHT, HEIGHT * 0.28
+        layout["letter"][0] * width, layout["letter"][1] * height, height * 0.28
     )
-    radius = max(1, min(radius, HEIGHT // 2 - 4))
+    radius = max(1, min(radius, height // 2 - 4))
     _place(image, draw, (cx, cy), (data.name[:1] or "?").upper(),
-           _font("bold", int(radius * 0.85)), anchor="mm",
+           _font("medium", int(radius * layout["letter_size"])), anchor="mm",
            light=LETTER_ON_ART, dark=LETTER_ON_ART)
 
-    # --- ник ---
-    f_nick = _font("bold", int(HEIGHT * layout["nick_size"]))
-    x, y = layout["nick"][0] * WIDTH, layout["nick"][1] * HEIGHT
-    _place(image, draw, (x, y), _fit(draw, data.name, f_nick, WIDTH * 0.66), f_nick)
+    # --- ник: полужирный, но не «плакатный» ---
+    f_nick = _font("semibold", int(height * layout["nick_size"]))
+    x, y = layout["nick"][0] * width, layout["nick"][1] * height
+    _place(image, draw, (x, y), _fit(draw, data.name, f_nick, width - x - 40), f_nick, anchor="ls")
 
-    # --- дата регистрации (после нарисованного «Aktiv seit») ---
-    f_date = _font("bold", int(HEIGHT * layout["date_size"]))
-    x, y = layout["date"][0] * WIDTH, layout["date"][1] * HEIGHT
-    _place(image, draw, (x, y), data.since, f_date)
+    # --- дата регистрации (по базовой линии нарисованного «Aktiv seit») ---
+    f_date = _font("regular", int(height * layout["date_size"]))
+    x, y = layout["date"][0] * width, layout["date"][1] * height
+    _place(image, draw, (x, y), data.since, f_date, anchor="ls")
 
     # Цену на арт не пишем: она есть в подписи к картинке и в списке каталога,
     # а правый верх владелец может занять своей графикой.
@@ -412,6 +450,10 @@ def _text_box(xy, text, font, anchor):
         left -= w
     if vertical == "m":
         top -= h / 2
+    elif vertical == "s":
+        # базовая линия: над ней ascent, под ней только выносные элементы
+        top -= ascent
+        h = ascent + 4
     elif vertical == "b":
         top -= h
     return (left - 6, top - 6, left + w + 6, top + h + 6)
@@ -440,7 +482,11 @@ def _fit(draw, value, font, max_width):
 
 
 def _render_fallback(data: CardData) -> bytes:
-    """Белая плашка в стиле Kleinanzeigen — когда фон не загружен."""
+    """Белая плашка в стиле Kleinanzeigen — когда фон не загружен.
+
+    Пропорции и шрифты те же, что на арте: ник полужирный и не огромный,
+    дата — обычная, по одной базовой линии с «Aktiv seit».
+    """
     image = Image.new("RGB", (WIDTH, HEIGHT), PAGE)
     draw = ImageDraw.Draw(image, "RGBA")
 
@@ -449,16 +495,17 @@ def _render_fallback(data: CardData) -> bytes:
     draw.ellipse((left, top, left + avatar, top + avatar), fill=AVATAR_BG)
     letter = (data.name[:1] or "?").upper()
     draw.text((left + avatar / 2, top + avatar / 2), letter,
-              font=_font("bold", int(avatar * 0.38)), fill=AVATAR_INK, anchor="mm")
+              font=_font("medium", int(avatar * 0.36)), fill=AVATAR_INK, anchor="mm")
 
     text_x = left + avatar + 36
-    draw.text((text_x, top + 4), _fit(draw, data.name, _font("bold", 54), WIDTH - text_x - 230),
-              font=_font("bold", 54), fill=INK)
+    f_name = _font("semibold", int(HEIGHT * 0.115))
+    draw.text((text_x, top + 4), _fit(draw, data.name, f_name, WIDTH - text_x - 230),
+              font=f_name, fill=INK)
 
     y = top + 74
     x = text_x
     for label in data.badges:
-        font = _font("bold", 26)
+        font = _font("semibold", 26)
         w = draw.textlength(label, font=font) + 34
         if x + w > WIDTH - 48:
             break
@@ -468,10 +515,11 @@ def _render_fallback(data: CardData) -> bytes:
 
     sep_y = top + avatar + 30
     draw.line((left, sep_y, WIDTH - left, sep_y), fill=LINE, width=2)
-    bottom_y = sep_y + 34
-    draw.text((left, bottom_y), "Privater Nutzer", font=_font("regular", 30), fill=MUTED)
-    draw.text((left + 300, bottom_y), f"Aktiv seit {data.since}",
-              font=_font("regular", 30), fill=MUTED)
+    f_small = _font("regular", int(HEIGHT * 0.066))
+    baseline = sep_y + 46
+    draw.text((left, baseline), "Privater Nutzer", font=f_small, fill=MUTED, anchor="ls")
+    draw.text((left + 300, baseline), f"Aktiv seit {data.since}",
+              font=f_small, fill=MUTED, anchor="ls")
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=True)

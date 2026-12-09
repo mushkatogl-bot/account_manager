@@ -180,6 +180,17 @@ with app.app_context():
             assert data.background == "top_base"
             print(f"OK: карточка рендерится на загруженном фоне ({len(png)//1024} KB)")
 
+            # ---------- 8b. широкий арт не обрезается по краям ----------
+            wide = Image.new("RGB", (1500, 540), (255, 255, 255))
+            wide_buf = io.BytesIO()
+            wide.save(wide_buf, format="PNG")
+            shopcard.save_background("plain", wide_buf.getvalue())
+            data = shopcard.CardData(name="art***", since="01.12.2026",
+                                     price="$25", background="plain")
+            with Image.open(io.BytesIO(shopcard.render_card(data))) as card:
+                assert card.size == (1500, 540), card.size
+            print("OK: широкий фон остаётся 1500x540, без кропа краёв")
+
             # ---------- 9. /bg с неизвестным ключом ----------
             REQ.clear()
             shopbot.handle_update({"message": {"chat": {"id": int(OWNER)}, "from": {"id": OWNER},
