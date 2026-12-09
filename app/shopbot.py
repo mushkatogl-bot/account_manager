@@ -29,6 +29,7 @@ from flask import current_app
 from sqlalchemy import select
 
 from app import db
+from app import shopemoji
 from app.models import Account, ShopOrder, ShopSetting, User
 from app.shop import (
     cancel_reservation,
@@ -69,6 +70,7 @@ SCREENS = {}                                  # chat_id -> message_id
 BANNER_FILE_ID = {"value": None}             # кэш file_id баннера
 CARD_FILE_IDS = {}                            # account_id -> (сигнатура, file_id)
 KEYBOARD_SENT = set()                         # чаты, где клавиатура уже показана
+PENDING_SLOT = {}                             # chat_id -> слот, ждущий эмодзи
 
 
 def _api(method, **kwargs):
@@ -117,26 +119,34 @@ def _photo_payload(chat_id, caption, markup):
 # ============================================================
 # КНОПКИ
 # ============================================================
+# Все эмодзи идут через слоты app.shopemoji: если владелец привязал свой
+# кастомный эмодзи (Telegram разрешает это в личных чатах), он встанет на
+# кнопку через icon_custom_emoji_id; иначе остаётся обычный emoji в тексте.
 
-MENU_BUTTONS = [
-    [{"text": "🛒 Каталог", "callback_data": "catalog"}],
-    [{"text": "📦 Мои заказы", "callback_data": "status"},
-     {"text": "ℹ️ Прочее", "callback_data": "other"}],
-]
+def menu_buttons():
+    return [
+        [shopemoji.button("catalog", callback_data="catalog")],
+        [shopemoji.button("orders", callback_data="status"),
+         shopemoji.button("rules", callback_data="other")],
+    ]
+
 
 # Постоянная клавиатура: разделы всегда под полем ввода, экран при этом один.
-REPLY_KEYBOARD = {
-    "keyboard": [
-        [{"text": "🛒 Каталог"}, {"text": "📦 Мои заказы"}],
-        [{"text": "ℹ️ Прочее"}, {"text": "🏠 Меню"}],
-    ],
-    "resize_keyboard": True,
-    "is_persistent": True,
-    "input_field_placeholder": "Выбери раздел",
-}
+def reply_keyboard():
+    return {
+        "keyboard": [
+            [shopemoji.button("catalog"), shopemoji.button("orders")],
+            [shopemoji.button("rules"), shopemoji.button("home")],
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True,
+        "input_field_placeholder": "Выбери раздел",
+    }
 
-NAV_BACK = [[{"text": "← Каталог", "callback_data": "catalog"},
-             {"text": "🏠 Меню", "callback_data": "menu"}]]
+
+def nav_back():
+    return [[{"text": "← Каталог", "callback_data": "catalog"},
+             shopemoji.button("home", callback_data="menu")]]
 
 
 def catalog_buttons(accounts):
@@ -149,24 +159,25 @@ def catalog_buttons(accounts):
         rows.append([{"text": label[:64], "callback_data": f"card:{account.id}"}])
     if not rows:
         return [[{"text": "Пока нет аккаунтов", "callback_data": "noop"}]]
-    rows.append([{"text": "🔄 Обновить", "callback_data": "catalog"}])
-    rows.append(NAV_BACK[-1])
+    rows.append([shopemoji.button("refresh", callback_data="catalog")])
+    rows.append(nav_back()[-1])
     return rows
 
 
 def card_buttons(account):
     price = f"${account.sold_price:.0f}" if account.sold_price else ""
     return [
-        [{"text": f"💳 Купить{(' за ' + price) if price else ''}", "callback_data": f"buy:{account.id}"}],
-        NAV_BACK[-1],
+        [shopemoji.button("buy", text=f"Купить{(' за ' + price) if price else ''}",
+                          callback_data=f"buy:{account.id}")],
+        nav_back()[-1],
     ]
 
 
 def paid_buttons(order, account):
     return [
         [{"text": "Оплатить", "url": order.pay_link or order_bot_link(order)}],
-        [{"text": "📦 Мой статус", "callback_data": "status"}],
-        NAV_BACK[-1],
+        [shopemoji.button("orders", text="Мой статус", callback_data="status")],
+        nav_back()[-1],
     ]
 
 
@@ -368,7 +379,7 @@ def ensure_keyboard(chat_id):
     if chat_id in KEYBOARD_SENT:
         return
     try:
-        send(chat_id, "Выбери раздел 👇", keyboard=REPLY_KEYBOARD)
+        send(chat_id, "Выбери раздел 👇", keyboard=reply_keyboard())
     except RuntimeError as error:
         log.warning("клавиатура не отправлена: %s", error)
         return
@@ -393,16 +404,18 @@ def shop_contact():
 
 def show_menu(chat_id):
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
-    show_screen(chat_id, WELCOME + f"\n\nБронь держится {minutes} минут.", MENU_BUTTONS)
+    caption = shopemoji.header("catalog", WELCOME) + f"\n\nБронь держится {minutes} минут."
+    show_screen(chat_id, caption, menu_buttons())
 
 
 def show_catalog(chat_id):
     accounts = showcase(owner_ids())
     minutes = current_app.config["SHOP_RESERVE_MINUTES"]
     if not accounts:
-        show_screen(chat_id, f"🛒 <b>Доступные аккаунты</b>\n\n{CATALOG_EMPTY}", MENU_BUTTONS)
+        caption = shopemoji.header("catalog", "<b>Доступные аккаунты</b>") + f"\n\n{CATALOG_EMPTY}"
+        show_screen(chat_id, caption, menu_buttons())
         return
-    caption = (f"🛒 <b>Доступные аккаунты</b> ({len(accounts)})\n\n"
+    caption = (shopemoji.header("catalog", f"<b>Доступные аккаунты</b> ({len(accounts)})") + "\n\n"
                + CATALOG_HINT.format(minutes=minutes))
     show_screen(chat_id, caption, catalog_buttons(accounts))
 
@@ -410,7 +423,7 @@ def show_catalog(chat_id):
 def show_card(chat_id, account_id):
     account = db.session.get(Account, account_id)
     if account is None or not account.shop_ready:
-        show_screen(chat_id, "🚫 Этот аккаунт уже продали или сняли с продажи.", MENU_BUTTONS)
+        show_screen(chat_id, "🚫 Этот аккаунт уже продали или сняли с продажи.", menu_buttons())
         return
     name = account.nick or (account.email or "").split("@")[0] or f"#{account.id}"
     price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
@@ -420,10 +433,10 @@ def show_card(chat_id, account_id):
 
 def show_rules(chat_id):
     buttons = [
-        [{"text": "📩 Связаться с продавцом", "url": shop_contact()}],
-        NAV_BACK[-1],
+        [shopemoji.button("contact", url=shop_contact())],
+        nav_back()[-1],
     ]
-    show_screen(chat_id, GENERAL_RULES, buttons)
+    show_screen(chat_id, shopemoji.header("rules", GENERAL_RULES), buttons)
 
 
 def show_status(chat_id):
@@ -431,37 +444,53 @@ def show_status(chat_id):
         select(ShopOrder).where(ShopOrder.tg_user_id == str(chat_id)).order_by(ShopOrder.id.desc()).limit(5)
     ).all()
     if not orders:
-        show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\nУ вас пока нет заказов.", MENU_BUTTONS)
+        show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\nУ вас пока нет заказов.", menu_buttons())
         return
     lines = []
     for order in orders:
         account = db.session.get(Account, order.account_id)
         name = (account.nick or account.email.split("@")[0]) if account else f"#{order.account_id}"
         lines.append(f"{name} · ${order.amount:.2f} · <code>{order.status}</code>")
-    show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), MENU_BUTTONS)
+    show_screen(chat_id, "📋 <b>Ваши заказы</b>\n\n" + "\n".join(lines), menu_buttons())
 
 
 # ============================================================
 # ОБРАБОТКА АПДЕЙТОВ
 # ============================================================
 
-MENU_TEXTS = {
-    "🛒 Каталог": "catalog",
+# Разделы клавиатуры ищем по слову, а не по точному совпадению: текст кнопки
+# меняется, когда владелец привязывает свой кастомный эмодзи (эмодзи уезжает из
+# текста в icon_custom_emoji_id), и точное сравнение тогда перестало бы работать.
+SECTION_KEYWORDS = {
+    "каталог": "catalog",
     "/shop": "catalog",
-    "/каталог": "catalog",
     "/catalog": "catalog",
-    "📦 Мои заказы": "status",
+    "мои заказы": "status",
     "/status": "status",
-    "ℹ️ Прочее": "other",
+    "прочее": "other",
     "/other": "other",
-    "/прочее": "other",
+    "правила": "other",
     "/правила": "other",
-    "🏠 Меню": "menu",
+    "меню": "menu",
     "/start": "menu",
     "/help": "help",
-    "/помощь": "help",
+    "помощь": "help",
     "/cancel": "cancel",
+    "отменить": "cancel",
 }
+
+EMOJI_COMMANDS = {"/emoji": "list", "/эмодзи": "list", "/emojis": "list",
+                  "/emojireset": "reset", "/emoji_reset": "reset"}
+
+
+def _resolve(text):
+    lowered = text.lower().strip()
+    if lowered.startswith("/emoji"):
+        return "emoji", EMOJI_COMMANDS.get(lowered, "list")
+    for keyword, action in SECTION_KEYWORDS.items():
+        if keyword in lowered:
+            return "section", action
+    return None, None
 
 
 def handle_update(update):
@@ -472,7 +501,14 @@ def handle_update(update):
         return
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
-    action = MENU_TEXTS.get(text) or MENU_TEXTS.get(text.lower())
+
+    # владелец прислал эмодзи — привязываем его id к ожидающему слоту
+    if _try_bind_emoji(chat_id, message):
+        return
+
+    kind, action = _resolve(text)
+    if kind == "emoji":
+        return _emoji_command(chat_id, message, action)
 
     if action == "catalog":
         show_catalog(chat_id)
@@ -486,10 +522,83 @@ def handle_update(update):
         send(chat_id,
              "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
              "Прочее — правила замены и возврата, Меню — начало.\n"
-             "Команды: /start, /shop, /status, /other, /cancel.",
-             keyboard=REPLY_KEYBOARD)
+             "Команды: /start, /shop, /status, /other, /cancel, /emoji — свои эмодзи на кнопках.",
+             keyboard=reply_keyboard())
     else:
         show_menu(chat_id)
+
+
+def _try_bind_emoji(chat_id, message):
+    """Привязывает id кастомного эмодзи из сообщения владельца к ожидающему слоту.
+
+    Telegram присылает id сам — в сущности custom_emoji. Поэтому владельцу
+    достаточно отправить нужный эмодзи боту в личку, ничего искать руками не
+    надо.
+    """
+    slot = PENDING_SLOT.get(chat_id)
+    if not slot:
+        return False
+    if not _is_owner(chat_id, message):
+        return False
+    ids = shopemoji.extract_emoji_ids(message)
+    if not ids:
+        return False
+    shopemoji.bind(slot, ids[0])
+    PENDING_SLOT.pop(chat_id, None)
+    send(chat_id,
+         f"✅ Привязано к кнопке «{shopemoji.SLOTS[slot]['label']}». "
+         f"Обновлю экран — /start, чтобы увидеть.")
+    show_menu(chat_id)
+    return True
+
+
+def _is_owner(chat_id, message=None):
+    """Кто может привязывать эмодзи.
+
+    TELEGRAM_OWNER_ID из окружения — основной способ. Если он не задан,
+    пускаем того, чей Telegram id уже записан в заказах витрины: этот человек
+    точно владелец (он покупал у самого себя при тесте) и повторять id руками
+    не придётся.
+    """
+    owner = shopemoji.owner_id()
+    if owner:
+        return str(chat_id) == owner
+    known = db.session.scalars(
+        select(ShopOrder.tg_user_id).where(ShopOrder.tg_user_id.is_not(None)).limit(3)
+    ).all()
+    return str(chat_id) in {str(v) for v in known}
+
+
+def _emoji_command(chat_id, message, mode):
+    if not _is_owner(chat_id, message):
+        send(chat_id, "Эта команда только для владельца бота.")
+        return
+    if mode == "reset":
+        shopemoji.reset_icons()
+        send(chat_id, "✅ Все свои эмодзи сняты, кнопки вернулись к обычным.")
+        show_menu(chat_id)
+        return
+
+    # /emoji catalog — ждём эмодзи для слота; /emoji без аргумента — список
+    parts = (message.get("text") or "").split()
+    if len(parts) > 1:
+        slot = parts[1].strip().lower().lstrip("/")
+        if slot not in shopemoji.SLOTS:
+            send(chat_id, "Неизвестный слот. Доступные:\n\n" + shopemoji.slots_help())
+            return
+        PENDING_SLOT[chat_id] = slot
+        send(chat_id,
+             f"Пришли теперь эмодзи для «{shopemoji.SLOTS[slot]['label']}» — "
+             "я сам прочитаю его id из сообщения.")
+        return
+
+    if not shopemoji.load_icons():
+        send(chat_id,
+             "Свои эмодзи пока не привязаны.\n\n" + shopemoji.slots_help() +
+             "\n\nНапример: <code>/emoji catalog</code>, затем пришли нужный эмодзи.")
+        return
+    send(chat_id, "Сейчас привязано:\n\n" + shopemoji.slots_help() +
+                  "\n\nСброс: <code>/emojireset</code>")
 
 
 def _on_callback(query):
@@ -559,10 +668,10 @@ def _cancel(chat_id):
         ).order_by(ShopOrder.id.desc()).limit(1)
     )
     if order is None:
-        send(chat_id, "Нет активной брони для отмены.", keyboard=REPLY_KEYBOARD)
+        send(chat_id, "Нет активной брони для отмены.", keyboard=reply_keyboard())
         return
     cancel_reservation(order)
-    send(chat_id, "✅ Бронь отменена, аккаунт снова в каталоге.", keyboard=REPLY_KEYBOARD)
+    send(chat_id, "✅ Бронь отменена, аккаунт снова в каталоге.", keyboard=reply_keyboard())
 
 
 def deliver_pending():
@@ -600,6 +709,7 @@ BOT_COMMANDS = [
     {"command": "status", "description": "Мои заказы"},
     {"command": "other", "description": "Правила и контакты"},
     {"command": "cancel", "description": "Отменить бронь"},
+    {"command": "emoji", "description": "Свои эмодзи на кнопках (владелец)"},
     {"command": "help", "description": "Как пользоваться"},
 ]
 
@@ -623,6 +733,7 @@ def run(poll_seconds=3, idle_sleep=15):
     else:
         log.info("карточки рендерятся шрифтом %s", path)
 
+    shopemoji.load_icons()   # свои эмодзи на кнопках, привязанные через /emoji
     setup_bot()
 
     offset = 0

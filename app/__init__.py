@@ -28,6 +28,10 @@ def create_app():
 
     with app.app_context():
         db.create_all()
+        # create_all не дописывает колонки существующим таблицам
+        from app.migrations import ensure_columns
+        for name in ensure_columns(db.engine):
+            print(f"ℹ️ Добавлена колонка {name}")
 
         # ==================================================
         # ВРЕМЕННО: автосоздание двух пользователей

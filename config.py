@@ -23,5 +23,8 @@ class Config:
     )
     XROCKET_ASSET = os.environ.get("XROCKET_ASSET", "USDT")
     SHOP_RESERVE_MINUTES = int(os.environ.get("SHOP_RESERVE_MINUTES", "15"))
+    # Telegram id владельца витрины: только он может привязывать кастомные
+    # эмодзи командой /emoji (их id приходят в его же сообщениях).
+    TELEGRAM_OWNER_ID = os.environ.get("TELEGRAM_OWNER_ID", "")
     # Публичный базовый URL сайта — для callback и deep-link'ов бота.
     PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")

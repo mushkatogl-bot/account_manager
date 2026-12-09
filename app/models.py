@@ -503,6 +503,9 @@ class ShopSetting(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), primary_key=True)
     enabled = db.Column(db.Boolean, nullable=False, default=False)
     contact_username = db.Column(db.String(64), nullable=True)
+    # JSON вида {"catalog": "5368324170671202286", ...}: кастомные эмодзи
+    # Telegram на кнопках витрины. Привязывается прямо в боте командой /emoji.
+    emoji_icons = db.Column(db.Text, nullable=True)
 
     user = db.relationship("User", backref=db.backref("shop_setting", uselist=False, cascade="all, delete-orphan"))
 

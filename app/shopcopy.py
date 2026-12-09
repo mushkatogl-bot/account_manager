@@ -58,7 +58,7 @@ CATALOG_HINT = (
 )
 
 WELCOME = (
-    "🛒 <b>Аккаунты Kleinanzeigen</b>\n\n"
+    "<b>Аккаунты Kleinanzeigen</b>\n\n"
     "Оплата в USDT через @xRocket, после оплаты данные приходят сюда сразу."
 )
 
