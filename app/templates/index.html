@@ -264,6 +264,23 @@
                             </span>
                         {% endif %}
                         {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
+                        {% if a.reg_state == 'logged_in' %}
+                            <span class="badge bg-success" title="Залогинен, куки есть">✅ вход</span>
+                        {% elif a.reg_state == 'link2' %}
+                            <span class="badge bg-info text-dark" title="Вторая ссылка есть — можно входить">🆕🆕</span>
+                        {% elif a.reg_state == 'link1' %}
+                            <span class="badge bg-primary" title="Первая ссылка есть">🆕</span>
+                        {% elif a.reg_state == 'wait_link2' %}
+                            <span class="badge bg-secondary" title="Ждём второе письмо">⏳2</span>
+                        {% elif a.reg_state == 'wait_link1' %}
+                            <span class="badge bg-secondary" title="Ждём первое письмо">⏳1</span>
+                        {% elif a.reg_state in ('form', 'profile') %}
+                            <span class="badge bg-warning text-dark" title="Агент работает">⚙️</span>
+                        {% elif a.reg_state in ('sms', 'code', 'login_wait') %}
+                            <span class="badge bg-warning text-dark" title="Вход по СМС">📱</span>
+                        {% elif a.reg_state == 'failed' %}
+                            <span class="badge bg-danger" title="{{ a.reg_error or 'ошибка' }}">⚠️</span>
+                        {% endif %}
                         {% if can_open and not a.adspower_profile_id %}
                         <button type="button" class="btn btn-sm btn-outline-success am-ads-create"
                                 data-acc-id="{{ a.id }}"
@@ -645,6 +662,37 @@
                           placeholder="Вставь сюда текст куки (JSON или Netscape)..."></textarea>
               </details>
               <div class="form-text" id="e_adspower_hint"></div>
+            </div>
+
+            <!-- АВТОРЕГИСТРАЦИЯ -->
+            <div class="col-12">
+              <hr>
+              <label class="form-label d-flex justify-content-between align-items-center">
+                <span>{{ account_icon('key') }} Автоматическая регистрация</span>
+                <span id="e_reg_state" class="badge bg-secondary">не начата</span>
+              </label>
+              <div class="small text-muted mb-2" id="e_reg_details">—</div>
+              <div class="d-flex gap-2 flex-wrap">
+                <button type="button" class="btn btn-sm btn-success" id="e_reg_start"
+                        onclick="regStart()"
+                        title="Создать профиль и отправить агенту задачу зарегистрировать">
+                  {{ account_icon('add') }} Зарегистрировать
+                </button>
+                <button type="button" class="btn btn-sm btn-primary" id="e_reg_login"
+                        onclick="regLogin()"
+                        title="Купить номер и поручить агенту вход по второй ссылке">
+                  {{ account_icon('login') }} Войти
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger d-none" id="e_reg_cancel"
+                        onclick="regCancelNumber()">
+                  {{ account_icon('trash') }} Отменить номер
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary d-none" id="e_reg_reset"
+                        onclick="regReset()">
+                  {{ account_icon('refresh') }} Сбросить
+                </button>
+              </div>
+              <div class="form-text" id="e_reg_hint"></div>
             </div>
 
             <!-- ПОЧТА -->
@@ -1173,6 +1221,7 @@ async function openAccount(id) {
     renderAdspowerHint(data);
     loadAdsProfile(id);
     renderMailState(data);
+    loadRegState(id);
 
     // Плашки: TOP — галка, надёжность — одиночный выбор
     document.getElementById("e_is_top").checked = !!data.is_top;
@@ -1516,6 +1565,135 @@ async function checkMail() {
         btn.disabled = false;
         btn.innerHTML = oldText;
     }
+}
+
+
+// ============================================================
+// АВТОРЕГИСТРАЦИЯ
+// ============================================================
+async function loadRegState(id) {
+    const badge = document.getElementById("e_reg_state");
+    if (!badge) return;
+    try {
+        const res = await fetch(`/account/${id}/reg/state`);
+        const data = await res.json();
+        if (data.ok) renderRegState(data);
+    } catch (error) {
+        /* тихо: состояние не критично */
+    }
+}
+
+
+function renderRegState(data) {
+    const badge = document.getElementById("e_reg_state");
+    const details = document.getElementById("e_reg_details");
+    const hint = document.getElementById("e_reg_hint");
+    const btnStart = document.getElementById("e_reg_start");
+    const btnLogin = document.getElementById("e_reg_login");
+    const btnCancel = document.getElementById("e_reg_cancel");
+    const btnReset = document.getElementById("e_reg_reset");
+    if (!badge) return;
+
+    const state = data.state || "";
+    const label = data.label || "не начата";
+
+    const colors = {
+        "logged_in": "bg-success",
+        "failed": "bg-danger",
+        "link2": "bg-info text-dark",
+        "code": "bg-info text-dark",
+        "sms": "bg-warning text-dark",
+    };
+    badge.className = "badge " + (colors[state] || (state ? "bg-primary" : "bg-secondary"));
+    badge.textContent = label;
+
+    const parts = [];
+    if (data.nick) parts.push(`ник: ${data.nick}`);
+    if (data.phone) parts.push(`номер: +${data.phone}`);
+    if (data.code) parts.push(`код: ${data.code}`);
+    if (data.price) parts.push(`$${data.price}`);
+    if (data.task) parts.push(`задача агенту: ${data.task}`);
+    if (data.error) parts.push(`⚠️ ${data.error}`);
+    details.textContent = parts.length ? parts.join(" · ") : "—";
+
+    btnStart.classList.toggle("d-none", ["logged_in", "form", "wait_link1", "link1",
+        "wait_link2", "link2", "sms", "code", "login_wait"].includes(state));
+    btnLogin.classList.toggle("d-none", !["link2", "link1"].includes(state));
+    btnCancel.classList.toggle("d-none", !["sms", "code", "login_wait"].includes(state));
+    btnReset.classList.toggle("d-none", !["failed", "logged_in"].includes(state));
+
+    if (hint) {
+        if (state === "logged_in") hint.textContent = "Аккаунт залогинен, куки сохранены.";
+        else if (state === "link2") hint.textContent = "Вторая ссылка есть — можно нажимать «Войти».";
+        else if (state === "wait_link2") hint.textContent = "Ждём второе письмо (обычно до суток).";
+        else if (state === "wait_link1") hint.textContent = "Ждём первое письмо от Кляза.";
+        else if (state === "form") hint.textContent = "Агент на ПК должен взять задачу.";
+        else hint.textContent = "";
+    }
+}
+
+
+async function regPost(id, action) {
+    try {
+        const res = await fetch(`/account/${id}/reg/${action}`, {method: "POST"});
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || `Не удалось выполнить (HTTP ${res.status})`);
+            return null;
+        }
+        return data;
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        return null;
+    }
+}
+
+
+async function regStart() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Создать профиль AdsPower и начать регистрацию на Клязе?\n\n" +
+                 "Нужен ник и пароль аккаунта в карточке.")) return;
+
+    const data = await regPost(id, "start");
+    if (!data) return;
+    renderRegState(data);
+    await loadAdsProfile(id);
+    alert("Задача агенту поставлена. Профиль: " + data.profile_id);
+}
+
+
+async function regLogin() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Купить номер и поручить агенту вход?\n\n" +
+                 "Списание ~0.43–0.54 $. Если СМС не придёт, номер можно отменить.")) return;
+
+    const data = await regPost(id, "login");
+    if (!data) return;
+    renderRegState(data);
+    if (data.number) {
+        alert(`Номер куплен: +${data.number.phone} за $${data.number.price}\n` +
+              "Задача агенту поставлена.");
+    }
+}
+
+
+async function regCancelNumber() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Отменить номер? Деньги вернутся на баланс bob-sms.")) return;
+    const data = await regPost(id, "cancel-number");
+    if (data) renderRegState(data);
+}
+
+
+async function regReset() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Сбросить состояние регистрации?")) return;
+    const data = await regPost(id, "reset");
+    if (data) renderRegState(data);
 }
 
 

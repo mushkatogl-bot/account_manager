@@ -78,6 +78,25 @@ class Config:
     # Тестовый режим: опрашивать только этот ящик (пусто — обычный режим).
     MAIL_POLL_TEST_EMAIL = os.environ.get("MAIL_POLL_TEST_EMAIL", "").strip()
 
+    # --- bob-sms: покупка номеров для регистрации ---
+    # Ключ API. Пусто — покупка номеров выключена.
+    BOB_SMS_API_KEY = os.environ.get("BOB_SMS_API_KEY", "").strip()
+    # Какие провайдеры разрешены (через запятую). По умолчанию только bob.
+    BOB_ALLOWED_GATEWAYS = os.environ.get("BOB_ALLOWED_GATEWAYS", "bob")
+    # Максимальная цена номера, $.
+    BOB_MAX_PRICE = float(os.environ.get("BOB_MAX_PRICE", "0.6"))
+    # Сервис и страна для покупки.
+    BOB_SERVICE = os.environ.get("BOB_SERVICE", "kleinanzeigen")
+    BOB_COUNTRY = os.environ.get("BOB_COUNTRY", "DE")
+
+    # --- Автоматическая регистрация (агент на ПК) ---
+    # Агент забирает задачи у сайта. Ключ — общий секрет.
+    AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip()
+    # Сколько минут ждать письмо с первой ссылкой, прежде чем сдаться.
+    REG_WAIT_FIRST_LINK_MINUTES = int(
+        os.environ.get("REG_WAIT_FIRST_LINK_MINUTES", "10")
+    )
+
     # --- Отдельный бот для почтовых оповещений ---
     # Токен нового бота от @BotFather. Пусто — шлём через основного бота.
     MAIL_BOT_TOKEN = os.environ.get("MAIL_BOT_TOKEN", "").strip()

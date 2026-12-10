@@ -43,6 +43,17 @@ MISSING_COLUMNS = [
     ("mail_messages", "is_notified", "BOOLEAN DEFAULT FALSE"),
     ("support_tickets", "confirmed", "BOOLEAN DEFAULT FALSE"),
     ("users", "telegram_id", "VARCHAR(32)"),
+    ("accounts", "reg_state", "VARCHAR(24)"),
+    ("accounts", "reg_state_at", "TIMESTAMP"),
+    ("accounts", "reg_error", "VARCHAR(500)"),
+    ("accounts", "sms_order_id", "VARCHAR(32)"),
+    ("accounts", "sms_phone", "VARCHAR(32)"),
+    ("accounts", "sms_code", "VARCHAR(16)"),
+    ("accounts", "sms_price", "VARCHAR(16)"),
+    ("accounts", "reg_attempts", "INTEGER"),
+    ("accounts", "agent_task", "VARCHAR(32)"),
+    ("accounts", "agent_task_at", "TIMESTAMP"),
+    ("accounts", "agent_result", "VARCHAR(500)"),
 ]
 
 
