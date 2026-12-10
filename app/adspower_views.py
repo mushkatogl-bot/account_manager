@@ -96,6 +96,8 @@ def info(acc_id):
         snapshot_username=snapshot.get("username") or "",
         snapshot_group=snapshot.get("group_name") or "",
         snapshot_fakey=snapshot.get("fakey") or "",
+        snapshot_cookies=len(snapshot.get("cookies") or []),
+        has_cookies=bool(account.cookies_text),
         free_proxies=proxies.free_count(),
     )
 
@@ -166,6 +168,7 @@ def snapshot_delete(acc_id):
     return jsonify(
         ok=True,
         cookies=len(snapshot.get("cookies") or []),
+        cookies_text=account.cookies_text or "",
         proxy=(snapshot.get("proxy") or {}).get("proxy_host") or "",
         can_recreate=account.can_recreate_profile,
     )
@@ -174,7 +177,6 @@ def snapshot_delete(acc_id):
 # ============================================================
 # ВОССОЗДАТЬ ПРОФИЛЬ
 # ============================================================
-@bp.route("/account/<int:acc_id>/adspower/recreate", methods=["POST"])
 @login_required
 def recreate(acc_id):
     account, error = _get_account(acc_id)
@@ -218,6 +220,42 @@ def pull(acc_id):
         count=pulled.count,
         total=pulled.total,
         profile_id=pulled.profile_id,
+        synced_at=account.adspower_cookies_at.strftime("%d.%m.%Y %H:%M"),
+    )
+
+
+# ============================================================
+# КУКИ ИЗ СНАПШОТА
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/cookies-from-snapshot", methods=["POST"])
+@login_required
+def cookies_from_snapshot(acc_id):
+    """Возвращает в аккаунт cookies, сохранённые в снапшоте профиля."""
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    snapshot = account.adspower_snapshot_data or {}
+    cookies = snapshot.get("cookies") or []
+    if not cookies:
+        return _error("В снапшоте нет cookies", 400)
+
+    text = json.dumps(cookies, ensure_ascii=False, indent=2)
+    account.cookies_text = text
+    account.adspower_cookies_at = datetime.utcnow()
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="adspower_cookies_from_snapshot",
+        target=account.email,
+        details=f"cookies из снапшота: {len(cookies)}",
+    ))
+    db.session.commit()
+
+    return jsonify(
+        ok=True,
+        cookies=text,
+        count=len(cookies),
         synced_at=account.adspower_cookies_at.strftime("%d.%m.%Y %H:%M"),
     )
 

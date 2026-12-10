@@ -824,9 +824,10 @@ def account_edit(acc_id):
         a.payment_sent = True
 
     # --- Куки ---
-    if "cookies_text" in request.form:
-        cookies = request.form["cookies_text"].strip()
-        a.cookies_text = cookies if cookies else None
+    # Поле в карточке скрыто и не отправляется. Пустое значение не должно
+    # стирать куки: их пишут только кнопки AdsPower и ручная вставка.
+    if request.form.get("cookies_text", "").strip():
+        a.cookies_text = request.form["cookies_text"].strip()
 
     _record_status_change(a, old_status)
 

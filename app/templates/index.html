@@ -639,6 +639,11 @@
                         title="Сохранить прокси, логин и куки, затем удалить профиль из Ads Browser">
                   {{ account_icon('trash') }} Собрать и удалить
                 </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary d-none" id="e_ads_cookies_snapshot"
+                        onclick="adsCookiesFromSnapshot()"
+                        title="Вернуть в аккаунт cookies, сохранённые в снапшоте">
+                  {{ account_icon('cookie') }} Куки из снапшота
+                </button>
               </div>
               <div class="form-text" id="e_ads_hint"></div>
             </div>
@@ -661,7 +666,7 @@
               </div>
               <details class="mt-2">
                 <summary class="small text-muted" style="cursor:pointer">Показать текст cookies</summary>
-                <textarea name="cookies_text" id="e_cookies_text" class="form-control am-tight mt-1" rows="4"
+                <textarea id="e_cookies_text" class="form-control am-tight mt-1" rows="4"
                           placeholder="Вставь сюда текст куки (JSON или Netscape)..."></textarea>
               </details>
               <div class="form-text" id="e_adspower_hint"></div>
@@ -1344,6 +1349,14 @@ function renderAdsProfile(data) {
     btnDelete.classList.toggle("d-none", !data.profile_id);
     btnRecreate.classList.toggle("d-none", !(data.can_recreate && !data.profile_id));
 
+    const btnSnapshotCookies = document.getElementById("e_ads_cookies_snapshot");
+    if (btnSnapshotCookies) {
+        btnSnapshotCookies.classList.toggle(
+            "d-none", !(data.snapshot_cookies > 0 && !data.has_cookies)
+        );
+        btnSnapshotCookies.textContent = `Куки из снапшота (${data.snapshot_cookies})`;
+    }
+
     if (hint) {
         if (!data.configured) {
             hint.textContent = "Ads Browser не настроен на сервере (нет ADSPOWER_API_URL).";
@@ -1422,8 +1435,23 @@ async function adsSnapshotDelete() {
     const data = await adsPost(id, "snapshot-delete");
     if (!data) return;
     document.getElementById("e_is_on_pc").checked = false;
+    if (data.cookies > 0) {
+        // Куки уже в снапшоте — показываем их и в аккаунте.
+        applyCookies(id, data.cookies_text || "", null);
+    }
     await loadAdsProfile(id);
     alert(`Снапшот сохранён (cookies: ${data.cookies}). Профиль удалён.`);
+}
+
+
+async function adsCookiesFromSnapshot() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    const data = await adsPost(id, "cookies-from-snapshot");
+    if (!data) return;
+    applyCookies(id, data.cookies, data.synced_at);
+    await loadAdsProfile(id);
+    alert(`Куки восстановлены из снапшота: ${data.count}`);
 }
 
 

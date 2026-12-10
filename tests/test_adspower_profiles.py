@@ -497,6 +497,50 @@ def test_sync_links_and_proxies():
     print("OK: синхронизация связывает профили по email и забирает их прокси в пул")
 
 
+def test_edit_does_not_wipe_cookies():
+    with app.app_context():
+        account = Account.query.filter_by(email="create@test.de").one()
+        account.cookies_text = '[{"name": "ka_session", "value": "1"}]'
+        db.session.commit()
+        account_id = account.id
+
+    client = app.test_client()
+    client.post("/login", data={"username": "admin", "password": "Pass79461355!"})
+
+    base = {
+        "reg_date": "2026-01-01",
+        "email": "create@test.de",
+        "email_password": "mail-pass",
+        "account_password": "acc-pass",
+        "status": "online",
+    }
+
+    # Пустое скрытое поле (как в карточке) не должно стирать куки.
+    response = client.post(f"/account/{account_id}/edit", data=dict(base, cookies_text=""))
+    assert response.status_code in (200, 302), response.status_code
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        assert account.cookies_text, "пустое поле стёрло куки"
+
+    # Совсем без поля — тоже.
+    response = client.post(f"/account/{account_id}/edit", data=base)
+    assert response.status_code in (200, 302)
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        assert account.cookies_text
+
+    # Непустое значение по-прежнему сохраняется (ручная вставка).
+    response = client.post(
+        f"/account/{account_id}/edit",
+        data=dict(base, cookies_text='[{"name": "manual"}]'),
+    )
+    assert response.status_code in (200, 302)
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        assert "manual" in account.cookies_text
+    print("OK: сохранение карточки не стирает куки, ручная вставка работает")
+
+
 def test_pages_render():
     client = app.test_client()
     response = client.post(
@@ -535,6 +579,7 @@ if __name__ == "__main__":
         test_ticket_keeps_profile_without_flag()
         test_proxy_released_on_sale()
         test_sync_links_and_proxies()
+        test_edit_does_not_wipe_cookies()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")
     finally:
