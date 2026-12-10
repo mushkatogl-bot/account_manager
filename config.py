@@ -55,10 +55,15 @@ class Config:
     # --- Почта (IMAP): GMX / WEB.DE ---
     # Опрос включён. Выключается MAIL_POLL_ENABLED=0.
     MAIL_POLL_ENABLED = os.environ.get("MAIL_POLL_ENABLED", "1") not in ("0", "false", "False")
-    # Какие вкладки опрашивать. По умолчанию только «Ожидание».
-    MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending")
+    # Какие вкладки опрашивать. «pending» — ожидание, «sold» — проданные
+    # (у них нужны только письма о новых объявлениях).
+    MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending,sold")
     # Как часто перепроверять один ящик (минуты).
     MAIL_POLL_EVERY_MINUTES = int(os.environ.get("MAIL_POLL_EVERY_MINUTES", "10"))
+    # Проданные аккаунты опрашиваем реже — раз в час.
+    MAIL_SOLD_EVERY_MINUTES = int(os.environ.get("MAIL_SOLD_EVERY_MINUTES", "60"))
+    # Канал (или chat_id) для сообщений о новых объявлениях проданных аккаунтов.
+    MAIL_LISTING_CHANNEL = os.environ.get("MAIL_LISTING_CHANNEL", "").strip()
     # Сколько ящиков за один проход воркера (защита от лавины логинов).
     MAIL_MAX_PER_CYCLE = int(os.environ.get("MAIL_MAX_PER_CYCLE", "25"))
     # Сколько часов не трогать ящик после ошибки входа.

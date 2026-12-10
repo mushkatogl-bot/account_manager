@@ -56,6 +56,7 @@
                 {% elif m.kind == 'blocked' %}<span class="badge bg-danger">Блокировка</span>
                 {% elif m.kind == 'receipt' %}<span class="badge bg-info text-dark">ТП получил</span>
                 {% elif m.kind == 'deletion' %}<span class="badge bg-dark">Удаление</span>
+                {% elif m.kind == 'listing' %}<span class="badge bg-success">Объявление</span>
                 {% else %}<span class="badge bg-secondary">Прочее</span>{% endif %}
             </td>
             <td>
@@ -64,6 +65,12 @@
                 {% if m.ad_numbers_list %}
                 <div class="small mt-1">
                     Номера: {% for n in m.ad_numbers_list %}<code class="me-1">{{ n }}</code>{% endfor %}
+                </div>
+                {% endif %}
+                {% if m.listing_titles_list %}
+                <div class="small mt-1">
+                    {% if m.listing_nick %}Ник: <strong>{{ m.listing_nick }}</strong> · {% endif %}
+                    {% for t in m.listing_titles_list %}<span class="badge bg-light text-dark border me-1">{{ t }}</span>{% endfor %}
                 </div>
                 {% endif %}
             </td>

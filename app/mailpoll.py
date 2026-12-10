@@ -28,7 +28,7 @@ def enabled():
 
 
 def poll_tabs():
-    raw = (current_app.config.get("MAIL_POLL_TABS") or "pending").strip()
+    raw = (current_app.config.get("MAIL_POLL_TABS") or "pending,sold").strip()
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
@@ -46,17 +46,29 @@ def poll_accounts():
         select(Account).where(
             Account.email_password.is_not(None),
             Account.email_password != "",
-            Account.sold.is_(False),
         ).order_by(Account.mail_checked_at.asc().nullsfirst(), Account.id.asc())
     ).all()
+
+    # Проданные опрашиваем реже: от них нужны только письма о новых
+    # объявлениях, остальное неважно.
+    sold_every = max(1, int(current_app.config.get("MAIL_SOLD_EVERY_MINUTES", 60)))
 
     ready = []
     for account in rows:
         if test_email and (account.email or "").strip().lower() != test_email:
             continue
-        if account.tab_category not in tabs:
-            continue
-        if account.mail_checked_at and now - account.mail_checked_at < timedelta(minutes=every):
+
+        is_sold = bool(account.sold)
+        if is_sold:
+            if "sold" not in tabs:
+                continue
+            interval = timedelta(minutes=sold_every)
+        else:
+            if account.tab_category not in tabs:
+                continue
+            interval = timedelta(minutes=every)
+
+        if account.mail_checked_at and now - account.mail_checked_at < interval:
             continue
         if account.mail_error_at and now - account.mail_error_at < backoff:
             continue
@@ -118,6 +130,10 @@ def poll_one(account, *, force=False):
             support_outcome=item.get("support_outcome") or None,
             ad_numbers=json.dumps(item.get("ad_numbers") or [], ensure_ascii=False),
             ad_titles=json.dumps(item.get("ad_titles") or [], ensure_ascii=False),
+            listing_nick=(item.get("listing_nick") or None),
+            listing_titles=json.dumps(
+                item.get("listing_titles") or [], ensure_ascii=False
+            ),
         )
         db.session.add(record)
         fresh.append(record)
@@ -176,12 +192,26 @@ def pending_notifications():
         select(MailMessage)
         .where(
             MailMessage.is_read.is_(False),
-            MailMessage.kind.in_(["registration", "support", "receipt", "blocked", "deletion"]),
+            MailMessage.kind.in_(
+                ["registration", "support", "receipt", "blocked", "deletion", "listing"]
+            ),
         )
         .order_by(MailMessage.id.desc())
         .limit(NOTIFY_LIMIT)
     ).all()
     return list(reversed(rows))
+
+
+def should_notify(message, account):
+    """Кому и о чём сообщать.
+
+    Проданный аккаунт: только «объявление выставлено» — остальное неважно.
+    """
+    if message.kind == "listing":
+        return True
+    if account is not None and account.sold:
+        return False
+    return True
 
 
 def owner_chat_for(message):

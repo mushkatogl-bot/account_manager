@@ -76,6 +76,17 @@ _DELETION_SUBJECTS = (
     "löschung ihrer anzeige",
 )
 
+# Объявление выставлено: «Neue Anzeige von X» и подтверждения публикации.
+_LISTING_SUBJECTS = (
+    "neue anzeige von",
+    "neue anzeigen von",
+    "anzeige ist online",
+    "anzeige wurde veröffentlicht",
+    "anzeige wurde veroeffentlicht",
+    "anzeige ist jetzt online",
+    "deine anzeige ist",
+)
+
 # Мусорные ссылки в письмах KA: логотип, соцсети, помощь, условия.
 _NOISE_LINK_PARTS = (
     "hilfe.kleinanzeigen.de", "themen.kleinanzeigen.de", "impressum",
@@ -199,6 +210,10 @@ def classify(sender, subject, text):
 
     if any(word in subject_l for word in _DELETION_SUBJECTS):
         return "deletion"
+
+    # Объявление выставлено (в том числе «Neue Anzeige von <ник>»).
+    if any(word in subject_l for word in _LISTING_SUBJECTS):
+        return "listing"
 
     # Ответ поддержки: отправитель «Support - Kleinanzeigen».
     if "support" in sender_l:
@@ -371,6 +386,35 @@ def deleted_ads(text):
     return numbers, titles
 
 
+# Ник в теме «Neue Anzeige von <ник>».
+_LISTING_NICK_RE = re.compile(r"neue\s+anzeigen?\s+von\s+(.+)$", re.IGNORECASE)
+
+# Название товара в письме: «<PLZ> <название> Anzeige ansehen».
+# Индекс — ровно 5 цифр, название идёт до кнопки «Anzeige ansehen».
+_LISTING_TITLE_RE = re.compile(
+    r"\b\d{5}\s+(.{3,150}?)\s+(?:Anzeige ansehen|Anzeigen ansehen|Jetzt ansehen)",
+    re.IGNORECASE,
+)
+
+
+def listing_info(subject, text):
+    """(ник, [названия товаров]) из письма о новом объявлении."""
+    nick = ""
+    match = _LISTING_NICK_RE.search((subject or "").strip())
+    if match:
+        nick = match.group(1).strip()[:120]
+
+    titles = []
+    for raw in _LISTING_TITLE_RE.findall(text or ""):
+        title = re.sub(r"\s+", " ", raw).strip(" -–—")
+        # Иногда в название попадает мусор из вёрстки — отсекаем короткое.
+        if len(title) < 3:
+            continue
+        if title and title not in titles:
+            titles.append(title[:200])
+    return nick, titles[:10]
+
+
 def parse_message(raw, uid):
     """bytes письма -> dict для сохранения."""
     message = email.message_from_bytes(raw)
@@ -413,6 +457,10 @@ def parse_message(raw, uid):
     if kind == "deletion":
         ad_numbers, ad_titles = deleted_ads(text)
 
+    listing_nick, listing_titles = ("", [])
+    if kind == "listing":
+        listing_nick, listing_titles = listing_info(subject, text)
+
     snippet = re.sub(r"\s+", " ", text).strip()[:600]
     return {
         "uid": int(uid),
@@ -428,6 +476,8 @@ def parse_message(raw, uid):
         "support_outcome": outcome,
         "ad_numbers": ad_numbers,
         "ad_titles": ad_titles,
+        "listing_nick": listing_nick,
+        "listing_titles": listing_titles,
     }
 
 

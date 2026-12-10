@@ -478,6 +478,9 @@ class MailMessage(db.Model):
     # Номера удалённых объявлений из писем «Löschung» (JSON-массив).
     ad_numbers = db.Column(db.Text, nullable=True)
     ad_titles = db.Column(db.Text, nullable=True)
+    # Новое объявление выставлено: ник и названия товаров (JSON-массив).
+    listing_nick = db.Column(db.String(120), nullable=True)
+    listing_titles = db.Column(db.Text, nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -519,6 +522,17 @@ class MailMessage(db.Model):
             return []
         try:
             data = json.loads(self.ad_numbers)
+        except (TypeError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    @property
+    def listing_titles_list(self):
+        """Названия товаров из письма о новом объявлении."""
+        if not self.listing_titles:
+            return []
+        try:
+            data = json.loads(self.listing_titles)
         except (TypeError, ValueError):
             return []
         return data if isinstance(data, list) else []

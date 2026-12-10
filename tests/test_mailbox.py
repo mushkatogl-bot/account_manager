@@ -436,6 +436,44 @@ def test_owner_chat_for_message():
     print("OK: письмо уходит владельцу аккаунта по его Telegram ID")
 
 
+LISTING_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
+Subject: =?UTF-8?B?TmV1ZSBBbnplaWdlIHZvbiBLYW1pbA==?=
+Date: Tue, 15 Dec 2026 10:00:00 +0100
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+Kleinanzeigen | Anzeigen gratis inserieren mit Kleinanzeigen
+Neue Anzeige Kamil hat eine neue Anzeige aufgegeben. Alle Anzeigen ansehen
+50968 Siemens Waschmaschine WM 14 E 2 B 1 Anzeige ansehen
+</body></html>
+"""
+
+
+def test_listing_email():
+    parsed = mailbox.parse_message(LISTING_MAIL, 141)
+    assert parsed["kind"] == "listing", parsed["kind"]
+    assert parsed["listing_nick"] == "Kamil", parsed["listing_nick"]
+    assert parsed["listing_titles"] == ["Siemens Waschmaschine WM 14 E 2 B 1"], parsed["listing_titles"]
+    print("OK: из письма о новом объявлении достаётся ник и название товара")
+
+
+def test_sold_account_only_listing_notified():
+    """Проданному аккаунту шлём только «объявление выставлено»."""
+    with app.app_context():
+        account = Account.query.filter_by(email="outcome@example.com").one()
+        account.sold = True
+        db.session.commit()
+
+        listing = MailMessage(account_id=account.id, uid=201, kind="listing")
+        support = MailMessage(account_id=account.id, uid=202, kind="support")
+        db.session.add_all([listing, support])
+        db.session.commit()
+
+        assert mailpoll.should_notify(listing, account) is True
+        assert mailpoll.should_notify(support, account) is False
+    print("OK: проданный аккаунт — только письма о новых объявлениях")
+
+
 if __name__ == "__main__":
     try:
         test_host_detection()
@@ -445,6 +483,7 @@ if __name__ == "__main__":
         test_support_not_confused_with_buyer_chat()
         test_receipt_and_deletion()
         test_registration_stage()
+        test_listing_email()
         test_parse_support_and_other()
         test_poll_one_saves_messages()
         test_auth_error_backoff()
@@ -452,6 +491,7 @@ if __name__ == "__main__":
         test_outcome_changes_account()
         test_receipt_confirms_ticket()
         test_blocked_mail_sets_gesperrt()
+        test_sold_account_only_listing_notified()
         test_owner_chat_for_message()
         print("Все тесты почты прошли")
     finally:

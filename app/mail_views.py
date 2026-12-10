@@ -15,6 +15,7 @@ KIND_LABELS = {
     "support": "ТП",
     "receipt": "ТП получил",
     "deletion": "Удаление",
+    "listing": "Объявление",
     "blocked": "Блокировка",
     "other": "Прочее",
 }

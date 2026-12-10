@@ -1084,10 +1084,30 @@ def notify_mail():
         chat, owner_name = mailpoll.owner_chat_for(message)
         if not chat:
             chat = mailbot.chat_id()
-        if not chat:
+
+        # Проданный аккаунт: только «объявление выставлено», в отдельный канал.
+        if not mailpoll.should_notify(message, account):
+            mailpoll.mark_notified(message)
             continue
 
-        if message.kind == "registration":
+        if message.kind == "listing":
+            channel = (current_app.config.get("MAIL_LISTING_CHANNEL") or "").strip()
+            if channel:
+                chat = channel
+            titles = message.listing_titles_list
+            nick = message.listing_nick or ""
+            text = "🆕 <b>Новое объявление</b>"
+            if nick:
+                text += f"\nНик: <b>{html.escape(nick)}</b>"
+            if titles:
+                for title in titles:
+                    text += f"\n• {html.escape(title)}"
+            else:
+                text += f"\n{html.escape((message.snippet or '')[:300])}"
+            if account is not None:
+                text += f"\n<code>{html.escape(email)}</code>"
+
+        elif message.kind == "registration":
             links = message.registration_links_list
             stage = "письмо пришло" if message.registration_stage == "first" else "регистрируемся"
             text = (
@@ -1148,6 +1168,9 @@ def notify_mail():
                 f"{subject}\n"
                 f"{html.escape((message.snippet or '')[:300])}"
             )
+
+        if not chat:
+            continue
 
         if not mailbot.send(text, chat=chat):
             return
