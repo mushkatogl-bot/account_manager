@@ -486,6 +486,9 @@ class MailMessage(db.Model):
     # Что сделали с аккаунтом из-за этого письма (для отчёта владельцу).
     account_action = db.Column(db.String(255), nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False)
+    # Отправлено ли уведомление в Telegram. Отдельно от is_read: старые
+    # письма могут остаться «новыми» на сайте, но не спамить в чат.
+    is_notified = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     account = db.relationship(

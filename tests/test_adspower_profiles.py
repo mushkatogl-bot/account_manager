@@ -566,6 +566,33 @@ def test_pages_render():
     print("OK: главная, пул прокси, страница миграции и карточка профиля открываются")
 
 
+def test_all_routes_exist():
+    """Все кнопки карточки должны иметь живой маршрут.
+
+    Отсутствие декоратора у функции не ловится ни компилятором, ни тестами
+    логики — кнопка просто отвечает 404.
+    """
+    rules = {rule.rule for rule in app.url_map.iter_rules()}
+    expected = [
+        "/account/<int:acc_id>/adspower/info",
+        "/account/<int:acc_id>/adspower/create",
+        "/account/<int:acc_id>/adspower/recreate",
+        "/account/<int:acc_id>/adspower/pull",
+        "/account/<int:acc_id>/adspower/snapshot-delete",
+        "/account/<int:acc_id>/adspower/cookies-from-snapshot",
+        "/accounts/bulk/adspower",
+        "/proxies",
+        "/adspower/sync",
+        "/adspower/migrate",
+        "/mail",
+        "/account/<int:acc_id>/mail/check",
+        "/mail/test-notify",
+    ]
+    missing = [path for path in expected if path not in rules]
+    assert not missing, f"нет маршрутов: {missing}"
+    print("OK: все маршруты кнопок на месте (404 не будет)")
+
+
 if __name__ == "__main__":
     try:
         test_proxy_parsing()
@@ -580,6 +607,7 @@ if __name__ == "__main__":
         test_proxy_released_on_sale()
         test_sync_links_and_proxies()
         test_edit_does_not_wipe_cookies()
+        test_all_routes_exist()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")
     finally:

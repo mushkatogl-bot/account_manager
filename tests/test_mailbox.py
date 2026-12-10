@@ -495,6 +495,22 @@ def test_sold_account_only_listing_notified():
     print("OK: проданный аккаунт — только письма о новых объявлениях")
 
 
+OFFER_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
+Subject: =?UTF-8?B?RHUgaGFzdCBlaW4gQW5nZWJvdCBmw7xyICJWZWVoIGhhcmZlIiBlcmhhbHRlbg==?=
+Date: Wed, 16 Dec 2026 10:00:00 +0100
+Content-Type: text/html; charset=utf-8
+
+<html><body>Hallo! Du hast ein neues Angebot zu deiner Anzeige erhalten.
+Registriere dich, um zu antworten.</body></html>
+"""
+
+
+def test_offer_is_not_registration():
+    parsed = mailbox.parse_message(OFFER_MAIL, 151)
+    assert parsed["kind"] == "other", parsed["kind"]
+    print("OK: «Du hast ein Angebot …» не считается регистрацией")
+
+
 if __name__ == "__main__":
     try:
         test_host_detection()
@@ -506,6 +522,7 @@ if __name__ == "__main__":
         test_registration_stage()
         test_listing_email()
         test_spam_listing_ignored()
+        test_offer_is_not_registration()
         test_parse_support_and_other()
         test_poll_one_saves_messages()
         test_auth_error_backoff()

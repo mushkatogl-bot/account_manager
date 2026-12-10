@@ -54,6 +54,10 @@ _NOISE_HINTS = (
     "wurde im preis reduziert", "warnung zum kontakt",
     "neue nachricht", "deine anzeige wurde", "merkzettel",
     "bewertung", "rezension", "gutschein", "newsletter",
+    # предложения, акции, «подарки» — не регистрация и не ТП
+    "du hast ein angebot", "angebot für", "warten auf dich",
+    "offene angebot", "jetzt sichern", "nur für dich", "rabatt",
+    "deine anzeigenübersicht", "anzeigenübersicht", "noch online",
 )
 
 _REGISTRATION_SUBJECTS = (
@@ -61,6 +65,20 @@ _REGISTRATION_SUBJECTS = (
     "e-mail-adresse", "konto aktivieren", "aktiviere dein konto",
     "anmeldung abschließen", "anmeldung abschliessen",
     "schließe deine registrierung", "schliesse deine registrierung",
+)
+
+# Фразы, которые в теле письма точно означают регистрацию. Проверять тело
+# «на любое слово» нельзя: «Angebot» и «registriert» встречаются в письмах о
+# предложениях и рассылках, из-за этого они попадали в регистрации.
+_REGISTRATION_BODY = (
+    "bestätige jetzt deine e-mail-adresse",
+    "bestaetige jetzt deine e-mail-adresse",
+    "bestätige deine e-mail-adresse",
+    "bestaetige deine e-mail-adresse",
+    "um die aktivierung abzuschließen",
+    "um die aktivierung abzuschliessen",
+    "schließe deine registrierung ab",
+    "schliesse deine registrierung ab",
 )
 
 # «Wir haben deine Anfrage erhalten» — обращение в ТП точно отправлено.
@@ -230,7 +248,9 @@ def classify(sender, subject, text):
         return "registration"
 
     body_l = (text or "").lower()[:3000]
-    if any(word in body_l for word in _REGISTRATION_SUBJECTS):
+    # Регистрация по телу — только по точным фразам, иначе в неё попадают
+    # письма о предложениях и рассылки.
+    if any(phrase in body_l for phrase in _REGISTRATION_BODY):
         return "registration"
     return "other"
 

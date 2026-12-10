@@ -177,6 +177,7 @@ def snapshot_delete(acc_id):
 # ============================================================
 # ВОССОЗДАТЬ ПРОФИЛЬ
 # ============================================================
+@bp.route("/account/<int:acc_id>/adspower/recreate", methods=["POST"])
 @login_required
 def recreate(acc_id):
     account, error = _get_account(acc_id)

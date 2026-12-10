@@ -248,7 +248,7 @@ def pending_notifications():
     rows = db.session.scalars(
         select(MailMessage)
         .where(
-            MailMessage.is_read.is_(False),
+            MailMessage.is_notified.is_(False),
             MailMessage.kind.in_(
                 ["registration", "support", "receipt", "blocked", "deletion", "listing"]
             ),
@@ -283,8 +283,21 @@ def owner_chat_for(message):
 
 
 def mark_notified(message):
-    message.is_read = True
+    """Помечает, что уведомление отправлено (не трогая «прочитано»)."""
+    message.is_notified = True
     db.session.commit()
+
+
+def mark_all_notified():
+    """Помечает все письма отправленными — чтобы старые не улетели в чат."""
+    count = 0
+    for message in db.session.scalars(
+        select(MailMessage).where(MailMessage.is_notified.is_(False))
+    ).all():
+        message.is_notified = True
+        count += 1
+    db.session.commit()
+    return count
 
 
 def _log(account, action, details):
@@ -402,7 +415,8 @@ def apply_to_account(message):
 
 
 def mark_notified(message):
-    message.is_read = True
+    """Помечает, что уведомление отправлено (не трогая «прочитано»)."""
+    message.is_notified = True
     db.session.commit()
 
 
