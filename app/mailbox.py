@@ -10,6 +10,7 @@ IMAP-серверы GMX и WEB.DE пускают с сервера напрям�
 from __future__ import annotations
 
 import email
+import html as html_lib
 import imaplib
 import json
 import re
@@ -164,7 +165,7 @@ def _text_and_html(message):
 def _strip_html(html):
     stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
     stripped = re.sub(r"<[^>]+>", " ", stripped)
-    stripped = re.sub(r"&nbsp;?", " ", stripped)
+    stripped = html_lib.unescape(stripped)
     stripped = re.sub(r"&zwnj;?", "", stripped)
     stripped = re.sub(r"\s+", " ", stripped)
     return stripped.strip()
@@ -379,7 +380,7 @@ def deleted_ads(text):
         if match not in numbers:
             numbers.append(match)
     for match in _AD_TITLE_RE.findall(body):
-        title = re.sub(r"\s+", " ", match).strip()
+        title = re.sub(r"\s+", " ", html_lib.unescape(match)).strip()
         if title and title not in titles:
             titles.append(title)
 
@@ -406,7 +407,8 @@ def listing_info(subject, text):
 
     titles = []
     for raw in _LISTING_TITLE_RE.findall(text or ""):
-        title = re.sub(r"\s+", " ", raw).strip(" -–—")
+        title = html_lib.unescape(raw)
+        title = re.sub(r"\s+", " ", title).strip(" -–—")
         # Иногда в название попадает мусор из вёрстки — отсекаем короткое.
         if len(title) < 3:
             continue
