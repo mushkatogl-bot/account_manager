@@ -321,7 +321,23 @@ def recreate_for_account(account, actor=None):
 
     snapshot = account.adspower_snapshot_data
     if not snapshot:
-        raise ProfileError("Нет снапшота — восстанавливать нечего")
+        # Снапшота нет (профиль удалили до появления снапшотов), но у аккаунта
+        # есть всё нужное: логин, пароль, куки и прокси в пуле.
+        snapshot = {
+            "username": account.email,
+            "password": account.account_password or "",
+            "fakey": "",
+            "group_id": account.adspower_group_id or "",
+            "platform": _platform(),
+            "cookies": [],
+        }
+        if account.cookies_text:
+            try:
+                parsed = json.loads(account.cookies_text)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, list):
+                snapshot["cookies"] = [c for c in parsed if isinstance(c, dict)]
 
     try:
         adspower.find_profile(account.email)
@@ -339,7 +355,15 @@ def recreate_for_account(account, actor=None):
     if not config:
         config = _config_from_snapshot(snapshot)
     if not config:
-        raise ProfileError("В снапшоте нет прокси — воссоздать нельзя")
+        # Ни старой прокси, ни записи в пуле — берём свободную.
+        from app import proxies
+        fresh = proxies.take_free(account)
+        if fresh is None:
+            raise ProfileError(
+                "Нечем воссоздавать: в пуле не осталось свободных прокси. "
+                "Загрузите новые на странице «Прокси»."
+            )
+        config = fresh.to_config()
 
     fingerprint = snapshot.get("fingerprint") or adspower.build_fingerprint()
 

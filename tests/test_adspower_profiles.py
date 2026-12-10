@@ -566,6 +566,42 @@ def test_pages_render():
     print("OK: главная, пул прокси, страница миграции и карточка профиля открываются")
 
 
+def test_recreate_without_snapshot():
+    """Профиль удалили до снапшотов — восстанавливаем из карточки аккаунта."""
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        account = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="nosnap@example.com", email_password="p",
+            account_password="acc-pass", status="online",
+            cookies_text='[{"name": "ka_session", "value": "1", '
+                         '"domain": ".kleinanzeigen.de"}]',
+        )
+        db.session.add(account)
+        db.session.flush()
+        proxy = _add_proxy(host="8.8.8.8", port="8888")
+        proxy.status = "busy"
+        proxy.account_id = account.id
+        db.session.commit()
+        account_id = account.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        assert account.can_recreate_profile is True
+        profile_id = adspower_profiles.recreate_for_account(account)
+        assert profile_id == "new1"
+
+        payload = STATE["created"][0]
+        assert payload["username"] == "nosnap@example.com"
+        assert payload["password"] == "acc-pass"
+        cookies = json.loads(payload["cookie"])
+        assert cookies[0]["name"] == "ka_session"
+    print("OK: воссоздание работает даже без снапшота — из карточки аккаунта")
+
+
 def test_all_routes_exist():
     """Все кнопки карточки должны иметь живой маршрут.
 
@@ -607,6 +643,7 @@ if __name__ == "__main__":
         test_proxy_released_on_sale()
         test_sync_links_and_proxies()
         test_edit_does_not_wipe_cookies()
+        test_recreate_without_snapshot()
         test_all_routes_exist()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")

@@ -1391,7 +1391,7 @@ function renderAdsProfile(data) {
     btnCreate.classList.toggle("d-none", !!data.profile_id);
     btnPull.classList.toggle("d-none", !data.profile_id);
     btnDelete.classList.toggle("d-none", !data.profile_id);
-    btnRecreate.classList.toggle("d-none", !(data.can_recreate && !data.profile_id));
+    btnRecreate.classList.toggle("d-none", !data.can_recreate);
 
     const btnSnapshotCookies = document.getElementById("e_ads_cookies_snapshot");
     if (btnSnapshotCookies) {
@@ -1404,8 +1404,8 @@ function renderAdsProfile(data) {
     if (hint) {
         if (!data.configured) {
             hint.textContent = "Ads Browser не настроен на сервере (нет ADSPOWER_API_URL).";
-        } else if (!data.profile_id && !data.can_recreate && !data.free_proxies) {
-            hint.textContent = "Пул прокси пуст — сначала загрузите прокси на странице «Прокси».";
+        } else if (!data.profile_id && data.can_recreate && !data.free_proxies) {
+            hint.textContent = "Свободных прокси в пуле нет — «Воссоздать» возьмёт старую, если она сохранена.";
         } else if (!data.profile_id && !data.can_recreate) {
             hint.textContent = `Свободных прокси в пуле: ${data.free_proxies}`;
         } else {

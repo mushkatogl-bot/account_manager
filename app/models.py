@@ -374,9 +374,12 @@ class Account(db.Model):
 
     @property
     def can_recreate_profile(self):
-        """Есть из чего воссоздавать: снапшот с прокси и логином."""
-        data = self.adspower_snapshot_data
-        return bool(data and data.get("proxy") and data.get("username"))
+        """Можно ли собрать профиль заново.
+
+        Нужен только email: прокси возьмём из снапшота, из пула (если она
+        ещё закреплена) или свободную из пула.
+        """
+        return bool((self.email or "").strip()) and not self.adspower_profile_id
 
 
 # ============================================================
