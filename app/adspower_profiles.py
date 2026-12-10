@@ -12,7 +12,7 @@ from datetime import datetime
 from flask import current_app
 
 from app import adspower, db, proxies
-from app.models import Account, Log
+from app.models import Account, Log, Proxy
 
 
 class ProfileError(RuntimeError):
@@ -213,6 +213,43 @@ def snapshot_and_delete(account, *, actor=None):
     return snapshot
 
 
+def _ensure_proxy(account, profile):
+    """Заносит прокси ручного профиля в пул как занятую этим аккаунтом."""
+    if account.proxy_record is not None:
+        return
+    config = profile.get("user_proxy_config") or {}
+    host = (config.get("proxy_host") or "").strip()
+    port = str(config.get("proxy_port") or "").strip()
+    if not host or not port:
+        return
+
+    user = config.get("proxy_user") or None
+    password = config.get("proxy_password") or None
+
+    existing = Proxy.query.filter_by(
+        host=host, port=port, username=user, password=password
+    ).first()
+    if existing is not None:
+        if existing.status == "free" and existing.account_id is None:
+            existing.status = "busy"
+            existing.account_id = account.id
+            existing.assigned_at = datetime.utcnow()
+        return
+
+    db.session.add(Proxy(
+        raw=None,
+        proxy_type=config.get("proxy_type") or "http",
+        host=host,
+        port=port,
+        username=user,
+        password=password,
+        status="busy",
+        account_id=account.id,
+        assigned_at=datetime.utcnow(),
+        note="из профиля AdsPower",
+    ))
+
+
 def _apply_link(account, profile):
     """Записывает в аккаунт id профиля и метаданные из AdsPower."""
     account.adspower_profile_id = str(profile.get("profile_id") or "")
@@ -225,6 +262,7 @@ def _apply_link(account, profile):
             pass
     account.is_on_pc = True
     account.adspower_deleted_at = None
+    _ensure_proxy(account, profile)
 
 
 def link_account(account):

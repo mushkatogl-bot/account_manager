@@ -457,6 +457,46 @@ def test_proxy_released_on_sale():
     print("OK: после продажи прокси списывается навсегда")
 
 
+def test_sync_links_and_proxies():
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("sync@test.de")
+        db.session.commit()
+        account_id = account.id
+
+    reset_state([{
+        "profile_id": "sync1",
+        "name": "sync@test.de",
+        "group_id": "109",
+        "created_time": "1796735998",
+        "user_proxy_config": {
+            "proxy_host": "7.7.7.7", "proxy_port": "7000",
+            "proxy_user": "u", "proxy_password": "p",
+        },
+    }])
+
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        linked, ambiguous, total = adspower_profiles.sync_links()
+        assert "sync@test.de" in linked, linked
+        assert total == 1
+        assert ambiguous == []
+
+        account = db.session.get(Account, account_id)
+        assert account.adspower_profile_id == "sync1"
+        assert account.is_on_pc is True
+        assert account.adspower_created_at is not None
+
+        proxy = account.proxy_record
+        assert proxy is not None, "прокси ручного профиля должна попасть в пул"
+        assert proxy.status == "busy"
+        assert proxy.host == "7.7.7.7"
+        assert proxy.port == "7000"
+    print("OK: синхронизация связывает профили по email и забирает их прокси в пул")
+
+
 def test_pages_render():
     client = app.test_client()
     response = client.post(
@@ -494,6 +534,7 @@ if __name__ == "__main__":
         test_ticket_removes_profile()
         test_ticket_keeps_profile_without_flag()
         test_proxy_released_on_sale()
+        test_sync_links_and_proxies()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")
     finally:
