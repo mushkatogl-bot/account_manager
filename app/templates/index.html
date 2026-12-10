@@ -284,7 +284,11 @@
                         {% if a.tickets_count > 0 %}
                             {% set sent_date = a.first_ticket_date %}
                             <span class="d-inline-flex align-items-center gap-1">
-                                {{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}
+                                {% if a.mail_confirmed %}
+                                    {{ account_marker('mail', 'Письмо «обращение получено» от ТП', '✓') }}
+                                {% else %}
+                                    {{ account_marker('mail', 'Письма в ТП: ' ~ a.tickets_count) }}
+                                {% endif %}
                                 {% if sent_date %}<time class="small text-muted" datetime="{{ sent_date.isoformat() }}" title="Дата отправки первого письма в ТП" aria-label="Дата отправки первого письма в ТП: {{ sent_date.strftime('%d.%m.%Y') }}">{{ sent_date.strftime('%d.%m.%Y') }}</time>{% endif %}
                             </span>
                         {% endif %}
