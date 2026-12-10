@@ -15,6 +15,7 @@
             <tr>
                 <th style="width:60px;">ID</th>
                 <th>Логин</th>
+                <th style="width:170px;">Telegram ID</th>
                 <th style="width:120px;">Роль</th>
                 <th style="width:180px;">Создан</th>
                 <th style="width:240px;">Права</th>
@@ -30,6 +31,15 @@
                     {% if u.id == current_user.id %}
                         <span class="badge bg-info text-dark">это ты</span>
                     {% endif %}
+                </td>
+                <td>
+                    <form method="post" action="{{ url_for('admin.user_telegram', user_id=u.id) }}"
+                          class="d-flex gap-1">
+                        <input type="text" name="telegram_id" class="form-control form-control-sm"
+                               value="{{ u.telegram_id or '' }}" placeholder="6668127953"
+                               aria-label="Telegram ID {{ u.username }}">
+                        <button type="submit" class="btn btn-sm btn-outline-success" title="Сохранить">✓</button>
+                    </form>
                 </td>
                 <td>
                     {% if u.role == 'admin' %}
@@ -109,6 +119,11 @@
               <option value="user">user (обычный)</option>
               <option value="admin">admin (полный доступ)</option>
             </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Telegram ID</label>
+            <input type="text" name="telegram_id" class="form-control" placeholder="6668127953">
+            <div class="form-text">Куда почтовый бот присылает письма по аккаунтам этого пользователя.</div>
           </div>
         </div>
         <div class="modal-footer">

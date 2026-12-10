@@ -33,6 +33,7 @@ from sqlalchemy import select
 from app import db
 from app import shopemoji
 from app import mailpoll
+from app import mailbot
 from app.models import Account, ShopOrder, ShopSetting, User
 from app.shop import (
     active_order,
@@ -1069,11 +1070,10 @@ poll_mail.last = 0.0
 
 
 def notify_mail():
-    """Новые письма — владельцу в Telegram."""
+    """Новые письма — владельцу аккаунта (или общий чат), через почтовый бот."""
     if not current_app.config.get("MAIL_NOTIFY_TELEGRAM", True):
         return
-    owner = (current_app.config.get("TELEGRAM_OWNER_ID") or "").strip()
-    if not owner:
+    if not mailbot.configured():
         return
 
     for message in mailpoll.pending_notifications():
@@ -1081,29 +1081,75 @@ def notify_mail():
         email = account.email if account else "?"
         subject = html.escape(message.subject or "(без темы)")
 
+        chat, owner_name = mailpoll.owner_chat_for(message)
+        if not chat:
+            chat = mailbot.chat_id()
+        if not chat:
+            continue
+
         if message.kind == "registration":
-            link = message.registration_link or ""
-            if not link and message.links_list:
-                link = message.links_list[0]
+            links = message.registration_links_list
+            stage = "письмо пришло" if message.registration_stage == "first" else "регистрируемся"
             text = (
                 "📩 <b>Регистрация Kleinanzeigen</b>\n"
                 f"<code>{html.escape(email)}</code>\n"
+                f"{subject}\n"
+                f"<i>{stage}</i>"
+            )
+            if len(links) > 1:
+                text += f"\n\nСсылок: {len(links)}"
+            for index, link in enumerate(links, 1):
+                prefix = f"{index}. " if len(links) > 1 else ""
+                text += f"\n{prefix}<a href=\"{html.escape(link)}\">Открыть ссылку</a>"
+
+        elif message.kind == "receipt":
+            text = (
+                "📬 <b>ТП получил обращение</b>\n"
+                f"<code>{html.escape(email)}</code>\n"
+                f"{subject}\n"
+                "<i>Галка «письмо отправлено» поставлена автоматически.</i>"
+            )
+
+        elif message.kind == "deletion":
+            numbers = []
+            try:
+                numbers = json.loads(message.ad_numbers or "[]")
+            except (TypeError, ValueError):
+                numbers = []
+            text = (
+                "🗑 <b>Кляз удалил объявление</b>\n"
+                f"<code>{html.escape(email)}</code>\n"
                 f"{subject}"
             )
-            if link:
-                text += f"\n<a href=\"{html.escape(link)}\">Открыть ссылку</a>"
-        else:
+            if numbers:
+                text += "\nНомера для обращения: " + ", ".join(
+                    f"<code>{html.escape(str(n))}</code>" for n in numbers[:10]
+                )
+
+        elif message.kind == "blocked":
             text = (
-                "📨 <b>Ответ ТП</b>\n"
+                "🚫 <b>Кляз заблокировал аккаунт</b>\n"
+                f"<code>{html.escape(email)}</code>\n"
+                f"{subject}"
+            )
+        else:
+            outcome = message.support_outcome or ""
+            if outcome == "unlocked":
+                head = "✅ <b>ТП разблокировал — статус «unloc online»</b>"
+            elif outcome == "all_gesperrt":
+                head = "❌ <b>ТП отказал — статус «ALL gesperrt»</b>"
+            elif outcome == "pending":
+                head = "⏳ <b>ТП: ждите ответа</b>"
+            else:
+                head = "📨 <b>Ответ ТП (разберите вручную)</b>"
+            text = (
+                f"{head}\n"
                 f"<code>{html.escape(email)}</code>\n"
                 f"{subject}\n"
                 f"{html.escape((message.snippet or '')[:300])}"
             )
 
-        try:
-            send(owner, text)
-        except Exception:  # noqa: BLE001 — одно письмо не должно ломать цикл
-            current_app.logger.exception("не удалось отправить письмо в Telegram")
+        if not mailbot.send(text, chat=chat):
             return
         mailpoll.mark_notified(message)
 

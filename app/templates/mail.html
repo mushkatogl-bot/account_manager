@@ -7,11 +7,13 @@
         <a class="btn btn-sm btn-outline-secondary {% if not kind and not only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list') }}">Все</a>
         <a class="btn btn-sm btn-outline-success {% if kind == 'registration' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='registration') }}">Регистрация</a>
         <a class="btn btn-sm btn-outline-warning {% if kind == 'support' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='support') }}">ТП</a>
+        <a class="btn btn-sm btn-outline-danger {% if kind == 'blocked' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='blocked') }}">Блокировки</a>
         <a class="btn btn-sm btn-outline-primary {% if only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list', new=1) }}">Только новые</a>
         {% if current_user.role == 'admin' %}
         <form method="post" action="{{ url_for('mail_views.mark_all_read') }}" class="m-0">
             <button type="submit" class="btn btn-sm btn-outline-secondary">Прочитать все</button>
         </form>
+        <button type="button" class="btn btn-sm btn-outline-success" onclick="testBot()">Проверить бота</button>
         {% endif %}
     </div>
 </div>
@@ -46,20 +48,34 @@
             <td class="small">{{ account.email if account else '—' }}</td>
             <td>
                 {% if m.kind == 'registration' %}<span class="badge bg-success">Регистрация</span>
-                {% elif m.kind == 'support' %}<span class="badge bg-warning text-dark">ТП</span>
+                {% elif m.kind == 'support' %}
+                    <span class="badge bg-warning text-dark">ТП</span>
+                    {% if m.support_outcome == 'unlocked' %}<span class="badge bg-success">разблокировал</span>
+                    {% elif m.support_outcome == 'all_gesperrt' %}<span class="badge bg-danger">отказ</span>
+                    {% elif m.support_outcome == 'pending' %}<span class="badge bg-secondary">ждём</span>{% endif %}
+                {% elif m.kind == 'blocked' %}<span class="badge bg-danger">Блокировка</span>
+                {% elif m.kind == 'receipt' %}<span class="badge bg-info text-dark">ТП получил</span>
+                {% elif m.kind == 'deletion' %}<span class="badge bg-dark">Удаление</span>
                 {% else %}<span class="badge bg-secondary">Прочее</span>{% endif %}
             </td>
             <td>
                 <div class="small fw-semibold">{{ m.subject or '(без темы)' }}</div>
                 <div class="small text-muted">{{ (m.snippet or '')[:160] }}</div>
+                {% if m.ad_numbers_list %}
+                <div class="small mt-1">
+                    Номера: {% for n in m.ad_numbers_list %}<code class="me-1">{{ n }}</code>{% endfor %}
+                </div>
+                {% endif %}
             </td>
             <td class="text-end">
-                <div class="btn-group btn-group-sm">
-                    {% if m.registration_link %}
-                    <a class="btn btn-outline-success" href="{{ m.registration_link }}" target="_blank" rel="noopener">Ссылка</a>
-                    {% endif %}
+                <div class="d-flex flex-column gap-1 align-items-end">
+                    {% for link in m.registration_links_list %}
+                    <a class="btn btn-sm btn-outline-success" href="{{ link }}" target="_blank" rel="noopener">
+                        Ссылка {{ loop.index }}{% if m.registration_links_list|length > 1 %} из {{ m.registration_links_list|length }}{% endif %}
+                    </a>
+                    {% endfor %}
                     {% if not m.is_read %}
-                    <button type="button" class="btn btn-outline-secondary" onclick="markRead({{ m.id }})">Прочитано</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="markRead({{ m.id }})">Прочитано</button>
                     {% endif %}
                 </div>
             </td>
@@ -75,6 +91,17 @@
 async function markRead(id) {
     const res = await fetch(`/mail/${id}/read`, {method: "POST"});
     if (res.ok) location.reload();
+}
+
+async function testBot() {
+    const res = await fetch("/mail/test-notify", {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        alert(data.error || "Не удалось отправить");
+        return;
+    }
+    alert(`Сообщение отправлено${data.bot ? " через @" + data.bot : ""}.` +
+        (data.separate ? "" : "\n\nВнимание: используется основной бот витрины."));
 }
 </script>
 {% endblock %}

@@ -18,6 +18,9 @@ class User(UserMixin, db.Model):
     can_view_others = db.Column(db.Boolean, default=False)  # видеть чужие аккаунты
     can_edit_others = db.Column(db.Boolean, default=False)  # редактировать чужие
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # Telegram-id для почтовых оповещений. В личке совпадает с chat_id,
+    # поэтому по нему бот и пишет человеку.
+    telegram_id = db.Column(db.String(32), nullable=True)
     avatar = db.relationship('UserAvatar', uselist=False, cascade='all, delete-orphan')
 
 
@@ -458,9 +461,18 @@ class MailMessage(db.Model):
     received_at = db.Column(db.DateTime, nullable=True)
     snippet = db.Column(db.Text, nullable=True)
     links = db.Column(db.Text, nullable=True)        # JSON-массив
-    # registration / support / other
+    # registration / support / ticket_receipt / blocked / other
     kind = db.Column(db.String(16), default="other", nullable=False)
     registration_link = db.Column(db.Text, nullable=True)
+    # Все ссылки подтверждения (JSON-массив): в письмах их бывает две.
+    registration_links = db.Column(db.Text, nullable=True)
+    # Какая это ссылка: first (письмо пришло) / reminder (по ней регистрируемся).
+    registration_stage = db.Column(db.String(16), nullable=True)
+    # Что ответил ТП: unlocked / all_gesperrt / pending (пусто — не распознали).
+    support_outcome = db.Column(db.String(16), nullable=True)
+    # Номера удалённых объявлений из писем «Löschung» (JSON-массив).
+    ad_numbers = db.Column(db.Text, nullable=True)
+    ad_titles = db.Column(db.Text, nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -479,6 +491,29 @@ class MailMessage(db.Model):
             return []
         try:
             data = json.loads(self.links)
+        except (TypeError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    @property
+    def registration_links_list(self):
+        """Все ссылки подтверждения регистрации."""
+        if self.registration_links:
+            try:
+                data = json.loads(self.registration_links)
+            except (TypeError, ValueError):
+                data = None
+            if isinstance(data, list) and data:
+                return data
+        return [self.registration_link] if self.registration_link else []
+
+    @property
+    def ad_numbers_list(self):
+        """Номера удалённых объявлений из письма «Löschung»."""
+        if not self.ad_numbers:
+            return []
+        try:
+            data = json.loads(self.ad_numbers)
         except (TypeError, ValueError):
             return []
         return data if isinstance(data, list) else []
@@ -591,6 +626,9 @@ class SupportTicket(db.Model):
     screens_sent = db.Column(db.Boolean, default=False)     # скрины
     outcome = db.Column(db.String(32), default="pending")   # pending / unlocked / all_gesperrt
     resolved_date = db.Column(db.Date, nullable=True)       # дата решения
+    # Письмо «Wir haben deine Anfrage erhalten» пришло — обращение точно
+    # отправлено. Галку ставит человек, но если забыл — поставится сама.
+    confirmed = db.Column(db.Boolean, default=False, nullable=False)
 
     # Связь описана в Account через backref="support_tickets"
     # (каскадное удаление настроено там)

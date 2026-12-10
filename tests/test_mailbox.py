@@ -33,12 +33,58 @@ Content-Type: text/plain; charset=utf-8
 Willkommen bei Kleinanzeigen!
 
 Bitte bestaetigen Sie Ihre E-Mail-Adresse:
-https://www.kleinanzeigen.de/m-best-aendern.html?token=abc123
+https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=abc123
 """
 
-SUPPORT_MAIL = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
+# Реальное письмо: ссылка есть только в HTML, вокруг — логотип, соцсети,
+# помощь и условия. Забирать надо только verifizieren.
+REGISTRATION_HTML = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
 To: test@example.com
-Subject: =?UTF-8?B?QW50d29ydCBhdWYgSWhyZSBOdXR6ZXItQW5mcmFnZQ==?=
+Subject: =?UTF-8?B?U2NobGllw59lIGRlaW5lIFJlZ2lzdHJpZXJ1bmcgYmVpIEtsZWluYW56ZWlnZW4gYWI=?=
+Date: Tue, 08 Dec 2026 09:00:00 +0100
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<a href="https://www.kleinanzeigen.de?utm_source=email&amp;utm_content=Logo">Logo</a>
+<a href="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=0c75710f-1111&amp;targetExperience=ANDROID_APP&amp;utm_campaign=email-UserRegistration">Konto aktivieren</a>
+<a href="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=0c75710f-1111&amp;utm_campaign=UserRegistrationReminder">Registrierung abschliessen</a>
+<a href="https://www.kleinanzeigen.de/">Startseite</a>
+<a href="https://www.facebook.com/Kleinanzeigen/">Facebook</a>
+<a href="https://hilfe.kleinanzeigen.de/hc/de">Hilfe</a>
+<a href="https://themen.kleinanzeigen.de/nutzungsbedingungen/">AGB</a>
+<a href="https://www.kleinanzeigen.de/impressum.html">Impressum</a>
+</body></html>
+"""
+
+# Отказ ТП: реальная формулировка из вкладки «ALL gesperrt».
+REFUSAL_MAIL = b"""From: Support - Kleinanzeigen <service@kleinanzeigen.de>
+To: test@example.com
+Subject: =?UTF-8?B?W0tsZWluYW56ZWlnZW5dIEJldHJlZmY6IFJlOiBTcGVycnVuZyBkZWluZXMgTnV0emVya29udG9z?=
+Date: Wed, 09 Dec 2026 10:00:00 +0100
+Content-Type: text/plain; charset=utf-8
+
+Hallo, vielen Dank fuer Ihre Nachricht. Die Anmeldung ueber Ihr Nutzerkonto
+ist nicht mehr moeglich. Diese Entscheidung ist endgueltig und wir bitten Sie
+daher Abstand von unserem Marktplatz zu nehmen.
+"""
+
+# Разблокировка: реальная формулировка.
+UNLOCK_MAIL = b"""From: Support - Kleinanzeigen <service@kleinanzeigen.de>
+To: test@example.com
+Subject: =?UTF-8?B?W0tsZWluYW56ZWlnZW5dIEJldHJlZmY6IFRlbGVmb25udW1tZXI=?=
+Date: Thu, 10 Dec 2026 10:00:00 +0100
+Content-Type: text/plain; charset=utf-8
+
+Hallo, vielen Dank fuer die Nennung deiner hinterlegten Telefonnummer. Somit
+koennen wir dein Nutzerkonto verifizieren. Klicke bitte auf "Passwort
+vergessen" und erstelle ein neues Passwort. Danach kannst du dich wieder wie
+gewohnt in dein Nutzerkonto einloggen.
+"""
+
+SUPPORT_MAIL = b"""From: Support - Kleinanzeigen <service@kleinanzeigen.de>
+To: test@example.com
+Subject: =?UTF-8?B?W0tsZWluYW56ZWlnZW5dIEJldHJlZmY6IFJlOiBTcGVycnVuZyBkZWluZXMgTnV0emVya29udG9z?=
 Date: Tue, 08 Dec 2026 12:30:00 +0100
 Content-Type: text/plain; charset=utf-8
 
@@ -54,6 +100,24 @@ Content-Type: text/plain; charset=utf-8
 Buy now!
 """
 
+RECEIPT_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
+Subject: Wir haben deine Anfrage erhalten
+Date: Sun, 13 Dec 2026 10:00:00 +0100
+Content-Type: text/plain; charset=utf-8
+
+Hallo, gute Nachricht: Deine Anfrage (3608449) ist bei uns eingegangen und
+wird bearbeitet.
+"""
+
+DELETION_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
+Subject: =?UTF-8?B?TMO2c2NodW5nIERlaW5lciBBbnplaWdlIGJlaSBLbGVpbmFuemVpZ2Vu?=
+Date: Mon, 14 Dec 2026 10:00:00 +0100
+Content-Type: text/plain; charset=utf-8
+
+Deine Anzeige wurde geloescht Hallo, deine Anzeige "Babybett Himmel Set"
+(3559372032) wurde geloescht. Ausserdem: "Spielessen Set" (3559373939).
+"""
+
 
 def test_parse_registration():
     parsed = mailbox.parse_message(REGISTRATION_MAIL, 101)
@@ -61,9 +125,50 @@ def test_parse_registration():
     assert "kleinanzeigen" in parsed["sender"].lower()
     assert "best" in parsed["subject"].lower()
     assert parsed["kind"] == "registration"
-    assert "token=abc123" in parsed["registration_link"]
+    assert "uuid=abc123" in parsed["registration_link"]
     assert parsed["received_at"].year == 2026
     print("OK: письмо регистрации распознано, ссылка вытащена")
+
+
+def test_registration_links_from_html():
+    """Ссылки берутся из HTML, мусор (логотип, соцсети, помощь) отброшен."""
+    parsed = mailbox.parse_message(REGISTRATION_HTML, 111)
+    assert parsed["kind"] == "registration", parsed["kind"]
+
+    links = parsed["registration_links"]
+    assert len(links) == 2, links
+    assert all("m-benutzer-verifizieren.html" in url for url in links)
+    assert links[0] != links[1]  # разные параметры — обе ссылки нужны
+
+    joined = " ".join(links).lower()
+    for noise in ("facebook", "hilfe.kleinanzeigen", "impressum", "nutzungsbedingungen"):
+        assert noise not in joined, noise
+    print("OK: из HTML достаются обе ссылки подтверждения, мусор отброшен")
+
+
+def test_support_outcomes():
+    refusal = mailbox.parse_message(REFUSAL_MAIL, 121)
+    assert refusal["kind"] == "support", refusal["kind"]
+    assert refusal["support_outcome"] == "all_gesperrt", refusal["support_outcome"]
+
+    unlock = mailbox.parse_message(UNLOCK_MAIL, 122)
+    assert unlock["kind"] == "support"
+    assert unlock["support_outcome"] == "unlocked", unlock["support_outcome"]
+    print("OK: отказ и разблокировка ТП распознаются по реальным формулировкам")
+
+
+def test_support_not_confused_with_buyer_chat():
+    buyer = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
+Subject: =?UTF-8?B?TnV0emVyLUFuZnJhZ2UgenUgZGVpbmVyIEFuemVpZ2U=?=
+Date: Fri, 11 Dec 2026 10:00:00 +0100
+Content-Type: text/plain; charset=utf-8
+
+Ein Interessent hat eine Anfrage zu deiner Anzeige.
+"""
+    parsed = mailbox.parse_message(buyer, 123)
+    assert parsed["kind"] == "other", parsed["kind"]
+    assert parsed["support_outcome"] == ""
+    print("OK: переписка с покупателем не считается ответом ТП")
 
 
 def test_parse_support_and_other():
@@ -120,6 +225,8 @@ def test_auth_error_backoff():
         account_id = account.id
         account.mail_error_at = None
         account.mail_checked_at = None
+        # Письма из предыдущего теста могли сменить статус — возвращаем.
+        account.status = "online"
         db.session.commit()
 
     with app.app_context(), mock.patch.object(
@@ -185,14 +292,127 @@ def test_host_detection():
     print("OK: почтовый сервер определяется по домену")
 
 
+def test_receipt_and_deletion():
+    receipt = mailbox.parse_message(RECEIPT_MAIL, 131)
+    assert receipt["kind"] == "receipt", receipt["kind"]
+
+    deletion = mailbox.parse_message(DELETION_MAIL, 132)
+    assert deletion["kind"] == "deletion", deletion["kind"]
+    assert deletion["ad_numbers"] == ["3559372032", "3559373939"], deletion["ad_numbers"]
+    assert deletion["ad_titles"][0].startswith("Babybett")
+    print("OK: «обращение получено» и номера удалённых объявлений распознаны")
+
+
+def test_registration_stage():
+    first = mailbox.registration_stage("Aktiviere dein Konto bei Kleinanzeigen")
+    reminder = mailbox.registration_stage(
+        "Schließe deine Registrierung bei Kleinanzeigen ab"
+    )
+    assert first == "first", first
+    assert reminder == "reminder", reminder
+    print("OK: первая ссылка и напоминание различаются")
+
+
+def test_outcome_changes_account():
+    """Ответ ТП меняет статус и вкладку аккаунта."""
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        account = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="outcome@example.com", email_password="p",
+            account_password="a", status="online",
+        )
+        db.session.add(account)
+        db.session.commit()
+        account_id = account.id
+
+        refusal = MailMessage(
+            account_id=account_id, uid=1, kind="support",
+            support_outcome="all_gesperrt", subject="Re: Sperrung",
+        )
+        db.session.add(refusal)
+        db.session.commit()
+        mailpoll.apply_to_account(refusal)
+
+        account = db.session.get(Account, account_id)
+        assert account.status == "ALL gesperrt", account.status
+        assert account.tab_category == "invalid", account.tab_category
+
+        unlock = MailMessage(
+            account_id=account_id, uid=2, kind="support",
+            support_outcome="unlocked", subject="Re: Sperrung",
+        )
+        db.session.add(unlock)
+        db.session.commit()
+        mailpoll.apply_to_account(unlock)
+
+        account = db.session.get(Account, account_id)
+        assert account.status == "unloc online", account.status
+        assert account.tab_category == "working", account.tab_category
+        assert account.is_unlocked is True
+    print("OK: отказ -> ALL gesperrt, разблокировка -> unloc online")
+
+
+def test_receipt_confirms_ticket():
+    from app.models import SupportTicket
+
+    with app.app_context():
+        account = Account.query.filter_by(email="outcome@example.com").one()
+        ticket = SupportTicket(
+            account_id=account.id, letter_number=1,
+            sent_date=date(2026, 12, 10), outcome="pending",
+        )
+        db.session.add(ticket)
+        db.session.commit()
+        ticket_id = ticket.id
+
+        message = MailMessage(
+            account_id=account.id, uid=3, kind="receipt",
+            subject="Wir haben deine Anfrage erhalten",
+            received_at=datetime(2026, 12, 10, 12, 0),
+        )
+        db.session.add(message)
+        db.session.commit()
+        mailpoll.apply_to_account(message)
+
+        ticket = db.session.get(SupportTicket, ticket_id)
+        assert ticket.confirmed is True, "галка не проставилась"
+    print("OK: письмо «обращение получено» само ставит галку в тикете")
+
+
+def test_owner_chat_for_message():
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        admin.telegram_id = "6668127953"
+        db.session.commit()
+
+        account = Account.query.filter_by(email="outcome@example.com").one()
+        message = MailMessage(account_id=account.id, uid=99, kind="support")
+        db.session.add(message)
+        db.session.commit()
+
+        chat, name = mailpoll.owner_chat_for(message)
+        assert chat == "6668127953", chat
+        assert name == "admin"
+    print("OK: письмо уходит владельцу аккаунта по его Telegram ID")
+
+
 if __name__ == "__main__":
     try:
         test_host_detection()
         test_parse_registration()
+        test_registration_links_from_html()
+        test_support_outcomes()
+        test_support_not_confused_with_buyer_chat()
+        test_receipt_and_deletion()
+        test_registration_stage()
         test_parse_support_and_other()
         test_poll_one_saves_messages()
         test_auth_error_backoff()
         test_only_pending_tab_and_test_email()
+        test_outcome_changes_account()
+        test_receipt_confirms_ticket()
+        test_owner_chat_for_message()
         print("Все тесты почты прошли")
     finally:
         with app.app_context():

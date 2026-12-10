@@ -54,6 +54,7 @@ def user_add():
         username=username,
         password_hash=generate_password_hash(password),
         role=role,
+        telegram_id=(request.form.get("telegram_id") or "").strip() or None,
     )
     db.session.add(u)
     db.session.commit()
@@ -99,6 +100,35 @@ def user_change_password(user_id):
     db.session.commit()
 
     flash(f"Пароль пользователя {u.username} изменён", "success")
+    return redirect(url_for("admin.index"))
+
+
+# ============================================================
+# TELEGRAM ID ДЛЯ ПОЧТОВЫХ ОПОВЕЩЕНИЙ
+# ============================================================
+@bp.route("/users/<int:user_id>/telegram", methods=["POST"])
+@admin_required
+def user_telegram(user_id):
+    u = User.query.get_or_404(user_id)
+    value = (request.form.get("telegram_id") or "").strip()
+
+    if value and not value.lstrip("-").isdigit():
+        flash("Telegram ID — это число, например 6668127953", "danger")
+        return redirect(url_for("admin.index"))
+
+    u.telegram_id = value or None
+    db.session.commit()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="admin_set_telegram",
+        target=u.username,
+        details=f"telegram_id={u.telegram_id or '—'}",
+    ))
+    db.session.commit()
+
+    flash(f"Telegram ID для {u.username} сохранён", "success")
     return redirect(url_for("admin.index"))
 
 

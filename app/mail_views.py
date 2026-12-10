@@ -13,6 +13,9 @@ bp = Blueprint("mail_views", __name__)
 KIND_LABELS = {
     "registration": "Регистрация",
     "support": "ТП",
+    "receipt": "ТП получил",
+    "deletion": "Удаление",
+    "blocked": "Блокировка",
     "other": "Прочее",
 }
 
@@ -82,10 +85,38 @@ def check_one(acc_id):
                 "sender": item.sender,
                 "kind": item.kind,
                 "link": item.registration_link or "",
+                "links": item.registration_links_list,
+                "outcome": item.support_outcome or "",
             }
             for item in fresh[:10]
         ],
     )
+
+
+@bp.route("/mail/test-notify", methods=["POST"])
+@login_required
+def test_notify():
+    """Проверка почтового бота: одно тестовое сообщение владельцу."""
+    if current_user.role != "admin":
+        return jsonify(ok=False, error="Только для админа"), 403
+
+    from app import mailbot
+
+    if not mailbot.configured():
+        return jsonify(
+            ok=False,
+            error="Почтовый бот не настроен: нужен MAIL_BOT_TOKEN "
+                  "(и MAIL_BOT_CHAT_ID либо TELEGRAM_OWNER_ID)",
+        ), 400
+
+    if not mailbot.send("🧪 Проверка почтового бота: связь работает."):
+        return jsonify(
+            ok=False,
+            error="Telegram не принял сообщение. Нажмите /start у нового бота "
+                  "и проверьте, что его id совпадает с владельцем.",
+        ), 502
+
+    return jsonify(ok=True, bot=mailbot.whoami(), separate=mailbot.separate_bot())
 
 
 @bp.route("/mail/<int:message_id>/read", methods=["POST"])

@@ -69,3 +69,9 @@ class Config:
     MAIL_CYCLE_SECONDS = int(os.environ.get("MAIL_CYCLE_SECONDS", "120"))
     # Тестовый режим: опрашивать только этот ящик (пусто — обычный режим).
     MAIL_POLL_TEST_EMAIL = os.environ.get("MAIL_POLL_TEST_EMAIL", "").strip()
+
+    # --- Отдельный бот для почтовых оповещений ---
+    # Токен нового бота от @BotFather. Пусто — шлём через основного бота.
+    MAIL_BOT_TOKEN = os.environ.get("MAIL_BOT_TOKEN", "").strip()
+    # Кому шлём. Пусто — TELEGRAM_OWNER_ID (id в личке одинаков для всех ботов).
+    MAIL_BOT_CHAT_ID = os.environ.get("MAIL_BOT_CHAT_ID", "").strip()

@@ -110,7 +110,14 @@ def poll_one(account, *, force=False):
             snippet=item["snippet"],
             links=json.dumps(item["links"], ensure_ascii=False),
             kind=item["kind"],
-            registration_link=item["registration_link"] or None,
+            registration_link=item.get("registration_link") or None,
+            registration_links=json.dumps(
+                item.get("registration_links") or [], ensure_ascii=False
+            ),
+            registration_stage=item.get("registration_stage") or None,
+            support_outcome=item.get("support_outcome") or None,
+            ad_numbers=json.dumps(item.get("ad_numbers") or [], ensure_ascii=False),
+            ad_titles=json.dumps(item.get("ad_titles") or [], ensure_ascii=False),
         )
         db.session.add(record)
         fresh.append(record)
@@ -120,6 +127,14 @@ def poll_one(account, *, force=False):
     account.mail_error = None
     account.mail_error_at = None
     db.session.commit()
+
+    # Письма сразу влияют на аккаунт: галка тикета, статус, вкладка.
+    for record in fresh:
+        try:
+            apply_to_account(record)
+        except Exception:  # noqa: BLE001 — одно письмо не должно ломать опрос
+            current_app.logger.exception("не удалось применить письмо %s", record.uid)
+
     return fresh
 
 
@@ -161,12 +176,119 @@ def pending_notifications():
         select(MailMessage)
         .where(
             MailMessage.is_read.is_(False),
-            MailMessage.kind.in_(["registration", "support"]),
+            MailMessage.kind.in_(["registration", "support", "receipt", "blocked", "deletion"]),
         )
         .order_by(MailMessage.id.desc())
         .limit(NOTIFY_LIMIT)
     ).all()
     return list(reversed(rows))
+
+
+def owner_chat_for(message):
+    """Кому слать письмо: владельцу аккаунта, иначе — общий чат из настроек."""
+    account = db.session.get(Account, message.account_id)
+    if account is not None and account.created_by:
+        from app.models import User
+        owner = db.session.get(User, account.created_by)
+        if owner is not None and (owner.telegram_id or "").strip():
+            return owner.telegram_id.strip(), owner.username
+    return None, None
+
+
+def mark_notified(message):
+    message.is_read = True
+    db.session.commit()
+
+
+def _log(account, action, details):
+    db.session.add(Log(
+        user_id=None,
+        username="system",
+        action=action,
+        target=account.email,
+        details=(details or "")[:500],
+    ))
+
+
+def _apply_receipt(account, message):
+    """Письмо «Wir haben deine Anfrage erhalten» -> обращение подтверждено.
+
+    Ставит галку в последнем тикете (если человек её не поставил) и
+    отмечает конвертик на аккаунте.
+    """
+    ticket = None
+    if account.support_tickets:
+        ticket = max(account.support_tickets, key=lambda t: (t.sent_date, t.letter_number))
+    if ticket is not None and not ticket.confirmed:
+        ticket.confirmed = True
+        _log(account, "ticket_confirmed_by_mail",
+             f"письмо ТП получено: тикет #{ticket.letter_number}")
+
+    if not account.support_action_date:
+        # Дата письма = когда обратились (если человек не заполнил руками).
+        if message.received_at:
+            account.support_action_date = message.received_at.date()
+    return ticket
+
+
+def _apply_support_outcome(account, message):
+    """Ответ ТП -> статус аккаунта, вкладка и запись в тикете."""
+    outcome = message.support_outcome or ""
+    if not outcome:
+        # Непонятный ответ: только помечаем, что письмо есть.
+        return ""
+
+    resolved = message.received_at.date() if message.received_at else datetime.utcnow().date()
+
+    ticket = None
+    if account.support_tickets:
+        pending = [t for t in account.support_tickets if t.outcome == "pending"]
+        pool = pending or list(account.support_tickets)
+        ticket = max(pool, key=lambda t: (t.sent_date, t.letter_number))
+
+    if ticket is not None and outcome in ("unlocked", "all_gesperrt"):
+        ticket.outcome = outcome
+        ticket.resolved_date = resolved
+        ticket.confirmed = True
+
+    if outcome == "all_gesperrt":
+        if account.status != "ALL gesperrt":
+            account.status = "ALL gesperrt"
+        account.is_all_gesperrt = True
+        account.is_unlocked = False
+    elif outcome == "unlocked":
+        if account.status != "unloc online":
+            account.status = "unloc online"
+        account.is_unlocked = True
+        account.is_all_gesperrt = False
+        account.support_action_date = resolved
+
+    _log(account, "ticket_outcome_by_mail",
+         f"ТП ответил: {outcome}; письмо от {message.received_at}")
+    return outcome
+
+
+def apply_to_account(message):
+    """Применяет письмо к аккаунту. Возвращает строку-описание изменения."""
+    account = db.session.get(Account, message.account_id)
+    if account is None:
+        return ""
+
+    change = ""
+    if message.kind == "receipt":
+        _apply_receipt(account, message)
+        change = "обращение подтверждено письмом ТП"
+    elif message.kind == "support":
+        outcome = _apply_support_outcome(account, message)
+        change = f"ответ ТП: {outcome or 'не распознан'}"
+    elif message.kind == "blocked":
+        if account.status != "ALL gesperrt":
+            account.status = "ALL gesperrt"
+            account.is_all_gesperrt = True
+        change = "аккаунт заблокирован (письмо Кляза)"
+
+    db.session.commit()
+    return change
 
 
 def mark_notified(message):

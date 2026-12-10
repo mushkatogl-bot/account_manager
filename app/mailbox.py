@@ -30,22 +30,64 @@ HOSTS = {
 }
 
 _LINK_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
+_HREF_RE = re.compile(r"""href=["']([^"']+)["']""", re.IGNORECASE)
 
 # Что считаем ссылкой подтверждения регистрации.
 _REGISTRATION_HINTS = (
     "bestaetigen", "bestätigen", "confirm", "registrier", "aktivier",
-    "verify", "willkommen", "anmeldung", "konto-aktivier",
+    "verify", "willkommen", "anmeldung", "konto-aktivier", "verification",
 )
 
 # Темы писем поддержки Kleinanzeigen.
 _SUPPORT_HINTS = (
-    "anfrage", "nutzer-anfrage", "ihre nachricht", "antwort auf",
-    "ticket", "fall", "meldung", "sperrung", "entsperr",
+    "anfrage", "ihre nachricht", "antwort auf", "ticket", "fall",
+    "sperrung", "entsperr", "nutzerkonto", "konto", "meldung",
+)
+
+# Это НЕ ответ ТП: переписка с покупателями, уведомления о ценах, наши же
+# письма, которые сайт присылает копией.
+# ВАЖНО: «[Kleinanzeigen] Betreff: …» сюда НЕ входит — так оформлены ответы
+# поддержки. Их отличаем по отправителю «Support - Kleinanzeigen».
+_NOISE_HINTS = (
+    "nutzer-anfrage", "antwort zur anzeige", "anfrage zu deiner anzeige",
+    "wurde im preis reduziert", "warnung zum kontakt",
+    "neue nachricht", "deine anzeige wurde", "merkzettel",
+    "bewertung", "rezension", "gutschein", "newsletter",
 )
 
 _REGISTRATION_SUBJECTS = (
-    "bestätigen", "bestaetigen", "willkommen", "registrier", "e-mail-adresse",
-    "konto aktivieren", "anmeldung abschließen", "anmeldung abschliessen",
+    "bestätigen", "bestaetigen", "willkommen", "registrier",
+    "e-mail-adresse", "konto aktivieren", "aktiviere dein konto",
+    "anmeldung abschließen", "anmeldung abschliessen",
+    "schließe deine registrierung", "schliesse deine registrierung",
+)
+
+# «Wir haben deine Anfrage erhalten» — обращение в ТП точно отправлено.
+_RECEIPT_SUBJECTS = (
+    "wir haben deine anfrage erhalten",
+    "anfrage erhalten",
+    "deine anfrage ist bei uns eingegangen",
+)
+
+# «Löschung Deiner Anzeige» — из него берём номера удалённых объявлений.
+_DELETION_SUBJECTS = (
+    "löschung deiner anzeige",
+    "loeschung deiner anzeige",
+    "löschung ihrer anzeige",
+)
+
+# Мусорные ссылки в письмах KA: логотип, соцсети, помощь, условия.
+_NOISE_LINK_PARTS = (
+    "hilfe.kleinanzeigen.de", "themen.kleinanzeigen.de", "impressum",
+    "datenschutz", "nutzungsbedingungen", "abmelden", "unsubscribe",
+    "facebook.com", "instagram.com", "youtube.com", "tiktok.com",
+    "threads.net", "pinterest.", "apps.apple.com", "play.google.com",
+)
+
+# Признаки ссылки подтверждения регистрации.
+_CONFIRM_HINTS = (
+    "verifizier", "confirm", "uuid=", "bestaetigen", "bestätigen",
+    "aktivier", "registrier", "token=", "verification",
 )
 
 
@@ -74,8 +116,8 @@ def _decode(value):
         return str(value)
 
 
-def _text_of(message):
-    """Текст письма: сначала text/plain, иначе вычищенный HTML."""
+def _text_and_html(message):
+    """(текст, html) письма."""
     plain, html = "", ""
     if message.is_multipart():
         for part in message.walk():
@@ -105,16 +147,24 @@ def _text_of(message):
             html = body
         else:
             plain = body
+    return plain, html
 
+
+def _strip_html(html):
+    stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    stripped = re.sub(r"<[^>]+>", " ", stripped)
+    stripped = re.sub(r"&nbsp;?", " ", stripped)
+    stripped = re.sub(r"&zwnj;?", "", stripped)
+    stripped = re.sub(r"\s+", " ", stripped)
+    return stripped.strip()
+
+
+def _text_of(message):
+    """Текст письма: сначала text/plain, иначе вычищенный HTML."""
+    plain, html = _text_and_html(message)
     if plain.strip():
         return plain
-    if html:
-        stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
-        stripped = re.sub(r"<[^>]+>", " ", stripped)
-        stripped = re.sub(r"&nbsp;?", " ", stripped)
-        stripped = re.sub(r"\s+", " ", stripped)
-        return stripped
-    return ""
+    return _strip_html(html) if html else ""
 
 
 def _links_in(text):
@@ -129,37 +179,196 @@ def _links_in(text):
 
 
 def classify(sender, subject, text):
-    """Тип письма: registration / support / other."""
+    """Тип письма.
+
+    registration — подтверждение регистрации;
+    receipt      — «Wir haben deine Anfrage erhalten» (письмо дошло до ТП);
+    deletion     — «Löschung Deiner Anzeige» (номера удалённых объявлений);
+    support      — ответ живого человека из поддержки;
+    blocked      — автоуведомление о блокировке;
+    other        — всё остальное.
+    """
     sender_l = (sender or "").lower()
     subject_l = (subject or "").lower()
 
     if "kleinanzeigen" not in sender_l and "kleinanzeigen" not in subject_l:
         return "other"
 
-    if any(word in subject_l for word in _REGISTRATION_SUBJECTS):
-        return "registration"
-    if any(word in subject_l for word in _SUPPORT_HINTS):
+    if any(word in subject_l for word in _RECEIPT_SUBJECTS):
+        return "receipt"
+
+    if any(word in subject_l for word in _DELETION_SUBJECTS):
+        return "deletion"
+
+    # Ответ поддержки: отправитель «Support - Kleinanzeigen».
+    if "support" in sender_l:
         return "support"
 
+    # Автоматическое уведомление о блокировке (не ответ человека).
+    if "sperrung deines nutzerkontos" in subject_l:
+        return "blocked"
+
+    # Переписка с покупателями и прочая мишура — не наше.
+    if any(word in subject_l for word in _NOISE_HINTS):
+        return "other"
+
+    if any(word in subject_l for word in _REGISTRATION_SUBJECTS):
+        return "registration"
+
     body_l = (text or "").lower()[:3000]
-    if "kleinanzeigen" in body_l:
-        if any(word in body_l for word in _REGISTRATION_SUBJECTS):
-            return "registration"
-        if any(word in body_l for word in _SUPPORT_HINTS):
-            return "support"
+    if any(word in body_l for word in _REGISTRATION_SUBJECTS):
+        return "registration"
     return "other"
 
 
-def registration_link(links):
-    """Ссылка подтверждения регистрации (или первая ссылка на KA)."""
-    for url in links:
+def _norm(text):
+    """Приводит umlauts к ASCII: «endgültig» и «endgueltig» станут одним.
+
+    В письмах встречаются оба написания (зависит от кодировки и от того,
+    кто писал), поэтому сравниваем в нормализованном виде.
+    """
+    value = (text or "").lower()
+    for source, target in (
+        ("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss"),
+        ("&auml;", "ae"), ("&ouml;", "oe"), ("&uuml;", "ue"),
+    ):
+        value = value.replace(source, target)
+    return value
+
+
+def support_outcome(subject, text):
+    """Что решил ТП: unlocked / all_gesperrt / pending / (пусто).
+
+    Формулировки взяты из реальных писем «Support - Kleinanzeigen».
+    Если ни один образец не совпал — возвращаем пустую строку: пусть
+    владелец посмотрит сам, а мы не поставим неверную метку.
+    """
+    body = _norm((subject or "") + " " + (text or ""))
+
+    # 1. Отказ. Именно эти фразы встречаются в письмах из «ALL gesperrt».
+    refused = (
+        "entscheidung ist endgültig",
+        "vom handel auf unserer plattform auszuschließen",
+        "vom handel auf unserer plattform auszuschliessen",
+        "anmeldung über ihr nutzerkonto ist nicht mehr möglich",
+        "abstand von unserem marktplatz zu nehmen",
+        "nicht für eine neue verifizierung freigeben",
+        "dauerhaften ausschluss",
+        "dauerhaft gesperrt",
+        "bleibt gesperrt",
+        "sperrung bleibt bestehen",
+    )
+    if any(_norm(marker) in body for marker in refused):
+        return "all_gesperrt"
+
+    # 2. Разблокировка. Пример: «Somit können wir dein Nutzerkonto
+    # verifizieren… du kannst dich wieder wie gewohnt einloggen».
+    unlocked = (
+        "konto wurde entsperrt",
+        "nutzerkonto wurde entsperrt",
+        "wieder freigeschaltet",
+        "konto ist wieder aktiv",
+        "können wir dein nutzerkonto verifizieren",
+        "können wir ihr nutzerkonto verifizieren",
+        "koennen wir dein nutzerkonto verifizieren",
+        "koennen wir ihr nutzerkonto verifizieren",
+        "du kannst dich wieder wie gewohnt",
+        "sie können sich wieder wie gewohnt",
+        "sie koennen sich wieder wie gewohnt",
+        "wieder wie gewohnt in dein nutzerkonto einloggen",
+        "wieder wie gewohnt in ihr nutzerkonto einloggen",
+        "konto wiederhergestellt",
+        "wieder freigegeben",
+    )
+    if any(_norm(marker) in body for marker in unlocked):
+        return "unlocked"
+
+    # 3. «Ждите»: автоответ и письмо о задержке.
+    pending_markers = (
+        "weiterhin bei uns im system",
+        "anfrage ist bei uns eingegangen",
+        "wir haben deine anfrage erhalten",
+        "deine anfrage (",
+        "etwas geduld",
+        "dauert leider etwas laenger",
+        "in bearbeitung",
+        "schnellstmoeglich darum",
+    )
+    if any(_norm(marker) in body for marker in pending_markers):
+        return "pending"
+
+    return ""
+
+
+def registration_links(links):
+    """Все ссылки подтверждения регистрации, в порядке появления.
+
+    В письмах KA есть ещё логотип, соцсети, помощь, условия — их отбрасываем.
+    Остаются ссылки вида ``m-benutzer-verifizieren.html?uuid=…``.
+    """
+    picked, seen = [], set()
+    for url in links or []:
         low = url.lower()
-        if "kleinanzeigen" in low and any(hint in low for hint in _REGISTRATION_HINTS):
-            return url
-    for url in links:
-        if "kleinanzeigen" in url.lower():
-            return url
-    return links[0] if links else ""
+        if "kleinanzeigen" not in low:
+            continue
+        if any(part in low for part in _NOISE_LINK_PARTS):
+            continue
+
+        # Главная страница без пути — это логотип, а не подтверждение.
+        tail = low.split("kleinanzeigen.de", 1)[-1]
+        path = tail.split("?", 1)[0]
+        if path in ("", "/"):
+            continue
+
+        if not any(hint in low for hint in _CONFIRM_HINTS):
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        picked.append(url)
+    return picked
+
+
+def registration_link(links):
+    """Первая ссылка подтверждения (для совместимости)."""
+    found = registration_links(links)
+    return found[0] if found else ""
+
+
+def registration_stage(subject):
+    """Какая это ссылка: первая (письмо пришло) или напоминание.
+
+    «Aktiviere dein Konto…» приходит сразу после регистрации — это сигнал,
+    что письмо от Кляза дошло. «Schließe deine Registrierung ab» — то
+    письмо, по ссылке из которого регистрируемся (даётся ещё сутки).
+    """
+    low = (subject or "").lower()
+    if "schließe deine registrierung" in low or "schliesse deine registrierung" in low:
+        return "reminder"
+    if "registrierung" in low and "ab" in low:
+        return "reminder"
+    return "first"
+
+
+# Номера объявлений в письмах «Löschung»: `deine Anzeige "…" (3559372032)`.
+_AD_NUMBER_RE = re.compile(r"\((\d{8,12})\)")
+_AD_TITLE_RE = re.compile(r'Anzeige\s+"([^"]{1,200})"')
+
+
+def deleted_ads(text):
+    """(номера, заголовки) удалённых объявлений из письма «Löschung»."""
+    body = text or ""
+    numbers, titles = [], []
+
+    for match in _AD_NUMBER_RE.findall(body):
+        if match not in numbers:
+            numbers.append(match)
+    for match in _AD_TITLE_RE.findall(body):
+        title = re.sub(r"\s+", " ", match).strip()
+        if title and title not in titles:
+            titles.append(title)
+
+    return numbers, titles
 
 
 def parse_message(raw, uid):
@@ -178,9 +387,31 @@ def parse_message(raw, uid):
         except (TypeError, ValueError):
             received = None
 
-    text = _text_of(message)
+    plain, html = _text_and_html(message)
+    text = plain.strip() or _strip_html(html)
+
     links = _links_in(text)
+    # В HTML ссылки живут в href, а не в тексте — забираем и оттуда.
+    if html:
+        for href in _HREF_RE.findall(html):
+            href = href.strip()
+            if not href.lower().startswith(("http://", "https://")):
+                continue
+            if href.lower() not in {item.lower() for item in links}:
+                links.append(href)
+
     kind = classify(sender, subject, text)
+    outcome = support_outcome(subject, text) if kind in ("support", "blocked") else ""
+    if kind == "blocked" and not outcome:
+        # Автоуведомление о блокировке — всегда отказ.
+        outcome = "all_gesperrt"
+
+    confirm_links = registration_links(links) if kind == "registration" else []
+    stage = registration_stage(subject) if kind == "registration" else ""
+
+    ad_numbers, ad_titles = ([], [])
+    if kind == "deletion":
+        ad_numbers, ad_titles = deleted_ads(text)
 
     snippet = re.sub(r"\s+", " ", text).strip()[:600]
     return {
@@ -189,9 +420,14 @@ def parse_message(raw, uid):
         "subject": subject[:255],
         "received_at": received,
         "snippet": snippet,
-        "links": links[:20],
+        "links": links[:30],
         "kind": kind,
-        "registration_link": registration_link(links) if kind == "registration" else "",
+        "registration_link": confirm_links[0] if confirm_links else "",
+        "registration_links": confirm_links,
+        "registration_stage": stage,
+        "support_outcome": outcome,
+        "ad_numbers": ad_numbers,
+        "ad_titles": ad_titles,
     }
 
 
