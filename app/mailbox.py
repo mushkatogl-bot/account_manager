@@ -407,9 +407,25 @@ _PUBLISHED_BODY_RE = re.compile(
 # Номер объявления: articles=3537609914:65 или adId=3537609914.
 _AD_ID_RE = re.compile(r"(?:articles=|adId=)(\d{6,})", re.IGNORECASE)
 
+# Цена в письме о публикации: «200 € VB», «1.250 €», «15,50 €».
+_PRICE_RE = re.compile(r"(\d{1,3}(?:[.\s]\d{3})*|\d+)(?:,(\d{2}))?\s*€\s*(VB)?")
+
+
+def listing_price(text):
+    """Цена объявления из письма («200 € VB» -> «200 € VB»)."""
+    match = _PRICE_RE.search(text or "")
+    if not match:
+        return ""
+    whole, cents, vb = match.group(1), match.group(2), match.group(3)
+    value = whole.replace(".", "").replace(" ", "")
+    price = f"{value},{cents} €" if cents else f"{value} €"
+    if vb:
+        price += " VB"
+    return price
+
 
 def listing_info(subject, text, links=None):
-    """(ник, [названия], номер объявления) из письма о публикации."""
+    """(ник, [названия], номер объявления, цена) из письма о публикации."""
     nick = ""
     match = _PUBLISHED_NICK_RE.search(text or "")
     if match:
@@ -440,7 +456,7 @@ def listing_info(subject, text, links=None):
         if found:
             ad_id = found.group(1)
 
-    return nick, titles[:10], ad_id
+    return nick, titles[:10], ad_id, listing_price(text)
 
 
 def parse_message(raw, uid):
@@ -485,9 +501,11 @@ def parse_message(raw, uid):
     if kind == "deletion":
         ad_numbers, ad_titles = deleted_ads(text)
 
-    listing_nick, listing_titles, ad_id = ("", [], "")
+    listing_nick, listing_titles, ad_id, ad_price = ("", [], "", "")
     if kind == "listing":
-        listing_nick, listing_titles, ad_id = listing_info(subject, text, links)
+        listing_nick, listing_titles, ad_id, ad_price = listing_info(
+            subject, text, links
+        )
 
     snippet = re.sub(r"\s+", " ", text).strip()[:600]
     return {
@@ -507,6 +525,7 @@ def parse_message(raw, uid):
         "listing_nick": listing_nick,
         "listing_titles": listing_titles,
         "ad_id": ad_id,
+        "ad_price": ad_price,
     }
 
 

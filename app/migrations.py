@@ -38,6 +38,8 @@ MISSING_COLUMNS = [
     ("mail_messages", "listing_nick", "VARCHAR(120)"),
     ("mail_messages", "listing_titles", "TEXT"),
     ("mail_messages", "ad_id", "VARCHAR(32)"),
+    ("mail_messages", "ad_price", "VARCHAR(32)"),
+    ("mail_messages", "account_action", "VARCHAR(255)"),
     ("support_tickets", "confirmed", "BOOLEAN DEFAULT FALSE"),
     ("users", "telegram_id", "VARCHAR(32)"),
 ]

@@ -482,6 +482,9 @@ class MailMessage(db.Model):
     listing_nick = db.Column(db.String(120), nullable=True)
     listing_titles = db.Column(db.Text, nullable=True)
     ad_id = db.Column(db.String(32), nullable=True)
+    ad_price = db.Column(db.String(32), nullable=True)
+    # Что сделали с аккаунтом из-за этого письма (для отчёта владельцу).
+    account_action = db.Column(db.String(255), nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 

@@ -1096,21 +1096,21 @@ def notify_mail():
                 chat = channel
             titles = message.listing_titles_list
             nick = message.listing_nick or ""
+
             text = "🆕 <b>Объявление выставлено</b>"
-            if titles:
-                for title in titles:
-                    text += f"\n<b>{html.escape(title)}</b>"
+            for title in titles or ["(название не распознано)"]:
+                text += f"\n<b>{html.escape(title)}</b>"
+            if message.ad_price:
+                text += f"\nЦена: <b>{html.escape(message.ad_price)}</b>"
             if nick:
                 text += f"\nНик: {html.escape(nick)}"
+            text += f"\nПочта: <code>{html.escape(email)}</code>"
             if message.ad_id:
                 text += f"\n№ <code>{html.escape(message.ad_id)}</code>"
-            if account is not None:
-                text += f"\n<code>{html.escape(email)}</code>"
-            link = ""
-            if message.ad_id:
-                link = f"https://www.kleinanzeigen.de/s-anzeige/{message.ad_id}"
-            if link:
-                text += f"\n<a href=\"{link}\">Открыть объявление</a>"
+                text += (
+                    "\n<a href=\"https://www.kleinanzeigen.de/s-anzeige/"
+                    f"{html.escape(message.ad_id)}\">Открыть объявление</a>"
+                )
 
         elif message.kind == "registration":
             links = message.registration_links_list
@@ -1160,9 +1160,9 @@ def notify_mail():
         else:
             outcome = message.support_outcome or ""
             if outcome == "unlocked":
-                head = "✅ <b>ТП разблокировал — статус «unloc online»</b>"
+                head = "✅ <b>ТП разблокировал</b>"
             elif outcome == "all_gesperrt":
-                head = "❌ <b>ТП отказал — статус «ALL gesperrt»</b>"
+                head = "❌ <b>ТП отказал</b>"
             elif outcome == "pending":
                 head = "⏳ <b>ТП: ждите ответа</b>"
             else:
@@ -1170,9 +1170,13 @@ def notify_mail():
             text = (
                 f"{head}\n"
                 f"<code>{html.escape(email)}</code>\n"
-                f"{subject}\n"
+                f"Тема: {subject}\n"
                 f"{html.escape((message.snippet or '')[:300])}"
             )
+
+        # Что сделали с аккаунтом на сайте (кроме объявлений — там это лишнее).
+        if message.kind != "listing" and message.account_action:
+            text += f"\n\n<i>На сайте: {html.escape(message.account_action)}</i>"
 
         if not chat:
             continue

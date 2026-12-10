@@ -135,6 +135,7 @@ def poll_one(account, *, force=False):
                 item.get("listing_titles") or [], ensure_ascii=False
             ),
             ad_id=(item.get("ad_id") or None),
+            ad_price=(item.get("ad_price") or None),
         )
         db.session.add(record)
         fresh.append(record)
@@ -308,10 +309,17 @@ def apply_to_account(message):
     change = ""
     if message.kind == "receipt":
         _apply_receipt(account, message)
-        change = "обращение подтверждено письмом ТП"
+        change = "обращение в ТП подтверждено письмом"
     elif message.kind == "support":
         outcome = _apply_support_outcome(account, message)
-        change = f"ответ ТП: {outcome or 'не распознан'}"
+        if outcome == "unlocked":
+            change = "ТП разблокировал → статус «unloc online», вкладка «В работе»"
+        elif outcome == "all_gesperrt":
+            change = "ТП отказал → статус «ALL gesperrt», вкладка «Заблокированные»"
+        elif outcome == "pending":
+            change = "ТП ответил «ждите» — статус не менял"
+        else:
+            change = "ответ ТП не распознан — проверьте вручную"
     elif message.kind == "blocked":
         # Автоуведомление «Sperrung deines Nutzerkontos»: аккаунт закрыли.
         # Ставим «Gesperrt» (не «ALL gesperrt»!) — это ещё не отказ ТП,
@@ -319,10 +327,21 @@ def apply_to_account(message):
         # «Ожидание» при этом сохраняется.
         if account.status != "ALL gesperrt" and account.status != "Gesperrt":
             account.status = "Gesperrt"
-            change = "статус → Gesperrt (письмо о блокировке)"
+            change = "статус → «Gesperrt» (Кляз прислал уведомление о блокировке)"
         else:
-            change = "письмо о блокировке"
+            change = "письмо о блокировке (статус уже был Gesperrt)"
+    elif message.kind == "deletion":
+        numbers = []
+        try:
+            numbers = json.loads(message.ad_numbers or "[]")
+        except (TypeError, ValueError):
+            numbers = []
+        change = "Кляз удалил объявление"
+        if numbers:
+            change += f" № {', '.join(str(n) for n in numbers[:5])}"
 
+    if change:
+        message.account_action = change[:255]
     db.session.commit()
     return change
 
