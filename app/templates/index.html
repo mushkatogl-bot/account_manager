@@ -1,27 +1,5 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="modal fade" id="mailNoticeModal" tabindex="-1" aria-labelledby="mail-notice-title" data-csrf="{{ mail_csrf() }}">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="mail-notice-title">Уведомления с Android</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
-            </div>
-            <div class="modal-body">
-                <p>Вставь в Mail Probe адрес этого сайта и ключ. Один ключ можно использовать на своих телефонах. Новый ключ отключает старый.</p>
-                <p class="small text-muted">Ищем префикс «[Kleinanzeigen] Betreff:» в уведомлениях GMX и WEB.DE. Значок «Ответ ТП» — подсказка проверить почту, а не подтверждение отправителя. Нажми на значок, чтобы отметить ответ просмотренным.</p>
-                <label for="mailDeviceKey" class="form-label">Ключ подключения</label>
-                <input type="text" id="mailDeviceKey" class="form-control" readonly autocomplete="off" placeholder="Показывается только при создании">
-                <div id="mailKeyStatus" class="form-text" role="status"></div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-outline-danger" data-mail-key="revoke">Отозвать ключ</button>
-                <button type="button" class="btn btn-primary" data-mail-key="create">Создать ключ</button>
-            </div>
-        </div>
-    </div>
-</div>
-<script src="{{ url_for('static', filename='mail-notices.js') }}" defer></script>
 <script src="{{ url_for('static', filename='quick-status.js') }}" defer></script>
 <script src="{{ url_for('static', filename='review-countdown.js') }}" defer></script>
 <script src="{{ url_for('static', filename='shop-price.js') }}" defer></script>
@@ -43,7 +21,6 @@
 <section class="am-hero am-hero-compact" aria-labelledby="account-title">
     <h1 id="account-title" class="mb-0">Account Manager</h1>
     <div class="am-hero-actions">
-        <button type="button" class="btn am-btn-export" data-bs-toggle="modal" data-bs-target="#mailNoticeModal">{{ account_icon('mail') }} Уведомления с телефона</button>
         <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addModal">
             {{ account_icon('add') }} Добавить аккаунт
         </button>
@@ -163,7 +140,6 @@
         <th style="width:34px;"><input type="checkbox" class="form-check-input" id="bulk-all" aria-label="Выбрать все"></th>
         <th style="width:130px;">{% if tab == 'sold' %}Дата продажи{% else %}Дата регистрации{% endif %}</th>
         <th>Почта</th>
-        <th scope="col" class="am-mail-cell"><span class="visually-hidden">Ответ ТП</span></th>
         <th style="width:140px;">Статус</th>
         {% if tab == 'work' %}<th style="width:130px;">Прибыль</th>{% endif %}
         {% if tab == 'shop' %}<th style="width:150px;">Цена ($)</th>{% endif %}
@@ -213,11 +189,6 @@
                             {% if a.device_iphone15 %}{{ account_marker('phone15', 'iPhone 15', '15') }}{% endif %}
                             {% if a.active_from_registration %}{{ account_marker('active-from-registration', 'Льёт с реги') }}{% endif %}
                         </div>
-                    </td>
-                    <td class="am-mail-cell">
-                        {% if a.created_by == current_user.id %}
-                        <button type="button" class="am-mail-reply d-none" data-mail-notice="{{ a.id }}" title="Ответ ТП — отметить просмотренным" aria-label="Ответ ТП — отметить просмотренным">{{ account_icon('mail-reply-mint') }}</button>
-                        {% endif %}
                     </td>
                     <td>
                         <div class="am-account-line">
@@ -342,7 +313,7 @@
                 {% endfor %}
             {% else %}
                 <tr>
-                    {% set cols = 8 + (1 if tab == 'work' else 0) + (1 if tab == 'shop' else 0) + (1 if tab in ('working', 'pending', 'work', 'shop') else 0) %}
+                    {% set cols = 7 + (1 if tab == 'work' else 0) + (1 if tab == 'shop' else 0) + (1 if tab in ('working', 'pending', 'work', 'shop') else 0) %}
                     <td colspan="{{ cols }}" class="text-center text-muted py-4">
                         Пока нет аккаунтов в этой вкладке
                     </td>
@@ -485,7 +456,7 @@
             <div class="col-md-6">
               <label class="form-label">Плашки</label>
               <div class="form-check mt-2">
-                <input class="form-check-input" type="checkbox" name="is_top" id="add_is_top" checked>
+                <input class="form-check-input" type="checkbox" name="is_top" id="add_is_top">
                 <label class="form-check-label" for="add_is_top" style="color:#7d3cff; font-weight:bold;">
                   {{ account_icon('top') }} TOP Zufriedenheit
                 </label>

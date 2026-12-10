@@ -16,8 +16,7 @@ def create_app():
     login_manager.login_view = "auth.login"
     login_manager.login_message = "Пожалуйста, войдите, чтобы получить доступ."
 
-    from app import routes, auth, admin, accounting, mail_notices, shop_views, adspower_views, mail_views
-    app.register_blueprint(mail_notices.bp)
+    from app import routes, auth, admin, accounting, shop_views, adspower_views, mail_views
     app.register_blueprint(shop_views.bp)
     app.register_blueprint(auth.bp)
     app.register_blueprint(routes.bp)
