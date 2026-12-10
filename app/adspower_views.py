@@ -34,6 +34,26 @@ def _error(message, status=400):
     return jsonify(ok=False, error=message), status
 
 
+# Предохранитель: если AdsPower недоступен, не ждём таймаут при каждом
+# открытии карточки — минуту просто не пробуем связать профиль.
+_link_state = {"ok": True, "until": 0.0}
+
+
+def _try_link(account):
+    import time
+
+    if account.adspower_profile_id or not adspower.configured():
+        return
+    if not _link_state["ok"] and time.monotonic() < _link_state["until"]:
+        return
+    try:
+        adspower_profiles.link_account(account)
+    except adspower.ProfileNotFound:
+        _link_state.update(ok=True)
+    except adspower.AdsPowerError:
+        _link_state.update(ok=False, until=time.monotonic() + 60)
+
+
 def _profile_error(error, status=502):
     """AdsPowerError/ProfileError -> ответ с понятным текстом."""
     return jsonify(ok=False, error=str(error)), status
@@ -48,6 +68,8 @@ def info(acc_id):
     account, error = _get_account(acc_id)
     if error:
         return error
+
+    _try_link(account)
 
     snapshot = account.adspower_snapshot_data or {}
     proxy = account.proxy_record
@@ -338,6 +360,28 @@ def proxy_delete(proxy_id):
     db.session.delete(proxy)
     db.session.commit()
     return jsonify(ok=True)
+
+
+# ============================================================
+# СИНХРОНИЗАЦИЯ С ADS POWER
+# ============================================================
+@bp.route("/adspower/sync", methods=["POST"])
+@login_required
+def sync():
+    if not _admin_only():
+        return jsonify(ok=False, error="нет доступа"), 403
+    try:
+        linked, ambiguous, total = adspower_profiles.sync_links()
+    except adspower.AdsPowerError as problem:
+        return _profile_error(problem)
+
+    return jsonify(
+        ok=True,
+        linked=len(linked),
+        total_profiles=total,
+        ambiguous=ambiguous[:20],
+        emails=linked[:20],
+    )
 
 
 # ============================================================

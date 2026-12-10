@@ -213,6 +213,67 @@ def snapshot_and_delete(account, *, actor=None):
     return snapshot
 
 
+def _apply_link(account, profile):
+    """Записывает в аккаунт id профиля и метаданные из AdsPower."""
+    account.adspower_profile_id = str(profile.get("profile_id") or "")
+    account.adspower_group_id = str(profile.get("group_id") or "")
+    created = str(profile.get("created_time") or "")
+    if created.isdigit():
+        try:
+            account.adspower_created_at = datetime.utcfromtimestamp(int(created))
+        except (OverflowError, OSError, ValueError):
+            pass
+    account.is_on_pc = True
+    account.adspower_deleted_at = None
+
+
+def link_account(account):
+    """Ищет профиль по email и связывает его с аккаунтом.
+
+    Возвращает профиль или None. Нужно для профилей, созданных вручную в
+    интерфейсе AdsPower: у них нет записи в нашей базе.
+    """
+    if account.adspower_profile_id:
+        return None
+    profile = adspower.find_profile(account.email)
+    _apply_link(account, profile)
+    _log("adspower_profile_linked", account,
+         f"профиль {account.adspower_profile_id} найден по email")
+    db.session.commit()
+    return profile
+
+
+def sync_links():
+    """Связывает все аккаунты без профиля с профилями AdsPower по email.
+
+    Возвращает (linked, ambiguous, total_profiles).
+    """
+    index = adspower._profiles_by_name()
+    linked, ambiguous = [], []
+
+    accounts = Account.query.filter(Account.adspower_profile_id.is_(None)).all()
+    for account in accounts:
+        matches = index.get((account.email or "").strip().casefold(), [])
+        if not matches:
+            continue
+        if len(matches) > 1:
+            ambiguous.append(account.email)
+            continue
+        _apply_link(account, matches[0])
+        linked.append(account.email)
+
+    if linked:
+        db.session.add(Log(
+            user_id=None,
+            username="system",
+            action="adspower_links_synced",
+            target="accounts",
+            details=f"связано профилей: {len(linked)}",
+        ))
+    db.session.commit()
+    return linked, ambiguous, len(index)
+
+
 def recreate_for_account(account, actor=None):
     """Создаёт профиль заново по снапшоту: та же прокси, логин, cookies."""
     if not adspower.configured():

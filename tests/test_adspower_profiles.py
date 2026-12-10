@@ -182,6 +182,22 @@ def test_proxy_import_dedup():
         assert skipped == 1, skipped
         assert errors == ["мусор"], errors
         assert proxies.free_count() == 2
+
+        # Один хост, один логин, разные сессии в пароле — это разные прокси.
+        added, skipped, errors = proxies.import_text(
+            "http://u:session-AAA@residential.bpproxy.at:1000[url-a]\n"
+            "http://u:session-BBB@residential.bpproxy.at:1000[url-b]\n"
+            "http://u:session-CCC@residential.bpproxy.at:1000[url-c]\n"
+        )
+        assert added == 3, added
+        assert skipped == 0, skipped
+        assert proxies.free_count() == 5
+
+        # Повторная вставка тех же сессий — уже дубли.
+        added, skipped, errors = proxies.import_text(
+            "http://u:session-AAA@residential.bpproxy.at:1000[url-a]\n"
+        )
+        assert added == 0 and skipped == 1
     print("OK: импорт пула пропускает дубликаты и показывает мусор")
 
 

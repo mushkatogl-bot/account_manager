@@ -87,10 +87,16 @@ def parse_line(line):
 
 
 def _exists(engine_data):
+    """Дубль — только если совпали хост, порт, логин И пароль.
+
+    У bpproxy все сессии идут на один хост с одним логином и различаются
+    паролем (в нём сессия), поэтому пароль обязателен в проверке.
+    """
     query = Proxy.query.filter_by(
         host=engine_data["host"],
         port=engine_data["port"],
         username=engine_data["username"],
+        password=engine_data["password"],
     )
     return db.session.query(query.exists()).scalar()
 

@@ -17,6 +17,7 @@
     <span class="badge bg-success">свободных прокси: {{ free_proxies }}</span>
     <span class="text-muted small" id="migrate-status"></span>
     <div class="ms-auto d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="syncAds()">Синхронизировать с Ads</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(true)">Выбрать все</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(false)">Снять все</button>
         <button type="button" class="btn btn-sm btn-danger" onclick="runMigrate()">Собрать и удалить выбранные</button>
@@ -60,6 +61,20 @@
 </div>
 
 <script>
+async function syncAds() {
+    const res = await fetch("/adspower/sync", {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось синхронизировать"); return; }
+
+    let text = `Профилей в AdsPower: ${data.total_profiles}\nСвязано с аккаунтами: ${data.linked}`;
+    if (data.ambiguous && data.ambiguous.length) {
+        text += `\nНеоднозначных (несколько профилей с одним email): ${data.ambiguous.length}`;
+    }
+    alert(text);
+    location.reload();
+}
+
+
 function toggleAll(state) {
     document.querySelectorAll(".migrate-check").forEach(cb => { cb.checked = state; });
 }
