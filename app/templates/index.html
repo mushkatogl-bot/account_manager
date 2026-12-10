@@ -672,6 +672,24 @@
               <div class="form-text" id="e_adspower_hint"></div>
             </div>
 
+            <!-- ПОЧТА -->
+            <div class="col-12">
+              <hr>
+              <label class="form-label d-flex justify-content-between align-items-center">
+                <span>{{ account_icon('mail') }} Почта</span>
+                <span id="e_mail_state" class="badge bg-secondary">не проверялась</span>
+              </label>
+              <div class="d-flex gap-2 flex-wrap">
+                <button type="button" class="btn btn-sm btn-outline-primary" id="e_mail_check"
+                        onclick="checkMail()"
+                        title="Зайти в ящик по IMAP и забрать новые письма">
+                  {{ account_icon('mail') }} Проверить почту
+                </button>
+                <a class="btn btn-sm btn-outline-secondary" href="/mail" target="_blank">Все письма</a>
+              </div>
+              <div class="form-text" id="e_mail_hint"></div>
+            </div>
+
             <!-- ОБРАЩЕНИЯ В ТП -->
             <div class="col-12">
               <hr>
@@ -1179,6 +1197,7 @@ async function openAccount(id) {
     }
     renderAdspowerHint(data);
     loadAdsProfile(id);
+    renderMailState(data);
 
     // Плашки: TOP — галка, надёжность — одиночный выбор
     document.getElementById("e_is_top").checked = !!data.is_top;
@@ -1237,7 +1256,28 @@ function renderAdspowerHint(data) {
         hint.textContent = `Профиль Ads Browser: ${data.adspower_profile_id}` +
             (data.adspower_cookies_at ? ` · куки от ${data.adspower_cookies_at}` : "");
     } else {
-        hint.textContent = "Профиль Ads Browser ещё не синхронизирован";
+        hint.textContent = "";
+    }
+}
+
+
+function renderMailState(data) {
+    const state = document.getElementById("e_mail_state");
+    const hint = document.getElementById("e_mail_hint");
+    if (!state) return;
+
+    if (data.mail_error) {
+        state.className = "badge bg-danger";
+        state.textContent = "ошибка входа";
+        if (hint) hint.textContent = data.mail_error;
+    } else if (data.mail_checked_at) {
+        state.className = "badge bg-success";
+        state.textContent = `проверена ${data.mail_checked_at}`;
+        if (hint) hint.textContent = "";
+    } else {
+        state.className = "badge bg-secondary";
+        state.textContent = "не проверялась";
+        if (hint) hint.textContent = "";
     }
 }
 
@@ -1452,6 +1492,55 @@ async function adsCookiesFromSnapshot() {
     applyCookies(id, data.cookies, data.synced_at);
     await loadAdsProfile(id);
     alert(`Куки восстановлены из снапшота: ${data.count}`);
+}
+
+
+// ============================================================
+// ПОЧТА: ПРОВЕРКА ОДНОГО ЯЩИКА
+// ============================================================
+async function checkMail() {
+    const id = document.getElementById("editForm").dataset.accId;
+    const btn = document.getElementById("e_mail_check");
+    const state = document.getElementById("e_mail_state");
+    const hint = document.getElementById("e_mail_hint");
+    if (!id || !btn) return;
+
+    btn.disabled = true;
+    const oldText = btn.innerHTML;
+    btn.textContent = "Проверяю…";
+
+    try {
+        const res = await fetch(`/account/${id}/mail/check`, {method: "POST"});
+        const data = await res.json().catch(() => ({}));
+
+        if (!data.ok) {
+            state.className = "badge bg-danger";
+            state.textContent = "ошибка";
+            if (hint) hint.textContent = data.error || "Не удалось проверить почту";
+            alert(data.error || "Не удалось проверить почту");
+            return;
+        }
+
+        state.className = "badge bg-success";
+        state.textContent = `проверена ${data.checked_at || ""}`.trim();
+
+        if (data.new === 0) {
+            if (hint) hint.textContent = "Новых писем нет.";
+        } else {
+            const lines = (data.messages || []).map(m => {
+                const tag = m.kind === "registration" ? "регистрация"
+                    : (m.kind === "support" ? "ТП" : "прочее");
+                return `[${tag}] ${m.subject || "(без темы)"}`;
+            });
+            if (hint) hint.textContent = `Новых писем: ${data.new}`;
+            alert(`Новых писем: ${data.new}\n\n` + lines.join("\n"));
+        }
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = oldText;
+    }
 }
 
 

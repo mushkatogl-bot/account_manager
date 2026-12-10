@@ -27,6 +27,7 @@
             <a href="/" {% if request.path == '/' %}aria-current="page"{% endif %}>Аккаунты</a>
             <a href="/accounting" {% if request.path.startswith('/accounting') %}aria-current="page"{% endif %}>Бухгалтерия</a>
             <a href="/logs" {% if request.path == '/logs' %}aria-current="page"{% endif %}>Логи</a>
+            <a href="/mail" {% if request.path.startswith('/mail') %}aria-current="page"{% endif %}>Почта</a>
             {% if current_user.role == 'admin' %}
                 <a href="/proxies" {% if request.path.startswith('/proxies') %}aria-current="page"{% endif %}>Прокси</a>
                 <a href="/adspower/migrate" {% if request.path.startswith('/adspower') %}aria-current="page"{% endif %}>Ads</a>

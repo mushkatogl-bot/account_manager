@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <h1 class="h4 m-0">Почта</h1>
+    <div class="d-flex gap-2 flex-wrap align-items-center">
+        <span class="badge bg-primary">непрочитанных: {{ unread }}</span>
+        <a class="btn btn-sm btn-outline-secondary {% if not kind and not only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list') }}">Все</a>
+        <a class="btn btn-sm btn-outline-success {% if kind == 'registration' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='registration') }}">Регистрация</a>
+        <a class="btn btn-sm btn-outline-warning {% if kind == 'support' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='support') }}">ТП</a>
+        <a class="btn btn-sm btn-outline-primary {% if only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list', new=1) }}">Только новые</a>
+        {% if current_user.role == 'admin' %}
+        <form method="post" action="{{ url_for('mail_views.mark_all_read') }}" class="m-0">
+            <button type="submit" class="btn btn-sm btn-outline-secondary">Прочитать все</button>
+        </form>
+        {% endif %}
+    </div>
+</div>
+
+{% if not enabled %}
+<div class="alert alert-warning py-2">Опрос почты выключен (<code>MAIL_POLL_ENABLED=0</code>).</div>
+{% endif %}
+{% if test_email %}
+<div class="alert alert-info py-2">
+    Тестовый режим: автоматически опрашивается только <strong>{{ test_email }}</strong>.
+</div>
+{% endif %}
+
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+        <tr>
+            <th style="width:110px;">Дата</th>
+            <th>Аккаунт</th>
+            <th>Тип</th>
+            <th>Тема</th>
+            <th style="width:120px;"></th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for m in rows %}
+        {% set account = accounts.get(m.account_id) %}
+        <tr class="{% if not m.is_read %}table-warning{% endif %}">
+            <td class="small text-muted">
+                {{ m.received_at.strftime('%d.%m %H:%M') if m.received_at else '—' }}
+            </td>
+            <td class="small">{{ account.email if account else '—' }}</td>
+            <td>
+                {% if m.kind == 'registration' %}<span class="badge bg-success">Регистрация</span>
+                {% elif m.kind == 'support' %}<span class="badge bg-warning text-dark">ТП</span>
+                {% else %}<span class="badge bg-secondary">Прочее</span>{% endif %}
+            </td>
+            <td>
+                <div class="small fw-semibold">{{ m.subject or '(без темы)' }}</div>
+                <div class="small text-muted">{{ (m.snippet or '')[:160] }}</div>
+            </td>
+            <td class="text-end">
+                <div class="btn-group btn-group-sm">
+                    {% if m.registration_link %}
+                    <a class="btn btn-outline-success" href="{{ m.registration_link }}" target="_blank" rel="noopener">Ссылка</a>
+                    {% endif %}
+                    {% if not m.is_read %}
+                    <button type="button" class="btn btn-outline-secondary" onclick="markRead({{ m.id }})">Прочитано</button>
+                    {% endif %}
+                </div>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="text-center text-muted py-4">Писем пока нет — опрос ещё не запускался.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<script>
+async function markRead(id) {
+    const res = await fetch(`/mail/${id}/read`, {method: "POST"});
+    if (res.ok) location.reload();
+}
+</script>
+{% endblock %}

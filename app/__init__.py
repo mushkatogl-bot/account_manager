@@ -16,7 +16,7 @@ def create_app():
     login_manager.login_view = "auth.login"
     login_manager.login_message = "Пожалуйста, войдите, чтобы получить доступ."
 
-    from app import routes, auth, admin, accounting, mail_notices, shop_views, adspower_views
+    from app import routes, auth, admin, accounting, mail_notices, shop_views, adspower_views, mail_views
     app.register_blueprint(mail_notices.bp)
     app.register_blueprint(shop_views.bp)
     app.register_blueprint(auth.bp)
@@ -24,6 +24,7 @@ def create_app():
     app.register_blueprint(admin.bp)
     app.register_blueprint(accounting.bp)
     app.register_blueprint(adspower_views.bp)
+    app.register_blueprint(mail_views.bp)
     # терпимость к хвостовой точке в URL вебхука xRocket
     shop_views.install_path_tolerance(app)
 

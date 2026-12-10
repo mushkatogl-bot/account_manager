@@ -70,6 +70,13 @@ class Account(db.Model):
     # Отпечаток, с которым профиль создали мы (JSON). У ручных профилей пусто.
     adspower_fingerprint = db.Column(db.Text, nullable=True)
 
+    # --- Почта (IMAP) ---
+    # UID последнего обработанного письма: опрашиваем только новое.
+    mail_uid_last = db.Column(db.Integer, nullable=True)
+    mail_checked_at = db.Column(db.DateTime, nullable=True)
+    mail_error = db.Column(db.String(255), nullable=True)
+    mail_error_at = db.Column(db.DateTime, nullable=True)
+
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма
     support_text = db.Column(db.Text, nullable=True)            # текст письма
@@ -429,6 +436,55 @@ class Proxy(db.Model):
 
     def __repr__(self):
         return f"<Proxy {self.address} [{self.status}]>"
+
+
+# ============================================================
+# ПИСЬМА ИЗ ПОЧТЫ АККАУНТОВ
+# ============================================================
+class MailMessage(db.Model):
+    """Письмо, найденное в ящике аккаунта при опросе IMAP.
+
+    Храним только то, что нужно для работы: отправителя, тему, короткий
+    текст, ссылки и тип. Полное письмо не копим — оно остаётся в ящике.
+    """
+
+    __tablename__ = "mail_messages"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=False)
+    uid = db.Column(db.Integer, nullable=False)      # UID в INBOX
+    sender = db.Column(db.String(255), nullable=True)
+    subject = db.Column(db.String(255), nullable=True)
+    received_at = db.Column(db.DateTime, nullable=True)
+    snippet = db.Column(db.Text, nullable=True)
+    links = db.Column(db.Text, nullable=True)        # JSON-массив
+    # registration / support / other
+    kind = db.Column(db.String(16), default="other", nullable=False)
+    registration_link = db.Column(db.Text, nullable=True)
+    is_read = db.Column(db.Boolean, default=False, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    account = db.relationship(
+        "Account",
+        backref=db.backref("mail_messages", cascade="all, delete-orphan", lazy=True),
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint("account_id", "uid", name="uq_mail_account_uid"),
+    )
+
+    @property
+    def links_list(self):
+        if not self.links:
+            return []
+        try:
+            data = json.loads(self.links)
+        except (TypeError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def __repr__(self):
+        return f"<MailMessage {self.account_id}#{self.uid} [{self.kind}]>"
 
 
 # ============================================================

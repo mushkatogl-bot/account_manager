@@ -19,6 +19,7 @@ editMessageMedia, а не шлёт новое сообщение. Плюс по�
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from sqlalchemy import select
 
 from app import db
 from app import shopemoji
+from app import mailpoll
 from app.models import Account, ShopOrder, ShopSetting, User
 from app.shop import (
     active_order,
@@ -1045,8 +1047,68 @@ def setup_bot():
         log.warning("setMyCommands (владелец) не прошёл: %s", error)
 
 
+def poll_mail(now):
+    """Опрос почты и уведомления владельцу — не чаще MAIL_CYCLE_SECONDS."""
+    if not mailpoll.enabled():
+        return
+    interval = int(current_app.config.get("MAIL_CYCLE_SECONDS", 120))
+    if now - poll_mail.last < interval:
+        return
+    poll_mail.last = now
+
+    checked, fresh, errors = mailpoll.run_cycle()
+    if errors:
+        for email, reason in errors[:3]:
+            log.warning("почта %s: %s", email, reason)
+    if fresh:
+        log.info("почта: проверено %s, новых писем %s", checked, fresh)
+    notify_mail()
+
+
+poll_mail.last = 0.0
+
+
+def notify_mail():
+    """Новые письма — владельцу в Telegram."""
+    if not current_app.config.get("MAIL_NOTIFY_TELEGRAM", True):
+        return
+    owner = (current_app.config.get("TELEGRAM_OWNER_ID") or "").strip()
+    if not owner:
+        return
+
+    for message in mailpoll.pending_notifications():
+        account = db.session.get(Account, message.account_id)
+        email = account.email if account else "?"
+        subject = html.escape(message.subject or "(без темы)")
+
+        if message.kind == "registration":
+            link = message.registration_link or ""
+            if not link and message.links_list:
+                link = message.links_list[0]
+            text = (
+                "📩 <b>Регистрация Kleinanzeigen</b>\n"
+                f"<code>{html.escape(email)}</code>\n"
+                f"{subject}"
+            )
+            if link:
+                text += f"\n<a href=\"{html.escape(link)}\">Открыть ссылку</a>"
+        else:
+            text = (
+                "📨 <b>Ответ ТП</b>\n"
+                f"<code>{html.escape(email)}</code>\n"
+                f"{subject}\n"
+                f"{html.escape((message.snippet or '')[:300])}"
+            )
+
+        try:
+            send(owner, text)
+        except Exception:  # noqa: BLE001 — одно письмо не должно ломать цикл
+            current_app.logger.exception("не удалось отправить письмо в Telegram")
+            return
+        mailpoll.mark_notified(message)
+
+
 def run(poll_seconds=3, idle_sleep=15):
-    """Основной цикл: long polling + обслуживание заказов."""
     path, glyphs_ok = font_report()
     if path is None:
         log.warning("шрифтов TTF не найдено — карточки могут терять ü/ß и кириллицу; "
@@ -1078,6 +1140,10 @@ def run(poll_seconds=3, idle_sleep=15):
                 delete_sold_adspower_profiles()
             except Exception:  # noqa: BLE001 — уборка профилей не должна ронять бота
                 current_app.logger.exception("AdsPower cleanup failed")
+            try:
+                poll_mail(now)
+            except Exception:  # noqa: BLE001 — почта не должна ронять бота
+                current_app.logger.exception("Mail poll failed")
             updates = _api("getUpdates", json={
                 "offset": offset, "timeout": poll_seconds,
                 "allowed_updates": ["message", "callback_query"],

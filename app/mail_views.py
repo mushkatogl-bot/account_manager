@@ -1,0 +1,122 @@
+"""Страница «Почта»: письма из ящиков аккаунтов и ручная проверка."""
+from __future__ import annotations
+
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
+from sqlalchemy import select
+
+from app import db, mailbox, mailpoll
+from app.models import Account, Log, MailMessage
+
+bp = Blueprint("mail_views", __name__)
+
+KIND_LABELS = {
+    "registration": "Регистрация",
+    "support": "ТП",
+    "other": "Прочее",
+}
+
+
+def _can_manage(account):
+    if account.created_by == current_user.id:
+        return True
+    return current_user.role == "admin" or bool(current_user.can_edit_others)
+
+
+@bp.route("/mail")
+@login_required
+def mail_list():
+    kind = (request.args.get("kind") or "").strip()
+    only_new = request.args.get("new") == "1"
+
+    stmt = select(MailMessage).order_by(MailMessage.id.desc()).limit(300)
+    if kind:
+        stmt = stmt.where(MailMessage.kind == kind)
+    if only_new:
+        stmt = stmt.where(MailMessage.is_read.is_(False))
+    rows = db.session.scalars(stmt).all()
+
+    accounts = {a.id: a for a in db.session.scalars(select(Account)).all()}
+    visible = [m for m in rows if accounts.get(m.account_id) and _can_manage(accounts[m.account_id])]
+
+    return render_template(
+        "mail.html",
+        rows=visible,
+        accounts=accounts,
+        kind=kind,
+        only_new=only_new,
+        unread=mailpoll.unread_count(),
+        labels=KIND_LABELS,
+        test_email=current_app.config.get("MAIL_POLL_TEST_EMAIL") or "",
+        enabled=mailpoll.enabled(),
+    )
+
+
+@bp.route("/account/<int:acc_id>/mail/check", methods=["POST"])
+@login_required
+def check_one(acc_id):
+    """Ручная проверка одного ящика — для теста и когда нужно сейчас."""
+    account = db.session.get(Account, acc_id)
+    if account is None:
+        return jsonify(ok=False, error="Аккаунт не найден"), 404
+    if not _can_manage(account):
+        return jsonify(ok=False, error="Нет прав"), 403
+    if not account.email_password:
+        return jsonify(ok=False, error="У аккаунта нет пароля почты"), 400
+
+    try:
+        fresh = mailpoll.poll_one(account, force=True)
+    except mailbox.MailAuthError as error:
+        return jsonify(ok=False, error=str(error), auth_failed=True), 200
+    except mailbox.MailError as error:
+        return jsonify(ok=False, error=str(error)), 502
+
+    return jsonify(
+        ok=True,
+        new=len(fresh),
+        checked_at=account.mail_checked_at.strftime("%d.%m.%Y %H:%M")
+        if account.mail_checked_at else "",
+        messages=[
+            {
+                "subject": item.subject,
+                "sender": item.sender,
+                "kind": item.kind,
+                "link": item.registration_link or "",
+            }
+            for item in fresh[:10]
+        ],
+    )
+
+
+@bp.route("/mail/<int:message_id>/read", methods=["POST"])
+@login_required
+def mark_read(message_id):
+    message = db.session.get(MailMessage, message_id)
+    if message is None:
+        return jsonify(ok=False, error="Письмо не найдено"), 404
+    account = db.session.get(Account, message.account_id)
+    if account is None or not _can_manage(account):
+        return jsonify(ok=False, error="Нет прав"), 403
+    message.is_read = True
+    db.session.commit()
+    return jsonify(ok=True)
+
+
+@bp.route("/mail/read-all", methods=["POST"])
+@login_required
+def mark_all_read():
+    if current_user.role != "admin":
+        return jsonify(ok=False, error="Только для админа"), 403
+    for message in db.session.scalars(
+        select(MailMessage).where(MailMessage.is_read.is_(False))
+    ).all():
+        message.is_read = True
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="mail_read_all",
+        target="mail",
+        details="все письма отмечены прочитанными",
+    ))
+    db.session.commit()
+    return redirect(url_for("mail_views.mail_list"))

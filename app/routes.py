@@ -690,6 +690,10 @@ def account_json(acc_id):
             if a.adspower_deleted_at else ""
         ),
         "adspower_can_recreate": a.can_recreate_profile,
+        "mail_checked_at": (
+            a.mail_checked_at.strftime("%d.%m.%Y %H:%M") if a.mail_checked_at else ""
+        ),
+        "mail_error": a.mail_error or "",
         "is_on_pc": a.is_on_pc,
         "payment_sent": a.payment_sent,
         "payment_amount": a.payment_amount if a.payment_amount is not None else "",

@@ -51,3 +51,21 @@ class Config:
     ADSPOWER_DELETE_AFTER_MINUTES = int(
         os.environ.get("ADSPOWER_DELETE_AFTER_MINUTES", "60")
     )
+
+    # --- Почта (IMAP): GMX / WEB.DE ---
+    # Опрос включён. Выключается MAIL_POLL_ENABLED=0.
+    MAIL_POLL_ENABLED = os.environ.get("MAIL_POLL_ENABLED", "1") not in ("0", "false", "False")
+    # Какие вкладки опрашивать. По умолчанию только «Ожидание».
+    MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending")
+    # Как часто перепроверять один ящик (минуты).
+    MAIL_POLL_EVERY_MINUTES = int(os.environ.get("MAIL_POLL_EVERY_MINUTES", "10"))
+    # Сколько ящиков за один проход воркера (защита от лавины логинов).
+    MAIL_MAX_PER_CYCLE = int(os.environ.get("MAIL_MAX_PER_CYCLE", "25"))
+    # Сколько часов не трогать ящик после ошибки входа.
+    MAIL_AUTH_BACKOFF_HOURS = float(os.environ.get("MAIL_AUTH_BACKOFF_HOURS", "6"))
+    # Слать новые письма владельцу в Telegram.
+    MAIL_NOTIFY_TELEGRAM = os.environ.get("MAIL_NOTIFY_TELEGRAM", "1") not in ("0", "false", "False")
+    # Как часто воркер заходит в почту (секунды).
+    MAIL_CYCLE_SECONDS = int(os.environ.get("MAIL_CYCLE_SECONDS", "120"))
+    # Тестовый режим: опрашивать только этот ящик (пусто — обычный режим).
+    MAIL_POLL_TEST_EMAIL = os.environ.get("MAIL_POLL_TEST_EMAIL", "").strip()
