@@ -32,12 +32,11 @@ class Config:
     PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")
 
     # --- AdsPower / Ads Browser (Local API) ---
-    # Адрес локального API. Если Ads Browser запущен на сервере рядом с
-    # сайтом — http://127.0.0.1:50325. Если на другом компьютере, сюда
-    # нужно положить доступный с сервера адрес (туннель/проброс порта).
-    ADSPOWER_API_URL = os.environ.get(
-        "ADSPOWER_API_URL", "http://127.0.0.1:50325"
-    ).rstrip("/")
+    # Адрес локального API. Пока не задан — интеграция выключена: кнопка
+    # на сайте честно говорит «не настроено», а воркер не дёргает сеть.
+    # Если Ads Browser запущен на сервере рядом с сайтом — укажите
+    # http://127.0.0.1:50325. Если на другом компьютере — адрес туннеля.
+    ADSPOWER_API_URL = os.environ.get("ADSPOWER_API_URL", "").rstrip("/")
     # API Key из AdsPower (Settings → API). Пусто — если проверка выключена.
     ADSPOWER_API_KEY = os.environ.get("ADSPOWER_API_KEY", "")
     # Куки какого домена забирать из профиля. Пусто — забирать все.

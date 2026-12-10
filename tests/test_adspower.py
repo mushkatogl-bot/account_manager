@@ -262,6 +262,42 @@ def test_cookie_route_saves_cookies():
     print("OK: кнопка сайта сохраняет cookies и id профиля")
 
 
+def test_disabled_without_url():
+    """Без ADSPOWER_API_URL ничего не дёргаем: кнопка говорит «не настроено»."""
+    with app.app_context():
+        account = _add_account(
+            "off@test.de", sold=True, sold_price=10, for_sale=False
+        )
+        _add_delivered(account, datetime(2026, 1, 1, 12, 0), "off")
+        db.session.commit()
+        account_id = account.id
+
+    client = app.test_client()
+    client.post(
+        "/login",
+        data={"username": "admin", "password": "Pass79461355!"},
+        follow_redirects=False,
+    )
+
+    previous = app.config["ADSPOWER_API_URL"]
+    app.config["ADSPOWER_API_URL"] = ""
+    try:
+        with mock.patch.object(adspower.requests, "request") as request:
+            response = client.post(f"/account/{account_id}/cookies/adspower")
+        assert response.status_code == 503, response.data
+        assert response.get_json()["ok"] is False
+        request.assert_not_called()
+
+        with app.app_context():
+            assert shop.delete_sold_adspower_profiles(
+                now=datetime(2026, 12, 10, 12, 0)
+            ) == 0
+    finally:
+        app.config["ADSPOWER_API_URL"] = previous
+
+    print("OK: без адреса API интеграция молчит и просит настройки")
+
+
 if __name__ == "__main__":
     try:
         test_pull_cookies()
@@ -269,6 +305,7 @@ if __name__ == "__main__":
         test_cleanup_after_sale()
         test_cleanup_retries_when_ads_offline()
         test_cookie_route_saves_cookies()
+        test_disabled_without_url()
         print("Все тесты AdsPower прошли")
     finally:
         with app.app_context():
