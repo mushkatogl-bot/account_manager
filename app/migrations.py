@@ -19,6 +19,9 @@ from sqlalchemy import inspect, text
 MISSING_COLUMNS = [
     ("shop_orders", "pay_link", "VARCHAR(255)"),
     ("shop_settings", "emoji_icons", "TEXT"),
+    ("accounts", "adspower_profile_id", "VARCHAR(64)"),
+    ("accounts", "adspower_cookies_at", "TIMESTAMP"),
+    ("accounts", "adspower_deleted_at", "TIMESTAMP"),
 ]
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from datetime import datetime, timedelta
 
 from flask import current_app
@@ -10,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app import xrocket
-from app.models import Account, ShopOrder, ShopSetting, ShopWebhookEvent
+from app.models import Account, Log, ShopOrder, ShopSetting, ShopWebhookEvent
 
 # Как глубоко в прошлое заглядывать при сверке заказов с xRocket.
 RECONCILE_WINDOW_DAYS = 14
@@ -303,3 +304,139 @@ def pending_deliveries():
         select(ShopOrder).where(ShopOrder.status.in_([ShopOrder.PAID, ShopOrder.FAILED]))
         .order_by(ShopOrder.id)
     ).all()
+
+
+# ============================================================
+# ADSPOWER: УДАЛЕНИЕ ПРОФИЛЯ ПОСЛЕ ПРОДАЖИ
+# ============================================================
+# Повторные попытки при недоступном AdsPower не чаще раза в 5 минут,
+# чтобы не забивать журнал и не дёргать API каждые 15 секунд.
+_ads_retry_after = 0.0
+_ads_warned = set()
+
+
+def _ads_warn(key, message):
+    if key in _ads_warned:
+        return False
+    _ads_warned.add(key)
+    current_app.logger.warning("AdsPower: %s", message)
+    return True
+
+
+def delete_sold_adspower_profiles(now=None):
+    """Удаляет профили AdsPower через час после выдачи заказа.
+
+    Вызывается из цикла воркера. Возвращает количество обработанных
+    аккаунтов. Сетевые ошибки не роняют бота: попытка повторится позже.
+    """
+    global _ads_retry_after
+
+    from app import adspower
+
+    if not adspower.configured():
+        return 0
+
+    moment = time.monotonic()
+    if moment < _ads_retry_after:
+        return 0
+
+    current = now or datetime.utcnow()
+    minutes = int(current_app.config.get("ADSPOWER_DELETE_AFTER_MINUTES", 60) or 60)
+    cutoff = current - timedelta(minutes=max(0, minutes))
+
+    rows = db.session.execute(
+        select(ShopOrder, Account)
+        .join(Account, ShopOrder.account_id == Account.id)
+        .where(
+            ShopOrder.status == ShopOrder.DELIVERED,
+            ShopOrder.delivered_at.is_not(None),
+            ShopOrder.delivered_at <= cutoff,
+            Account.adspower_deleted_at.is_(None),
+        )
+        .order_by(ShopOrder.delivered_at.asc())
+        .limit(50)
+    ).all()
+    if not rows:
+        return 0
+
+    # Один аккаунт мог попасть в выборку несколько раз (повторная выдача) —
+    # удаляем профиль ровно один раз.
+    accounts = {}
+    for _order, account in rows:
+        accounts.setdefault(account.id, account)
+
+    by_email = {a.email: a for a in accounts.values() if a.email}
+    if not by_email:
+        return 0
+
+    try:
+        result = adspower.delete_profiles_for_emails(list(by_email))
+    except adspower.AdsPowerError as error:
+        _ads_retry_after = moment + 300
+        _ads_warn("offline", str(error))
+        db.session.rollback()
+        return 0
+
+    done = 0
+    logged = False
+    for email in result.deleted:
+        account = by_email.get(email)
+        if account is None:
+            continue
+        account.adspower_deleted_at = current
+        account.adspower_profile_id = None
+        db.session.add(Log(
+            user_id=None,
+            username="system",
+            action="adspower_profile_deleted",
+            target=email,
+            details="профиль удалён через час после продажи",
+        ))
+        done += 1
+
+    for email in result.missing:
+        account = by_email.get(email)
+        if account is None:
+            continue
+        # Профиля уже нет (удалён вручную/раньше) — повторять бессмысленно.
+        account.adspower_deleted_at = current
+        db.session.add(Log(
+            user_id=None,
+            username="system",
+            action="adspower_profile_missing",
+            target=email,
+            details="профиль не найден — считаю удалённым",
+        ))
+        _ads_warn(("missing", email), f"профиль {email} не найден; считаю удалённым")
+        done += 1
+
+    for email in result.ambiguous:
+        if _ads_warn(
+            ("ambiguous", email),
+            f"несколько профилей с именем {email} — удаление отложено",
+        ):
+            db.session.add(Log(
+                user_id=None,
+                username="system",
+                action="adspower_profile_failed",
+                target=email,
+                details="несколько профилей с таким именем — удаление отложено",
+            ))
+            logged = True
+
+    for email, reason in result.failed:
+        if _ads_warn(("failed", email, reason),
+                     f"не удалось удалить профиль {email}: {reason}"):
+            db.session.add(Log(
+                user_id=None,
+                username="system",
+                action="adspower_profile_failed",
+                target=email,
+                details=f"профиль не удалён: {reason}"[:500],
+            ))
+            logged = True
+        _ads_retry_after = moment + 300
+
+    if done or logged:
+        db.session.commit()
+    return done

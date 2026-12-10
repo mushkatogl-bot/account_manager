@@ -36,6 +36,7 @@ from app.shop import (
     active_order,
     cancel_reservation,
     create_order,
+    delete_sold_adspower_profiles,
     ensure_invoice,
     expire_stale_orders,
     file_for_order,
@@ -1073,6 +1074,10 @@ def run(poll_seconds=3, idle_sleep=15):
                 # webhook мог не дойти — сверяемся с xRocket напрямую
                 reconcile_orders()
             deliver_pending()
+            try:
+                delete_sold_adspower_profiles()
+            except Exception:  # noqa: BLE001 — уборка профилей не должна ронять бота
+                current_app.logger.exception("AdsPower cleanup failed")
             updates = _api("getUpdates", json={
                 "offset": offset, "timeout": poll_seconds,
                 "allowed_updates": ["message", "callback_query"],

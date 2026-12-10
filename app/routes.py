@@ -1,4 +1,4 @@
-from flask import Blueprint, render_template, request, redirect, url_for, flash, Response, session, abort
+from flask import Blueprint, render_template, request, redirect, url_for, flash, Response, session, abort, current_app, jsonify
 from io import BytesIO
 from secrets import compare_digest, token_urlsafe
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -680,6 +680,15 @@ def account_json(acc_id):
         "sold_date": a.sold_date.strftime("%Y-%m-%d %H:%M") if a.sold_date else "",
         "has_cookies": bool(a.cookies_text),
         "cookies_text": a.cookies_text or "",
+        "adspower_profile_id": a.adspower_profile_id or "",
+        "adspower_cookies_at": (
+            a.adspower_cookies_at.strftime("%d.%m.%Y %H:%M")
+            if a.adspower_cookies_at else ""
+        ),
+        "adspower_deleted_at": (
+            a.adspower_deleted_at.strftime("%d.%m.%Y %H:%M")
+            if a.adspower_deleted_at else ""
+        ),
         "is_on_pc": a.is_on_pc,
         "payment_sent": a.payment_sent,
         "payment_amount": a.payment_amount if a.payment_amount is not None else "",
@@ -892,6 +901,60 @@ def cookies_download(acc_id):
         full_text,
         mimetype="text/plain",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+# ============================================================
+# КУКИ: ЗАГРУЗИТЬ ИЗ ADSPOWER
+# ============================================================
+@bp.route("/account/<int:acc_id>/cookies/adspower", methods=["POST"])
+@login_required
+def cookies_from_adspower(acc_id):
+    """Берёт cookies профиля AdsPower (имя профиля = email) и сохраняет их."""
+    a = Account.query.get_or_404(acc_id)
+
+    is_admin = (current_user.role == "admin")
+    is_owner = (a.created_by == current_user.id)
+    if not is_owner and not (is_admin or current_user.can_edit_others):
+        return jsonify(ok=False, error="Нет прав менять куки этого аккаунта"), 403
+
+    from app import adspower
+
+    try:
+        pulled = adspower.pull_cookies(a.email)
+    except adspower.AdsPowerNotConfigured as error:
+        return jsonify(ok=False, error=str(error)), 503
+    except adspower.ProfileNotFound as error:
+        return jsonify(ok=False, error=str(error)), 404
+    except adspower.AdsPowerError as error:
+        current_app.logger.warning(
+            "AdsPower cookies %s failed: %s", a.email, error
+        )
+        return jsonify(ok=False, error=str(error)), 502
+
+    a.cookies_text = pulled.text
+    a.adspower_profile_id = pulled.profile_id
+    a.adspower_cookies_at = datetime.utcnow()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="adspower_cookies",
+        target=a.email,
+        details=(
+            f"профиль {pulled.profile_id}; cookies: {pulled.count} "
+            f"из {pulled.total}"
+        ),
+    ))
+    db.session.commit()
+
+    return jsonify(
+        ok=True,
+        cookies=pulled.text,
+        count=pulled.count,
+        total=pulled.total,
+        profile_id=pulled.profile_id,
+        synced_at=a.adspower_cookies_at.strftime("%d.%m.%Y %H:%M"),
     )
 
 

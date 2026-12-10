@@ -54,6 +54,13 @@ class Account(db.Model):
     # --- Куки ---
     cookies_text = db.Column(db.Text, nullable=True)
 
+    # --- AdsPower / Ads Browser ---
+    # Имя профиля в AdsPower = email аккаунта. Здесь кэшируем id профиля,
+    # время последней выгрузки куки и факт удаления после продажи.
+    adspower_profile_id = db.Column(db.String(64), nullable=True)
+    adspower_cookies_at = db.Column(db.DateTime, nullable=True)
+    adspower_deleted_at = db.Column(db.DateTime, nullable=True)
+
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма
     support_text = db.Column(db.Text, nullable=True)            # текст письма

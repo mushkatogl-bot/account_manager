@@ -30,3 +30,21 @@ class Config:
     TELEGRAM_CHANNEL_URL = os.environ.get("TELEGRAM_CHANNEL_URL", "https://t.me/KASelfregs_TOP_Only")
     # Публичный базовый URL сайта — для callback и deep-link'ов бота.
     PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")
+
+    # --- AdsPower / Ads Browser (Local API) ---
+    # Адрес локального API. Если Ads Browser запущен на сервере рядом с
+    # сайтом — http://127.0.0.1:50325. Если на другом компьютере, сюда
+    # нужно положить доступный с сервера адрес (туннель/проброс порта).
+    ADSPOWER_API_URL = os.environ.get(
+        "ADSPOWER_API_URL", "http://127.0.0.1:50325"
+    ).rstrip("/")
+    # API Key из AdsPower (Settings → API). Пусто — если проверка выключена.
+    ADSPOWER_API_KEY = os.environ.get("ADSPOWER_API_KEY", "")
+    # Куки какого домена забирать из профиля. Пусто — забирать все.
+    ADSPOWER_COOKIE_DOMAIN = os.environ.get(
+        "ADSPOWER_COOKIE_DOMAIN", "kleinanzeigen.de"
+    )
+    # Через сколько минут после выдачи заказа удалять профиль AdsPower.
+    ADSPOWER_DELETE_AFTER_MINUTES = int(
+        os.environ.get("ADSPOWER_DELETE_AFTER_MINUTES", "60")
+    )
