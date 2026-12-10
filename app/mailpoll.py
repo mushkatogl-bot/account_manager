@@ -414,10 +414,28 @@ def apply_to_account(message):
     return change
 
 
-def mark_notified(message):
-    """Помечает, что уведомление отправлено (не трогая «прочитано»)."""
-    message.is_notified = True
-    db.session.commit()
+def clean_cookie_text(text, domain="kleinanzeigen.de"):
+    """Оставляет в JSON-массиве cookies только домены площадки.
+
+    В старых выгрузках лежало «всё подряд»: taboola, google, рекламные сети.
+    На вход они не влияют, но раздувают файл в разы.
+    """
+    try:
+        data = json.loads(text or "")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+
+    wanted = (domain or "").strip().lower()
+    if not wanted:
+        return data
+
+    kept = [
+        item for item in data
+        if isinstance(item, dict) and wanted in str(item.get("domain") or "").lower()
+    ]
+    return kept or data
 
 
 def unread_count():

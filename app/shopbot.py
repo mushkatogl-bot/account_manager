@@ -1073,6 +1073,13 @@ poll_mail.last = 0.0
 _mail_send_failures = {}
 
 
+def _mail_time(message):
+    """Дата и время письма для сообщения в Telegram."""
+    if not message.received_at:
+        return ""
+    return message.received_at.strftime("%d.%m.%Y %H:%M")
+
+
 def notify_mail():
     """Новые письма — владельцу аккаунта (или общий чат), через почтовый бот."""
     if not current_app.config.get("MAIL_NOTIFY_TELEGRAM", True):
@@ -1084,6 +1091,8 @@ def notify_mail():
         account = db.session.get(Account, message.account_id)
         email = account.email if account else "?"
         subject = html.escape(message.subject or "(без темы)")
+        when = _mail_time(message)
+        when_line = f"\n🕒 {when}" if when else ""
 
         chat, owner_name = mailpoll.owner_chat_for(message)
         if not chat:
@@ -1109,6 +1118,7 @@ def notify_mail():
             if nick:
                 text += f"\nНик: {html.escape(nick)}"
             text += f"\nПочта: <code>{html.escape(email)}</code>"
+            text += when_line
             if message.ad_id:
                 text += f"\n№ <code>{html.escape(message.ad_id)}</code>"
                 text += (
@@ -1124,6 +1134,7 @@ def notify_mail():
                 f"<code>{html.escape(email)}</code>\n"
                 f"{subject}\n"
                 f"<i>{stage}</i>"
+                f"{when_line}"
             )
             if len(links) > 1:
                 text += f"\n\nСсылок: {len(links)}"
@@ -1135,7 +1146,8 @@ def notify_mail():
             text = (
                 "📬 <b>ТП получил обращение</b>\n"
                 f"<code>{html.escape(email)}</code>\n"
-                f"{subject}\n"
+                f"{subject}"
+                f"{when_line}\n"
                 "<i>Галка «письмо отправлено» поставлена автоматически.</i>"
             )
 
@@ -1149,6 +1161,7 @@ def notify_mail():
                 "🗑 <b>Кляз удалил объявление</b>\n"
                 f"<code>{html.escape(email)}</code>\n"
                 f"{subject}"
+                f"{when_line}"
             )
             if numbers:
                 text += "\nНомера для обращения: " + ", ".join(
@@ -1160,6 +1173,7 @@ def notify_mail():
                 "🚫 <b>Кляз заблокировал аккаунт</b>\n"
                 f"<code>{html.escape(email)}</code>\n"
                 f"{subject}"
+                f"{when_line}"
             )
         else:
             outcome = message.support_outcome or ""
@@ -1174,7 +1188,8 @@ def notify_mail():
             text = (
                 f"{head}\n"
                 f"<code>{html.escape(email)}</code>\n"
-                f"Тема: {subject}\n"
+                f"Тема: {subject}"
+                f"{when_line}\n"
                 f"{html.escape((message.snippet or '')[:300])}"
             )
 
