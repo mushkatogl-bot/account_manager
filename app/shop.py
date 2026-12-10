@@ -271,6 +271,9 @@ def _mark_paid(order):
         # Статус не меняем: продажа — это флаг sold, а статус описывает
         # реальное состояние аккаунта (он может быть и ALL gesperrt).
         account.sold_date = order.paid_at or datetime.utcnow()
+        # Прокси после продажи больше не нужна — списываем навсегда.
+        from app import proxies
+        proxies.release_for_sale(account)
 
 
 def file_for_order(order):
@@ -365,10 +368,15 @@ def delete_sold_adspower_profiles(now=None):
     for _order, account in rows:
         accounts.setdefault(account.id, account)
 
+    # Проданные аккаунты освобождают прокси навсегда (если ещё не сделали).
+    from app import proxies as proxy_pool
+    for account in accounts.values():
+        if account.sold:
+            proxy_pool.release_for_sale(account)
+
     by_email = {a.email: a for a in accounts.values() if a.email}
     if not by_email:
         return 0
-
     try:
         result = adspower.delete_profiles_for_emails(list(by_email))
     except adspower.AdsPowerError as error:

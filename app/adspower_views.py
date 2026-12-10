@@ -1,0 +1,378 @@
+"""Кнопки AdsPower: пул прокси, создание/снапшот/воссоздание профилей."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
+
+from app import adspower, adspower_profiles, db, proxies
+from app.models import Account, Log, Proxy
+
+bp = Blueprint("adspower_views", __name__)
+
+
+# ============================================================
+# ПРАВА
+# ============================================================
+def _can_manage(account):
+    if account.created_by == current_user.id:
+        return True
+    return current_user.role == "admin" or bool(current_user.can_edit_others)
+
+
+def _get_account(acc_id):
+    account = db.session.get(Account, acc_id)
+    if account is None:
+        return None, (jsonify(ok=False, error="Аккаунт не найден"), 404)
+    if not _can_manage(account):
+        return None, (jsonify(ok=False, error="Нет прав на этот аккаунт"), 403)
+    return account, None
+
+
+def _error(message, status=400):
+    return jsonify(ok=False, error=message), status
+
+
+def _profile_error(error, status=502):
+    """AdsPowerError/ProfileError -> ответ с понятным текстом."""
+    return jsonify(ok=False, error=str(error)), status
+
+
+# ============================================================
+# СОСТОЯНИЕ ПРОФИЛЯ ДЛЯ МОДАЛКИ
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/info")
+@login_required
+def info(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    snapshot = account.adspower_snapshot_data or {}
+    proxy = account.proxy_record
+
+    return jsonify(
+        ok=True,
+        configured=adspower.configured(),
+        profile_id=account.adspower_profile_id,
+        is_on_pc=bool(account.is_on_pc),
+        created_at=_fmt(account.adspower_created_at),
+        deleted_at=_fmt(account.adspower_deleted_at),
+        cookies_at=_fmt(account.adspower_cookies_at),
+        can_recreate=account.can_recreate_profile,
+        snapshot_at=snapshot.get("snapshot_at") and _iso(snapshot.get("snapshot_at")),
+        proxy={
+            "address": proxy.address if proxy else "",
+            "status": proxy.status if proxy else "",
+            "username": proxy.username if proxy else "",
+            "one_line": proxy.one_line if proxy else "",
+            "stats_url": (proxy.stats_url if proxy else "") or "",
+        },
+        snapshot_proxy=(snapshot.get("proxy") or {}).get("proxy_host") or "",
+        snapshot_username=snapshot.get("username") or "",
+        snapshot_group=snapshot.get("group_name") or "",
+        free_proxies=proxies.free_count(),
+    )
+
+
+def _fmt(value):
+    return value.strftime("%d.%m.%Y %H:%M") if value else ""
+
+
+def _iso(value):
+    try:
+        return datetime.fromisoformat(str(value)).strftime("%d.%m.%Y %H:%M")
+    except (TypeError, ValueError):
+        return str(value or "")
+
+
+# ============================================================
+# СОЗДАТЬ ПРОФИЛЬ
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/create", methods=["POST"])
+@login_required
+def create(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    try:
+        profile_id = adspower_profiles.create_for_account(account)
+    except adspower.AdsPowerNotConfigured as problem:
+        return _error(str(problem), 503)
+    except adspower_profiles.ProfileError as problem:
+        return _error(str(problem), 400)
+    except adspower.ProfileNotFound as problem:
+        return _error(str(problem), 404)
+    except adspower.AdsPowerError as problem:
+        current_app.logger.warning("AdsPower create %s: %s", account.email, problem)
+        return _profile_error(problem)
+
+    return jsonify(ok=True, profile_id=profile_id, is_on_pc=True)
+
+
+# ============================================================
+# СНЯТЬ СНАПШОТ И УДАЛИТЬ ПРОФИЛЬ
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/snapshot-delete", methods=["POST"])
+@login_required
+def snapshot_delete(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    try:
+        snapshot = adspower_profiles.snapshot_and_delete(account)
+    except adspower_profiles.ProfileError as problem:
+        return _error(str(problem), 502)
+    except adspower.AdsPowerError as problem:
+        return _profile_error(problem)
+
+    return jsonify(
+        ok=True,
+        cookies=len(snapshot.get("cookies") or []),
+        proxy=(snapshot.get("proxy") or {}).get("proxy_host") or "",
+        can_recreate=account.can_recreate_profile,
+    )
+
+
+# ============================================================
+# ВОССОЗДАТЬ ПРОФИЛЬ
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/recreate", methods=["POST"])
+@login_required
+def recreate(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    try:
+        profile_id = adspower_profiles.recreate_for_account(account)
+    except adspower.AdsPowerNotConfigured as problem:
+        return _error(str(problem), 503)
+    except adspower_profiles.ProfileError as problem:
+        return _error(str(problem), 400)
+    except adspower.AdsPowerError as problem:
+        return _profile_error(problem)
+
+    return jsonify(ok=True, profile_id=profile_id, is_on_pc=True)
+
+
+# ============================================================
+# ОБНОВИТЬ КУКИ
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/pull", methods=["POST"])
+@login_required
+def pull(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    try:
+        pulled = adspower_profiles.pull_cookies(account)
+    except adspower_profiles.ProfileError as problem:
+        return _error(str(problem), 400)
+    except adspower.ProfileNotFound as problem:
+        return _error(str(problem), 404)
+    except adspower.AdsPowerError as problem:
+        return _profile_error(problem)
+
+    return jsonify(
+        ok=True,
+        cookies=pulled.text,
+        count=pulled.count,
+        total=pulled.total,
+        profile_id=pulled.profile_id,
+        synced_at=account.adspower_cookies_at.strftime("%d.%m.%Y %H:%M"),
+    )
+
+
+# ============================================================
+# МАССОВЫЕ ДЕЙСТВИЯ
+# ============================================================
+@bp.route("/accounts/bulk/adspower", methods=["POST"])
+@login_required
+def bulk():
+    action = ""
+    ids = []
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        action = str(data.get("action") or "").strip()
+        ids = data.get("ids") or []
+    else:
+        action = (request.form.get("action") or "").strip()
+        ids = request.form.getlist("ids")
+
+    results = []
+    for raw_id in ids:
+        try:
+            acc_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        account = db.session.get(Account, acc_id)
+        if account is None or not _can_manage(account):
+            results.append({"id": acc_id, "ok": False, "error": "нет доступа"})
+            continue
+        result = _bulk_one(action, account)
+        result["id"] = acc_id
+        result["email"] = account.email
+        results.append(result)
+
+    done = sum(1 for item in results if item.get("ok"))
+    return jsonify(ok=True, done=done, total=len(results), results=results)
+
+
+def _bulk_one(action, account):
+    try:
+        if action == "create":
+            adspower_profiles.create_for_account(account)
+            return {"ok": True}
+        if action == "pull":
+            adspower_profiles.pull_cookies(account)
+            return {"ok": True}
+        if action == "snapshot-delete":
+            adspower_profiles.snapshot_and_delete(account)
+            return {"ok": True}
+    except (adspower_profiles.ProfileError, adspower.AdsPowerError) as problem:
+        db.session.rollback()
+        return {"ok": False, "error": str(problem)[:200]}
+    return {"ok": False, "error": "неизвестное действие"}
+
+
+# ============================================================
+# ПУЛ ПРОКСИ
+# ============================================================
+def _admin_only():
+    return current_user.role == "admin"
+
+
+@bp.route("/proxies", methods=["GET", "POST"])
+@login_required
+def proxy_pool():
+    if not _admin_only():
+        return redirect(url_for("routes.index"))
+
+    message = None
+    errors = []
+    if request.method == "POST":
+        text = request.form.get("lines", "")
+        added, skipped, bad = proxies.import_text(text)
+        message = f"Добавлено: {added}"
+        if skipped:
+            message += f", уже были: {skipped}"
+        if bad:
+            errors = bad[:10]
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="proxies_import",
+            target="pool",
+            details=f"добавлено {added}, дублей {skipped}, ошибок {len(bad)}",
+        ))
+        db.session.commit()
+
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = 100
+    total = proxies.total_count()
+    rows = (
+        Proxy.query.order_by(Proxy.id.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .all()
+    )
+    counts = proxies.stats()
+
+    return render_template(
+        "proxies.html",
+        rows=rows,
+        counts=counts,
+        total=total,
+        page=page,
+        pages=max(1, (total + per_page - 1) // per_page),
+        message=message,
+        errors=errors,
+    )
+
+
+@bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])
+@login_required
+def proxy_status(proxy_id):
+    if not _admin_only():
+        return jsonify(ok=False, error="нет доступа"), 403
+    proxy = db.session.get(Proxy, proxy_id)
+    if proxy is None:
+        return jsonify(ok=False, error="прокси не найдена"), 404
+    status = (request.form.get("status") or "").strip()
+    if status not in {"free", "dead"}:
+        return jsonify(ok=False, error="недопустимый статус"), 400
+    if proxy.status == "busy":
+        return jsonify(ok=False, error="прокси занята аккаунтом"), 400
+    proxy.status = status
+    db.session.commit()
+    return jsonify(ok=True, status=proxy.status)
+
+
+@bp.route("/proxies/<int:proxy_id>/delete", methods=["POST"])
+@login_required
+def proxy_delete(proxy_id):
+    if not _admin_only():
+        return jsonify(ok=False, error="нет доступа"), 403
+    proxy = db.session.get(Proxy, proxy_id)
+    if proxy is None:
+        return jsonify(ok=False, error="прокси не найдена"), 404
+    if proxy.status == "busy":
+        return jsonify(ok=False, error="прокси занята аккаунтом"), 400
+    db.session.delete(proxy)
+    db.session.commit()
+    return jsonify(ok=True)
+
+
+# ============================================================
+# ПЕРЕВОД СТАРЫХ ПРОФИЛЕЙ НА НОВУЮ СХЕМУ
+# ============================================================
+@bp.route("/adspower/migrate")
+@login_required
+def migrate_page():
+    if not _admin_only():
+        return redirect(url_for("routes.index"))
+
+    accounts = (
+        Account.query
+        .filter(db.or_(Account.adspower_profile_id.isnot(None), Account.is_on_pc.is_(True)))
+        .order_by(Account.id.asc())
+        .all()
+    )
+
+    profiles = {}
+    problem = None
+    if adspower.configured():
+        try:
+            profiles = {
+                str(item.get("name") or "").strip().casefold(): item
+                for item in adspower.list_profiles()
+            }
+        except adspower.AdsPowerError as error:
+            problem = str(error)
+
+    rows = []
+    for account in accounts:
+        profile = profiles.get((account.email or "").strip().casefold()) or {}
+        config = profile.get("user_proxy_config") or {}
+        rows.append({
+            "account": account,
+            "profile_id": account.adspower_profile_id or profile.get("profile_id") or "",
+            "found": bool(profile),
+            "proxy_host": config.get("proxy_host") or "",
+            "proxy_port": config.get("proxy_port") or "",
+            "cookies": bool(account.cookies_text),
+            "snapshot": account.can_recreate_profile,
+        })
+
+    return render_template(
+        "adspower_migrate.html",
+        rows=rows,
+        problem=problem,
+        configured=adspower.configured(),
+        free_proxies=proxies.free_count(),
+    )

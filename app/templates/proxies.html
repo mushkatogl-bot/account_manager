@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <h1 class="h4 m-0">Прокси для Ads Browser</h1>
+    <div class="d-flex gap-2 flex-wrap">
+        <span class="badge bg-success">свободно: {{ counts.get('free', 0) }}</span>
+        <span class="badge bg-primary">занято: {{ counts.get('busy', 0) }}</span>
+        <span class="badge bg-secondary">списано: {{ counts.get('used', 0) }}</span>
+        {% if counts.get('dead') %}<span class="badge bg-danger">мёртвых: {{ counts.get('dead') }}</span>{% endif %}
+    </div>
+</div>
+
+{% if message %}<div class="alert alert-success py-2">{{ message }}</div>{% endif %}
+{% if errors %}
+<div class="alert alert-warning py-2">
+    <div>Не разобраны строки ({{ errors|length }}):</div>
+    <ul class="mb-0 small">
+        {% for line in errors %}<li><code>{{ line }}</code></li>{% endfor %}
+    </ul>
+</div>
+{% endif %}
+
+<div class="card mb-4">
+    <div class="card-body">
+        <form method="post" action="{{ url_for('adspower_views.proxy_pool') }}">
+            <label class="form-label" for="proxy-lines">Вставьте прокси — по одной в строке</label>
+            <textarea class="form-control am-tight" id="proxy-lines" name="lines" rows="6"
+                      placeholder="http://user:pass@host:port[https://ip.bpproxy.at/r/...]
+host:port:user:pass
+socks5://user:pass@host:port"></textarea>
+            <div class="d-flex justify-content-between align-items-center mt-2">
+                <div class="form-text m-0">Формат ссылки в квадратных скобках — статистика, хранится для справки. Дубликаты пропускаются.</div>
+                <button type="submit" class="btn btn-success">Загрузить</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+        <tr>
+            <th style="width:60px;">#</th>
+            <th>Адрес</th>
+            <th>Тип</th>
+            <th>Логин</th>
+            <th>Статус</th>
+            <th>Аккаунт</th>
+            <th>Когда выдали</th>
+            <th style="width:170px;"></th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for p in rows %}
+        <tr>
+            <td class="text-muted">{{ p.id }}</td>
+            <td>
+                <code>{{ p.host }}:{{ p.port }}</code>
+                {% if p.stats_url %}
+                <a class="small ms-1" href="{{ p.stats_url }}" target="_blank" rel="noopener">статистика</a>
+                {% endif %}
+            </td>
+            <td><span class="badge bg-light text-dark border">{{ p.proxy_type }}</span></td>
+            <td class="small text-muted">{{ p.username or '—' }}</td>
+            <td>
+                {% if p.status == 'free' %}<span class="badge bg-success">свободна</span>
+                {% elif p.status == 'busy' %}<span class="badge bg-primary">занята</span>
+                {% elif p.status == 'used' %}<span class="badge bg-secondary">списана</span>
+                {% else %}<span class="badge bg-danger">мёртвая</span>{% endif %}
+            </td>
+            <td class="small">
+                {% if p.account %}{{ p.account.email }}{% else %}—{% endif %}
+            </td>
+            <td class="small text-muted">
+                {{ p.assigned_at.strftime('%d.%m.%Y %H:%M') if p.assigned_at else '—' }}
+            </td>
+            <td class="text-end">
+                <div class="btn-group btn-group-sm">
+                    {% if p.status == 'free' %}
+                    <button type="button" class="btn btn-outline-danger" onclick="setProxyStatus({{ p.id }}, 'dead')">Мёртвая</button>
+                    {% elif p.status == 'dead' %}
+                    <button type="button" class="btn btn-outline-success" onclick="setProxyStatus({{ p.id }}, 'free')">Вернуть</button>
+                    {% endif %}
+                    {% if p.status != 'busy' %}
+                    <button type="button" class="btn btn-outline-secondary" onclick="deleteProxy({{ p.id }})">Удалить</button>
+                    {% endif %}
+                </div>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="8" class="text-center text-muted py-4">Пул пуст — загрузите прокси выше.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+{% if pages > 1 %}
+<nav aria-label="Страницы">
+    <ul class="pagination pagination-sm">
+        {% for n in range(1, pages + 1) %}
+        <li class="page-item {% if n == page %}active{% endif %}">
+            <a class="page-link" href="{{ url_for('adspower_views.proxy_pool', page=n) }}">{{ n }}</a>
+        </li>
+        {% endfor %}
+    </ul>
+</nav>
+{% endif %}
+
+<script>
+async function setProxyStatus(id, status) {
+    const res = await fetch(`/proxies/${id}/status`, {
+        method: "POST",
+        headers: {"Content-Type": "application/x-www-form-urlencoded"},
+        body: `status=${encodeURIComponent(status)}`,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось изменить статус"); return; }
+    location.reload();
+}
+
+async function deleteProxy(id) {
+    if (!confirm("Удалить прокси из пула? Если она была выдана аккаунту — сначала снимите профиль.")) return;
+    const res = await fetch(`/proxies/${id}/delete`, {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось удалить"); return; }
+    location.reload();
+}
+</script>
+{% endblock %}

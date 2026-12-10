@@ -1,0 +1,282 @@
+"""Связка аккаунта сайта с профилем AdsPower.
+
+Одна точка входа для кнопок «Создать профиль», «Собрать и удалить»,
+«Воссоздать профиль»: и сайт, и бот ходят сюда, чтобы логика не
+разъезжалась.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+from flask import current_app
+
+from app import adspower, db, proxies
+from app.models import Account, Log
+
+
+class ProfileError(RuntimeError):
+    """Понятная ошибка для показа в интерфейсе."""
+
+
+def _platform():
+    return current_app.config.get("ADSPOWER_PLATFORM") or adspower.DEFAULT_PLATFORM
+
+
+def _group():
+    name = (current_app.config.get("ADSPOWER_GROUP_NAME") or "").strip()
+    if not name:
+        return None
+    return adspower.group_id_by_name(name)
+
+
+def _config_from_snapshot(snapshot):
+    """user_proxy_config из снапшота (на случай, если пул уже не тот)."""
+    proxy = (snapshot or {}).get("proxy") or {}
+    if not proxy.get("proxy_host"):
+        return None
+    config = {
+        "proxy_soft": proxy.get("proxy_soft") or "other",
+        "proxy_type": proxy.get("proxy_type") or "http",
+        "proxy_host": proxy.get("proxy_host"),
+        "proxy_port": str(proxy.get("proxy_port") or ""),
+    }
+    if proxy.get("proxy_user"):
+        config["proxy_user"] = proxy["proxy_user"]
+    if proxy.get("proxy_password"):
+        config["proxy_password"] = proxy["proxy_password"]
+    return config
+
+
+def _log(action, account, details):
+    db.session.add(Log(
+        user_id=None,
+        username="system",
+        action=action,
+        target=account.email,
+        details=(details or "")[:500],
+    ))
+
+
+def build_snapshot(profile, *, fingerprint=None, cookies=None):
+    """Снапшот профиля: всё, что нужно, чтобы собрать его заново."""
+    profile = profile or {}
+    proxy = dict(profile.get("user_proxy_config") or {})
+    return {
+        "profile_id": str(profile.get("profile_id") or ""),
+        "profile_name": str(profile.get("name") or ""),
+        "group_id": str(profile.get("group_id") or ""),
+        "group_name": str(profile.get("group_name") or ""),
+        "platform": str(profile.get("platform") or _platform()),
+        "username": str(profile.get("username") or ""),
+        "password": str(profile.get("password") or ""),
+        "fakey": str(profile.get("fakey") or ""),
+        "remark": str(profile.get("remark") or ""),
+        "proxy": proxy,
+        "cookies": list(cookies or []),
+        "fingerprint": fingerprint or {},
+        "created_at": str(profile.get("created_time") or ""),
+        "snapshot_at": datetime.utcnow().isoformat(timespec="seconds"),
+    }
+
+
+def create_for_account(account, actor=None):
+    """Создаёт профиль под аккаунт и занимает прокси из пула.
+
+    Возвращает profile_id. Бросает ProfileError с текстом для человека.
+    """
+    if not adspower.configured():
+        raise ProfileError(
+            "Ads Browser не настроен: задайте ADSPOWER_API_URL в окружении сервера"
+        )
+    if not (account.email or "").strip():
+        raise ProfileError("У аккаунта не заполнен email")
+    if account.adspower_profile_id:
+        raise ProfileError(
+            f"У аккаунта уже есть профиль {account.adspower_profile_id}"
+        )
+
+    try:
+        adspower.find_profile(account.email)
+    except adspower.ProfileNotFound:
+        pass
+    else:
+        raise ProfileError(
+            f"В Ads Browser уже есть профиль с именем {account.email} — "
+            "сначала разберитесь с ним, чтобы не было дубля"
+        )
+
+    proxy = proxies.take_free(account)
+    if proxy is None:
+        raise ProfileError(
+            "В пуле не осталось свободных прокси — загрузите новые"
+        )
+
+    fingerprint = adspower.build_fingerprint()
+    try:
+        profile_id = adspower.create_profile(
+            name=account.email,
+            proxy_config=proxy.to_config(),
+            username=account.email,
+            password=account.account_password,
+            fingerprint=fingerprint,
+            group_id=_group(),
+            platform=_platform(),
+        )
+    except Exception:
+        # Профиль не создался — прокси возвращаем в пул.
+        proxy.status = "free"
+        proxy.account_id = None
+        proxy.assigned_at = None
+        db.session.commit()
+        raise
+
+    account.adspower_profile_id = profile_id
+    account.adspower_created_at = datetime.utcnow()
+    account.adspower_deleted_at = None
+    account.adspower_group_id = _group() or ""
+    account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
+    account.is_on_pc = True
+
+    _log("adspower_profile_created", account,
+         f"профиль {profile_id}; прокси {proxy.address}")
+    db.session.commit()
+    return profile_id
+
+
+def snapshot_and_delete(account, *, actor=None):
+    """Снимает снапшот и удаляет профиль.
+
+    Если профиль уже удалён в AdsPower — всё равно сохраняем то, что знаем
+    (прокси и логин), чтобы аккаунт можно было воссоздать.
+    """
+    profile_id = (account.adspower_profile_id or "").strip()
+    profile = None
+    cookies = []
+
+    if profile_id:
+        try:
+            profile = adspower.profile_by_id(profile_id)
+        except adspower.AdsPowerError as error:
+            raise ProfileError(f"Не удалось прочитать профиль: {error}") from error
+
+        if profile is not None:
+            try:
+                cookies = adspower.filter_by_domain(adspower.cookies_of(profile_id))
+            except adspower.AdsPowerError:
+                cookies = []
+
+    fingerprint = {}
+    if account.adspower_fingerprint:
+        try:
+            fingerprint = json.loads(account.adspower_fingerprint) or {}
+        except (TypeError, ValueError):
+            fingerprint = {}
+
+    snapshot = build_snapshot(
+        profile or {
+            "profile_id": profile_id,
+            "name": account.email,
+            "username": account.email,
+            "password": account.account_password,
+            "platform": _platform(),
+        },
+        fingerprint=fingerprint,
+        cookies=cookies,
+    )
+
+    # Прокси у нас в базе точнее, чем в ответе API: сохраняем её конфиг.
+    proxy = account.proxy_record
+    if proxy is not None:
+        snapshot["proxy"] = proxy.to_config()
+        snapshot["proxy_stats_url"] = proxy.stats_url
+
+    account.adspower_snapshot = json.dumps(snapshot, ensure_ascii=False)
+
+    if cookies:
+        account.cookies_text = json.dumps(cookies, ensure_ascii=False, indent=2)
+        account.adspower_cookies_at = datetime.utcnow()
+
+    if profile_id:
+        try:
+            adspower.delete_profile(profile_id)
+        except adspower.AdsPowerError as error:
+            raise ProfileError(f"Не удалось удалить профиль: {error}") from error
+
+    account.adspower_profile_id = None
+    account.adspower_deleted_at = datetime.utcnow()
+    account.is_on_pc = False
+
+    _log("adspower_profile_snapshotted", account,
+         f"снапшот профиля {profile_id or '—'}; cookies: {len(cookies)}")
+    db.session.commit()
+    return snapshot
+
+
+def recreate_for_account(account, actor=None):
+    """Создаёт профиль заново по снапшоту: та же прокси, логин, cookies."""
+    if not adspower.configured():
+        raise ProfileError("Ads Browser не настроен")
+    if account.adspower_profile_id:
+        raise ProfileError("У аккаунта уже есть профиль")
+
+    snapshot = account.adspower_snapshot_data
+    if not snapshot:
+        raise ProfileError("Нет снапшота — восстанавливать нечего")
+
+    try:
+        adspower.find_profile(account.email)
+    except adspower.ProfileNotFound:
+        pass
+    else:
+        raise ProfileError(
+            f"В Ads Browser уже есть профиль с именем {account.email}"
+        )
+
+    config = None
+    proxy = account.proxy_record
+    if proxy is not None:
+        config = proxy.to_config()
+    if not config:
+        config = _config_from_snapshot(snapshot)
+    if not config:
+        raise ProfileError("В снапшоте нет прокси — воссоздать нельзя")
+
+    fingerprint = snapshot.get("fingerprint") or adspower.build_fingerprint()
+
+    profile_id = adspower.create_profile(
+        name=account.email,
+        proxy_config=config,
+        username=snapshot.get("username") or account.email,
+        password=snapshot.get("password") or account.account_password,
+        fakey=snapshot.get("fakey") or "",
+        fingerprint=fingerprint,
+        cookies=snapshot.get("cookies") or None,
+        group_id=snapshot.get("group_id") or _group(),
+        platform=snapshot.get("platform") or _platform(),
+    )
+
+    account.adspower_profile_id = profile_id
+    account.adspower_created_at = datetime.utcnow()
+    account.adspower_deleted_at = None
+    account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
+    account.is_on_pc = True
+
+    _log("adspower_profile_recreated", account,
+         f"новый профиль {profile_id} по снапшоту")
+    db.session.commit()
+    return profile_id
+
+
+def pull_cookies(account, actor=None):
+    """Обновляет cookies аккаунта из живого профиля."""
+    if not account.adspower_profile_id:
+        raise ProfileError("Профиля нет — сначала создайте его")
+    pulled = adspower.pull_cookies(account.email)
+    account.cookies_text = pulled.text
+    account.adspower_profile_id = pulled.profile_id
+    account.adspower_cookies_at = datetime.utcnow()
+    _log("adspower_cookies", account,
+         f"cookies: {pulled.count} из {pulled.total}")
+    db.session.commit()
+    return pulled

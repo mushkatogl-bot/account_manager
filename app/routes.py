@@ -689,6 +689,7 @@ def account_json(acc_id):
             a.adspower_deleted_at.strftime("%d.%m.%Y %H:%M")
             if a.adspower_deleted_at else ""
         ),
+        "adspower_can_recreate": a.can_recreate_profile,
         "is_on_pc": a.is_on_pc,
         "payment_sent": a.payment_sent,
         "payment_amount": a.payment_amount if a.payment_amount is not None else "",
@@ -1286,7 +1287,25 @@ def ticket_add(acc_id):
     db.session.add(t)
     db.session.commit()
 
-    return {"ok": True, "id": t.id}
+    result = {"ok": True, "id": t.id}
+
+    # Письмо в ТП: собираем данные профиля и удаляем его из Ads Browser.
+    if (outcome == "pending"
+            and request.form.get("remove_profile") == "on"
+            and a.adspower_profile_id):
+        from app import adspower_profiles
+        try:
+            snapshot = adspower_profiles.snapshot_and_delete(a)
+        except Exception as error:  # noqa: BLE001 — тикет важнее профиля
+            current_app.logger.warning(
+                "AdsPower snapshot %s failed: %s", a.email, error
+            )
+            result["profile_error"] = str(error)
+        else:
+            result["profile_removed"] = True
+            result["profile_cookies"] = len(snapshot.get("cookies") or [])
+
+    return result
 
 
 # ============================================================

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 from dataclasses import dataclass, field
 
 import requests
@@ -179,35 +180,17 @@ def pull_cookies(email):
     if not profile_id:
         raise AdsPowerError(f"У профиля {email} нет profile_id")
 
-    data = _request(
-        "GET",
-        "/api/v2/browser-profile/cookies",
-        params={"profile_id": profile_id},
-    )
-    raw = data.get("cookies")
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError as error:
-            raise AdsPowerError(
-                "Ads Browser вернул cookies в неизвестном формате"
-            ) from error
-    if not isinstance(raw, list) or not raw:
+    cookies = cookies_of(profile_id)
+    if not cookies:
         raise AdsPowerError(f"Профиль {email} вернул пустые cookies")
 
-    cookies = [item for item in raw if isinstance(item, dict)]
+    selected = filter_by_domain(cookies)
     domain = (current_app.config.get("ADSPOWER_COOKIE_DOMAIN") or "").strip().lower()
-    selected = cookies
-    if domain:
-        selected = [
-            item for item in cookies
-            if domain in str(item.get("domain") or "").lower()
-        ]
-        if not selected:
-            raise AdsPowerError(
-                f"В профиле {email} нет cookies домена {domain} "
-                f"(всего cookies: {len(cookies)}) — аккаунт не залогинен?"
-            )
+    if domain and not selected:
+        raise AdsPowerError(
+            f"В профиле {email} нет cookies домена {domain} "
+            f"(всего cookies: {len(cookies)}) — аккаунт не залогинен?"
+        )
 
     text = json.dumps(selected, ensure_ascii=False, indent=2)
     domains = sorted({
@@ -266,3 +249,175 @@ def delete_profiles_for_emails(emails):
             result.deleted.append(email)
 
     return result
+
+
+# ============================================================
+# СОЗДАНИЕ, СНАПШОТ И УДАЛЕНИЕ ОДНОГО ПРОФИЛЯ
+# ============================================================
+DEFAULT_PLATFORM = "kleinanzeigen.de"
+
+
+def group_id_by_name(name):
+    """id группы по имени. None — если такой группы нет."""
+    wanted = (name or "").strip()
+    if not wanted:
+        return None
+    try:
+        data = _request(
+            "GET",
+            "/api/v1/group/list",
+            params={"group_name": wanted, "page": 1, "page_size": 200},
+        )
+    except AdsPowerError:
+        return None
+    for item in data.get("list") or []:
+        if str(item.get("group_name") or "").strip().casefold() == wanted.casefold():
+            return str(item.get("group_id") or "")
+    return None
+
+
+def build_fingerprint():
+    """Новый отпечаток: Берлин, немецкий язык, WebRTC выключен.
+
+    Крупные параметры случайны, чтобы профили не были похожи друг на друга,
+    а «шумные» поля (canvas, WebGL, аудио, ClientRects) AdsPower солит
+    заново для каждого профиля.
+    """
+    return {
+        "automatic_timezone": "0",
+        "timezone": "Europe/Berlin",
+        "language_switch": "0",
+        "language": ["de-DE", "de"],
+        "page_language_switch": "0",
+        "page_language": "de-DE",
+        # WebRTC выключен всегда: иначе сайт видит домашний IP.
+        "webrtc": "disabled",
+        "location": "ask",
+        "location_switch": "1",
+        "random_ua": {
+            "ua_browser": ["chrome"],
+            "ua_system_version": ["Windows 10", "Windows 11"],
+        },
+        "screen_resolution": "random",
+        "fonts": ["all"],
+        "canvas": "1",
+        "webgl_image": "1",
+        "webgl": "3",
+        "audio": "1",
+        "do_not_track": "default",
+        "flash": "block",
+        "scan_port_type": "1",
+        "media_devices": "1",
+        "client_rects": "1",
+        "device_name_switch": "1",
+        "speech_switch": "1",
+        "hardware_concurrency": random.choice(["4", "6", "8", "16"]),
+        "device_memory": random.choice(["4", "8"]),
+        "mac_address_config": {"model": "1", "address": ""},
+        "browser_kernel_config": {"version": "ua_auto", "type": "chrome"},
+    }
+
+
+def profile_by_id(profile_id):
+    """Карточка профиля из AdsPower (или None)."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        return None
+    data = _request(
+        "POST",
+        "/api/v2/browser-profile/list",
+        payload={"profile_id": [pid], "page": 1, "limit": 100},
+    )
+    for item in data.get("list") or []:
+        if str(item.get("profile_id") or "") == pid:
+            return item
+    return None
+
+
+def cookies_of(profile_id):
+    """Все cookies профиля (список dict)."""
+    data = _request(
+        "GET",
+        "/api/v2/browser-profile/cookies",
+        params={"profile_id": profile_id},
+    )
+    raw = data.get("cookies")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as error:
+            raise AdsPowerError(
+                "Ads Browser вернул cookies в неизвестном формате"
+            ) from error
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def filter_by_domain(cookies):
+    """Оставляет cookies домена из ADSPOWER_COOKIE_DOMAIN (по умолчанию KA)."""
+    domain = (current_app.config.get("ADSPOWER_COOKIE_DOMAIN") or "").strip().lower()
+    if not domain:
+        return list(cookies)
+    return [
+        item for item in cookies
+        if domain in str(item.get("domain") or "").lower()
+    ]
+
+
+def create_profile(
+    *,
+    name,
+    proxy_config,
+    username,
+    password,
+    fingerprint=None,
+    cookies=None,
+    group_id=None,
+    platform=DEFAULT_PLATFORM,
+    fakey="",
+    remark="",
+):
+    """Создаёт профиль. Возвращает profile_id."""
+    profile_name = (name or "").strip()
+    if not profile_name:
+        raise AdsPowerError("У аккаунта не заполнен email")
+    if not proxy_config:
+        raise AdsPowerError("Не выбрана прокси — пул пуст?")
+
+    payload = {
+        "name": profile_name,
+        "group_id": str(group_id or 0),
+        "platform": platform,
+        "username": username or "",
+        "password": password or "",
+        "fakey": fakey or "",
+        "remark": (remark or "")[:500],
+        "user_proxy_config": proxy_config,
+        "fingerprint_config": fingerprint or build_fingerprint(),
+        "ignore_cookie_error": "1",
+    }
+    if cookies:
+        payload["cookie"] = (
+            cookies if isinstance(cookies, str)
+            else json.dumps(cookies, ensure_ascii=False)
+        )
+
+    data = _request("POST", "/api/v2/browser-profile/create", payload=payload)
+    profile_id = str(data.get("profile_id") or "").strip()
+    if not profile_id:
+        raise AdsPowerError("Ads Browser не вернул id созданного профиля")
+    return profile_id
+
+
+def delete_profile(profile_id):
+    """Удаляет один профиль. v2, при отказе — старый v1."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        return True
+    try:
+        _request("POST", "/api/v2/browser-profile/delete", payload={"profile_id": [pid]})
+        return True
+    except AdsPowerError:
+        _request("POST", "/api/v1/user/delete", payload={"user_ids": [pid]})
+        return True

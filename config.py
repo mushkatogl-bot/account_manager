@@ -43,6 +43,10 @@ class Config:
     ADSPOWER_COOKIE_DOMAIN = os.environ.get(
         "ADSPOWER_COOKIE_DOMAIN", "kleinanzeigen.de"
     )
+    # Группа, в которую складываются новые профили.
+    ADSPOWER_GROUP_NAME = os.environ.get("ADSPOWER_GROUP_NAME", "Online")
+    # Площадка профиля.
+    ADSPOWER_PLATFORM = os.environ.get("ADSPOWER_PLATFORM", "kleinanzeigen.de")
     # Через сколько минут после выдачи заказа удалять профиль AdsPower.
     ADSPOWER_DELETE_AFTER_MINUTES = int(
         os.environ.get("ADSPOWER_DELETE_AFTER_MINUTES", "60")

@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="h4 mb-1">Профили Ads Browser на новой схеме</h1>
+<p class="text-muted">
+    Здесь аккаунты, у которых есть профиль или стоит галка «На ПК».
+    «Собрать и удалить» сохраняет прокси, логин и куки в снапшот, после чего
+    удаляет профиль из Ads Browser — аккаунт можно будет воссоздать кнопкой.
+</p>
+
+{% if not configured %}
+<div class="alert alert-warning py-2">Ads Browser не настроен: нет <code>ADSPOWER_API_URL</code>.</div>
+{% elif problem %}
+<div class="alert alert-danger py-2">Ads Browser недоступен: {{ problem }}</div>
+{% endif %}
+
+<div class="d-flex gap-2 flex-wrap align-items-center mb-3">
+    <span class="badge bg-success">свободных прокси: {{ free_proxies }}</span>
+    <span class="text-muted small" id="migrate-status"></span>
+    <div class="ms-auto d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(true)">Выбрать все</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(false)">Снять все</button>
+        <button type="button" class="btn btn-sm btn-danger" onclick="runMigrate()">Собрать и удалить выбранные</button>
+    </div>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+        <tr>
+            <th style="width:40px;"></th>
+            <th>Аккаунт</th>
+            <th>Профиль</th>
+            <th>Найден в Ads</th>
+            <th>Прокси</th>
+            <th>Куки</th>
+            <th>Снапшот</th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for row in rows %}
+        <tr>
+            <td><input type="checkbox" class="form-check-input migrate-check" value="{{ row.account.id }}"></td>
+            <td>
+                {{ row.account.email }}
+                {% if row.account.is_on_pc %}<span class="badge bg-info text-dark">на ПК</span>{% endif %}
+            </td>
+            <td><code class="small">{{ row.profile_id or '—' }}</code></td>
+            <td>{% if row.found %}<span class="text-success">да</span>{% else %}<span class="text-danger">нет</span>{% endif %}</td>
+            <td class="small">
+                {% if row.proxy_host %}{{ row.proxy_host }}:{{ row.proxy_port }}{% else %}—{% endif %}
+            </td>
+            <td>{% if row.cookies %}<span class="badge bg-success">есть</span>{% else %}<span class="badge bg-secondary">нет</span>{% endif %}</td>
+            <td>{% if row.snapshot %}<span class="badge bg-success">есть</span>{% else %}<span class="badge bg-secondary">нет</span>{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-4">Нет аккаунтов с профилями.</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<script>
+function toggleAll(state) {
+    document.querySelectorAll(".migrate-check").forEach(cb => { cb.checked = state; });
+}
+
+async function runMigrate() {
+    const ids = Array.from(document.querySelectorAll(".migrate-check:checked")).map(cb => cb.value);
+    if (!ids.length) { alert("Отметьте хотя бы один аккаунт"); return; }
+    if (!confirm(`Собрать снапшоты и удалить профили у ${ids.length} аккаунтов?`)) return;
+
+    const status = document.getElementById("migrate-status");
+    status.textContent = `Обрабатываю 0 из ${ids.length}…`;
+
+    const res = await fetch("/accounts/bulk/adspower", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "snapshot-delete", ids}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось выполнить"); return; }
+
+    const failed = (data.results || []).filter(r => !r.ok);
+    if (failed.length) {
+        alert(`Готово: ${data.done} из ${data.total}.\nОшибки:\n` +
+            failed.map(r => `${r.email}: ${r.error}`).join("\n"));
+    }
+    location.reload();
+}
+</script>
+{% endblock %}

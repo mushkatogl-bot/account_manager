@@ -22,6 +22,10 @@ MISSING_COLUMNS = [
     ("accounts", "adspower_profile_id", "VARCHAR(64)"),
     ("accounts", "adspower_cookies_at", "TIMESTAMP"),
     ("accounts", "adspower_deleted_at", "TIMESTAMP"),
+    ("accounts", "adspower_snapshot", "TEXT"),
+    ("accounts", "adspower_created_at", "TIMESTAMP"),
+    ("accounts", "adspower_group_id", "VARCHAR(32)"),
+    ("accounts", "adspower_fingerprint", "TEXT"),
 ]
 
 

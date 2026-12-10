@@ -146,10 +146,21 @@
 {% endif %}
 
 <!-- Таблица -->
+<div id="bulk-bar" class="am-bulk-bar d-none">
+    <span class="me-2">Выбрано: <strong id="bulk-count">0</strong></span>
+    <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-success" onclick="bulkAds('create')">Создать профили</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="bulkAds('pull')">Обновить куки</button>
+        <button type="button" class="btn btn-sm btn-outline-danger" onclick="bulkAds('snapshot-delete')">Собрать и удалить</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="bulkClear()">Снять</button>
+    </div>
+    <span class="ms-3 small text-muted" id="bulk-status"></span>
+</div>
 <div class="table-responsive" tabindex="0" role="region" aria-label="Таблица аккаунтов">
     <table class="table table-hover align-middle am-table" data-status-csrf="{{ account_status_csrf() }}">
         <thead>
     <tr>
+        <th style="width:34px;"><input type="checkbox" class="form-check-input" id="bulk-all" aria-label="Выбрать все"></th>
         <th style="width:130px;">{% if tab == 'sold' %}Дата продажи{% else %}Дата регистрации{% endif %}</th>
         <th>Почта</th>
         <th scope="col" class="am-mail-cell"><span class="visually-hidden">Ответ ТП</span></th>
@@ -178,6 +189,10 @@
     class="account-row {% if a.needs_review %}table-warning{% endif %}"
     data-acc-id="{{ a.id }}"
     {% if can_open %}onclick="openAccount({{ a.id }})"{% endif %}>
+                    <td class="am-bulk-cell" onclick="event.stopPropagation()">
+                        <input type="checkbox" class="form-check-input bulk-check" value="{{ a.id }}"
+                               aria-label="Выбрать {{ a.email }}">
+                    </td>
                     <td>
                         {% if tab == 'sold' %}
                             {{ a.sold_date.strftime('%d.%m.%Y') if a.sold_date else '—' }}
@@ -275,6 +290,14 @@
                             </span>
                         {% endif %}
                         {% if a.is_on_pc %}{{ account_marker('pc', 'На ПК') }}{% endif %}
+                        {% if can_open and not a.adspower_profile_id %}
+                        <button type="button" class="btn btn-sm btn-outline-success am-ads-create"
+                                data-acc-id="{{ a.id }}"
+                                title="Создать профиль в Ads Browser (прокси из пула, WebRTC выключен)"
+                                onclick="event.stopPropagation(); rowCreateProfile(this)">
+                          {{ account_icon('add') }} Ads
+                        </button>
+                        {% endif %}
                         {% if a.cookies_text %}{{ account_marker('cookie', 'Куки') }}{% endif %}
                         {% if a.has_screens %}{{ account_marker('camera', 'Скрины') }}{% endif %}
                         {% if a.payment_sent %}{{ account_marker('payment', 'Оплата') }}{% endif %}
@@ -316,7 +339,7 @@
                 {% endfor %}
             {% else %}
                 <tr>
-                    {% set cols = 7 + (1 if tab == 'work' else 0) + (1 if tab == 'shop' else 0) + (1 if tab in ('working', 'pending', 'work', 'shop') else 0) %}
+                    {% set cols = 8 + (1 if tab == 'work' else 0) + (1 if tab == 'shop' else 0) + (1 if tab in ('working', 'pending', 'work', 'shop') else 0) %}
                     <td colspan="{{ cols }}" class="text-center text-muted py-4">
                         Пока нет аккаунтов в этой вкладке
                     </td>
@@ -585,6 +608,38 @@
                         placeholder="Любые заметки по аккаунту..."></textarea>
             </div>
 
+            <!-- ПРОФИЛЬ ADSPOWER -->
+            <div class="col-12">
+              <hr>
+              <label class="form-label d-flex justify-content-between align-items-center">
+                <span>{{ account_icon('pc') }} Профиль Ads Browser</span>
+                <span id="e_ads_state" class="badge bg-secondary">нет</span>
+              </label>
+              <div class="small text-muted mb-2" id="e_ads_details">—</div>
+              <div class="d-flex gap-2 flex-wrap">
+                <button type="button" class="btn btn-sm btn-outline-success" id="e_ads_create"
+                        onclick="adsCreate()"
+                        title="Создать профиль в Ads Browser: своя прокси из пула, отпечаток, WebRTC выключен">
+                  {{ account_icon('add') }} Создать профиль
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-primary" id="e_ads_pull"
+                        onclick="adsPull()">
+                  {{ account_icon('cookie') }} Обновить куки
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-warning" id="e_ads_recreate"
+                        onclick="adsRecreate()"
+                        title="Собрать профиль заново по сохранённому снапшоту">
+                  {{ account_icon('refresh') }} Воссоздать профиль
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" id="e_ads_delete"
+                        onclick="adsSnapshotDelete()"
+                        title="Сохранить прокси, логин и куки, затем удалить профиль из Ads Browser">
+                  {{ account_icon('trash') }} Собрать и удалить
+                </button>
+              </div>
+              <div class="form-text" id="e_ads_hint"></div>
+            </div>
+
             <!-- КУКИ -->
             <div class="col-12">
               <hr>
@@ -592,22 +647,20 @@
                 <span>{{ account_icon('cookie') }} Куки</span>
                 <span id="e_cookies_status" class="badge bg-secondary">нет</span>
               </label>
-              <textarea name="cookies_text" id="e_cookies_text" class="form-control am-tight" rows="3"
-                        placeholder="Вставь сюда текст куки (JSON или Netscape)..."></textarea>
               <div class="mt-1 d-flex gap-2 flex-wrap">
                 <a id="e_cookies_download" href="#" class="btn btn-sm btn-outline-primary" target="_blank">
                   {{ account_icon('export') }} Скачать куки
                 </a>
-                <button type="button" class="btn btn-sm btn-outline-success" id="e_cookies_pull"
-                        onclick="pullAdspowerCookies()"
-                        title="Взять cookies из профиля Ads Browser, имя которого совпадает с email аккаунта">
-                  {{ account_icon('cookie') }} Из Ads Browser
-                </button>
                 <button type="button" class="btn btn-sm btn-outline-danger"
                         onclick="deleteCookies()">
                   {{ account_icon('trash') }} Удалить куки
                 </button>
               </div>
+              <details class="mt-2">
+                <summary class="small text-muted" style="cursor:pointer">Показать текст cookies</summary>
+                <textarea name="cookies_text" id="e_cookies_text" class="form-control am-tight mt-1" rows="4"
+                          placeholder="Вставь сюда текст куки (JSON или Netscape)..."></textarea>
+              </details>
               <div class="form-text" id="e_adspower_hint"></div>
             </div>
 
@@ -872,6 +925,13 @@
             <label class="form-check-label" for="t_screens_sent">{{ account_icon('camera') }} Скрины отправлены</label>
           </div>
 
+          <div class="form-check mb-2 d-none" id="t_remove_profile_block">
+            <input class="form-check-input" type="checkbox" name="remove_profile" id="t_remove_profile" checked>
+            <label class="form-check-label" for="t_remove_profile">
+              {{ account_icon('pc') }} Письмо отправлено — собрать профиль и удалить его из Ads Browser
+            </label>
+          </div>
+
           <hr>
           <label class="form-label">Результат ТП</label>
           <select name="outcome" id="t_outcome" class="form-select mb-2"
@@ -903,6 +963,32 @@
     50% { opacity: 0.4; }
 }
 .pulse-badge { animation: pulse 1.5s infinite; }
+
+/* === МАССОВЫЕ ДЕЙСТВИЯ === */
+.am-bulk-bar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .5rem .75rem;
+    margin-bottom: .5rem;
+    background: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+    border-radius: .5rem;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+}
+.am-bulk-cell { width: 34px; }
+.am-bulk-cell input { cursor: pointer; }
+.am-ads-create {
+    padding: .1rem .35rem;
+    font-size: .7rem;
+    line-height: 1.2;
+    vertical-align: middle;
+}
+.am-ads-create .am-icon { width: 13px; height: 13px; }
 
 /* === ТУЛТИП === */
 .account-tooltip {
@@ -1084,6 +1170,7 @@ async function openAccount(id) {
         cookiesDl.href = "#";
     }
     renderAdspowerHint(data);
+    loadAdsProfile(id);
 
     // Плашки: TOP — галка, надёжность — одиночный выбор
     document.getElementById("e_is_top").checked = !!data.is_top;
@@ -1150,46 +1237,275 @@ function renderAdspowerHint(data) {
 async function pullAdspowerCookies() {
     const form = document.getElementById("editForm");
     const accId = form.dataset.accId;
-    const btn = document.getElementById("e_cookies_pull");
-    if (!accId || !btn || btn.disabled) return;
+    if (!accId) return;
 
-    const oldHtml = btn.innerHTML;
-    btn.disabled = true;
-    btn.textContent = "Загружаю…";
+    const data = await adsPost(accId, "pull");
+    if (!data) return;
 
+    applyCookies(accId, data.cookies, data.synced_at);
+    await loadAdsProfile(accId);
+}
+
+
+// ============================================================
+// ПРОФИЛЬ ADSPOWER: состояние и кнопки
+// ============================================================
+function applyCookies(accId, text, syncedAt) {
+    const area = document.getElementById("e_cookies_text");
+    if (area) area.value = text || "";
+
+    const badge = document.getElementById("e_cookies_status");
+    const dl = document.getElementById("e_cookies_download");
+    if (text) {
+        badge.className = "badge bg-success";
+        badge.textContent = "есть";
+        dl.classList.remove("disabled");
+        dl.href = `/account/${accId}/cookies/download`;
+    } else {
+        badge.className = "badge bg-secondary";
+        badge.textContent = "нет";
+        dl.classList.add("disabled");
+        dl.href = "#";
+    }
+
+    const hint = document.getElementById("e_adspower_hint");
+    if (hint && syncedAt) hint.textContent = `Куки обновлены: ${syncedAt}`;
+    delete tooltipDataCache[accId];
+}
+
+
+async function loadAdsProfile(id) {
+    const state = document.getElementById("e_ads_state");
+    if (!state) return;
+    state.className = "badge bg-secondary";
+    state.textContent = "…";
     try {
-        const res = await fetch(`/account/${accId}/cookies/adspower`, {
+        const res = await fetch(`/account/${id}/adspower/info`);
+        const data = await res.json();
+        if (data.ok) renderAdsProfile(data);
+    } catch (error) {
+        document.getElementById("e_ads_details").textContent = "Не удалось получить состояние профиля";
+    }
+}
+
+
+function renderAdsProfile(data) {
+    const state = document.getElementById("e_ads_state");
+    const details = document.getElementById("e_ads_details");
+    const hint = document.getElementById("e_ads_hint");
+    const btnCreate = document.getElementById("e_ads_create");
+    const btnPull = document.getElementById("e_ads_pull");
+    const btnRecreate = document.getElementById("e_ads_recreate");
+    const btnDelete = document.getElementById("e_ads_delete");
+    if (!state || !details) return;
+
+    const parts = [];
+    if (data.profile_id) {
+        state.className = "badge bg-success";
+        state.textContent = "создан";
+        parts.push(`ID: ${data.profile_id}`);
+        if (data.proxy && data.proxy.address) parts.push(`прокси: ${data.proxy.address}`);
+        if (data.created_at) parts.push(`от ${data.created_at}`);
+        if (data.cookies_at) parts.push(`куки от ${data.cookies_at}`);
+    } else if (data.deleted_at) {
+        state.className = "badge bg-warning text-dark";
+        state.textContent = "удалён";
+        parts.push(`снапшот от ${data.snapshot_at || data.deleted_at}`);
+        if (data.snapshot_proxy) parts.push(`прокси: ${data.snapshot_proxy}`);
+        if (data.snapshot_username) parts.push(data.snapshot_username);
+    } else {
+        state.className = "badge bg-secondary";
+        state.textContent = "нет";
+        parts.push("профиль ещё не создан");
+    }
+    details.textContent = parts.join(" · ");
+
+    btnCreate.classList.toggle("d-none", !!data.profile_id);
+    btnPull.classList.toggle("d-none", !data.profile_id);
+    btnDelete.classList.toggle("d-none", !data.profile_id);
+    btnRecreate.classList.toggle("d-none", !(data.can_recreate && !data.profile_id));
+
+    if (hint) {
+        if (!data.configured) {
+            hint.textContent = "Ads Browser не настроен на сервере (нет ADSPOWER_API_URL).";
+        } else if (!data.profile_id && !data.can_recreate && !data.free_proxies) {
+            hint.textContent = "Пул прокси пуст — сначала загрузите прокси на странице «Прокси».";
+        } else if (!data.profile_id && !data.can_recreate) {
+            hint.textContent = `Свободных прокси в пуле: ${data.free_proxies}`;
+        } else {
+            hint.textContent = "";
+        }
+    }
+}
+
+
+async function adsPost(id, action) {
+    try {
+        const res = await fetch(`/account/${id}/adspower/${action}`, {
             method: "POST",
             headers: {"X-Requested-With": "XMLHttpRequest"},
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) {
-            alert(data.error || `Не удалось получить куки (HTTP ${res.status})`);
+            alert(data.error || `Не удалось выполнить (HTTP ${res.status})`);
+            return null;
+        }
+        return data;
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        return null;
+    }
+}
+
+
+async function adsCreate() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Создать профиль в Ads Browser?\n\nПрокси возьмётся из пула, отпечаток будет новым, WebRTC выключен.")) return;
+
+    const data = await adsPost(id, "create");
+    if (!data) return;
+    document.getElementById("e_is_on_pc").checked = true;
+    await loadAdsProfile(id);
+    alert(`Профиль создан: ${data.profile_id}`);
+}
+
+
+async function adsPull() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    const data = await adsPost(id, "pull");
+    if (!data) return;
+    applyCookies(id, data.cookies, data.synced_at);
+    await loadAdsProfile(id);
+    alert(`Куки обновлены: ${data.count} из ${data.total}`);
+}
+
+
+async function adsRecreate() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Воссоздать профиль по сохранённому снапшоту?\n\nПрокси, логин и куки будут подставлены из снапшота.")) return;
+
+    const data = await adsPost(id, "recreate");
+    if (!data) return;
+    document.getElementById("e_is_on_pc").checked = true;
+    await loadAdsProfile(id);
+    alert(`Профиль воссоздан: ${data.profile_id}`);
+}
+
+
+async function adsSnapshotDelete() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Сохранить прокси, логин и куки, затем удалить профиль из Ads Browser?\n\nЭто действие освобождает слот AdsPower. Восстановить профиль можно кнопкой «Воссоздать».")) return;
+
+    const data = await adsPost(id, "snapshot-delete");
+    if (!data) return;
+    document.getElementById("e_is_on_pc").checked = false;
+    await loadAdsProfile(id);
+    alert(`Снапшот сохранён (cookies: ${data.cookies}). Профиль удалён.`);
+}
+
+
+// ============================================================
+// КНОПКА «ADS» В СТРОКЕ АККАУНТА
+// ============================================================
+async function rowCreateProfile(btn) {
+    const id = btn.dataset.accId;
+    if (!id) return;
+    if (!confirm("Создать профиль в Ads Browser?\n\nПрокси возьмётся из пула, отпечаток будет новым, WebRTC выключен.")) return;
+
+    btn.disabled = true;
+    const data = await adsPost(id, "create");
+    if (!data) { btn.disabled = false; return; }
+    tooltipDataCache = {};
+    location.reload();
+}
+
+
+// ============================================================
+// МАССОВЫЕ ДЕЙСТВИЯ С ПРОФИЛЯМИ
+// ============================================================
+function bulkSelected() {
+    return Array.from(document.querySelectorAll(".bulk-check:checked")).map(cb => cb.value);
+}
+
+
+function bulkRefresh() {
+    const bar = document.getElementById("bulk-bar");
+    if (!bar) return;
+    const count = bulkSelected().length;
+    bar.classList.toggle("d-none", count === 0);
+    document.getElementById("bulk-count").textContent = count;
+}
+
+
+function bulkClear() {
+    document.querySelectorAll(".bulk-check").forEach(cb => { cb.checked = false; });
+    const all = document.getElementById("bulk-all");
+    if (all) all.checked = false;
+    bulkRefresh();
+}
+
+
+async function bulkAds(action) {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+
+    const titles = {
+        "create": "Создать профили",
+        "pull": "Обновить куки",
+        "snapshot-delete": "Собрать снапшоты и удалить профили",
+    };
+    const title = titles[action] || action;
+    if (!confirm(`${title} для ${ids.length} аккаунтов?`)) return;
+
+    const status = document.getElementById("bulk-status");
+    if (status) status.textContent = "Работаю…";
+
+    try {
+        const res = await fetch("/accounts/bulk/adspower", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({action, ids}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || "Не удалось выполнить");
+            if (status) status.textContent = "";
             return;
         }
 
-        document.getElementById("e_cookies_text").value = data.cookies;
-
-        const badge = document.getElementById("e_cookies_status");
-        badge.className = "badge bg-success";
-        badge.textContent = "есть";
-
-        const dl = document.getElementById("e_cookies_download");
-        dl.classList.remove("disabled");
-        dl.href = `/account/${accId}/cookies/download`;
-
-        document.getElementById("e_adspower_hint").textContent =
-            `Профиль Ads Browser: ${data.profile_id} · куки от ${data.synced_at} ` +
-            `(${data.count} из ${data.total})`;
-
-        delete tooltipDataCache[accId];
+        const failed = (data.results || []).filter(r => !r.ok);
+        if (status) status.textContent = `Готово: ${data.done} из ${data.total}`;
+        if (failed.length) {
+            alert(`Готово: ${data.done} из ${data.total}.\nНе получилось:\n` +
+                failed.map(r => `${r.email}: ${r.error}`).join("\n"));
+        }
+        tooltipDataCache = {};
+        if (action === "create" || action === "snapshot-delete") {
+            setTimeout(() => location.reload(), 800);
+        }
     } catch (error) {
         alert("Ошибка связи с сайтом: " + error);
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = oldHtml;
+        if (status) status.textContent = "";
     }
 }
+
+
+document.addEventListener("DOMContentLoaded", function() {
+    document.querySelectorAll(".bulk-check").forEach(cb => {
+        cb.addEventListener("change", bulkRefresh);
+    });
+    const all = document.getElementById("bulk-all");
+    if (all) {
+        all.addEventListener("change", function() {
+            document.querySelectorAll(".bulk-check").forEach(cb => { cb.checked = all.checked; });
+            bulkRefresh();
+        });
+    }
+});
 
 
 function deleteAccount() {
@@ -1366,6 +1682,22 @@ function openTicketModal(accId) {
     document.getElementById("t_sent_date").value = new Date().toISOString().slice(0, 10);
     document.getElementById("resolved_date_block").style.display = "none";
 
+    // «Собрать и удалить профиль» — только если профиль реально есть.
+    const block = document.getElementById("t_remove_profile_block");
+    block.classList.add("d-none");
+    document.getElementById("t_remove_profile").checked = true;
+    fetch(`/account/${accId}/adspower/info`)
+        .then(res => res.json())
+        .then(data => {
+            if (data.ok && data.profile_id) {
+                block.dataset.hadProfile = "1";
+                block.classList.remove("d-none");
+            } else {
+                block.dataset.hadProfile = "";
+            }
+        })
+        .catch(() => {});
+
     const modal = new bootstrap.Modal(document.getElementById("ticketModal"));
     modal.show();
 }
@@ -1373,6 +1705,7 @@ function openTicketModal(accId) {
 async function editTicket(ticketId, accId) {
     currentTicketAccountId = accId;
     currentTicketId = ticketId;
+    document.getElementById("t_remove_profile_block").classList.add("d-none");
 
     const res = await fetch(`/account/${accId}/json`);
     if (!res.ok) return;
@@ -1414,6 +1747,12 @@ function onOutcomeChange() {
     } else {
         block.style.display = "block";
     }
+    // Профиль удаляем только когда письмо отправлено и ждём ответа.
+    const removeBlock = document.getElementById("t_remove_profile_block");
+    if (removeBlock) {
+        if (val !== "pending") removeBlock.classList.add("d-none");
+        else if (removeBlock.dataset.hadProfile === "1") removeBlock.classList.remove("d-none");
+    }
 }
 
 // Отправка формы тикета
@@ -1435,9 +1774,17 @@ document.getElementById("ticketForm").addEventListener("submit", async function(
         return;
     }
 
+    const result = await res.json().catch(() => ({}));
     bootstrap.Modal.getInstance(document.getElementById("ticketModal")).hide();
     if (currentTicketAccountId) {
         loadTickets(currentTicketAccountId);
+        loadAdsProfile(currentTicketAccountId);
+        if (result.profile_removed) {
+            document.getElementById("e_is_on_pc").checked = false;
+            alert(`Профиль собран и удалён (cookies: ${result.profile_cookies || 0}).`);
+        } else if (result.profile_error) {
+            alert("Тикет сохранён, но профиль не удалён:\n" + result.profile_error);
+        }
     }
     tooltipDataCache = {};
 });

@@ -2,6 +2,7 @@ from app import db
 from flask_login import UserMixin
 from datetime import datetime, timedelta
 from math import ceil
+import json
 
 
 # ============================================================
@@ -60,6 +61,14 @@ class Account(db.Model):
     adspower_profile_id = db.Column(db.String(64), nullable=True)
     adspower_cookies_at = db.Column(db.DateTime, nullable=True)
     adspower_deleted_at = db.Column(db.DateTime, nullable=True)
+
+    # --- AdsPower: снапшот профиля для воссоздания ---
+    # JSON: прокси, логин/пароль площадки, 2FA, группа, теги, отпечаток.
+    adspower_snapshot = db.Column(db.Text, nullable=True)
+    adspower_created_at = db.Column(db.DateTime, nullable=True)
+    adspower_group_id = db.Column(db.String(32), nullable=True)
+    # Отпечаток, с которым профиль создали мы (JSON). У ручных профилей пусто.
+    adspower_fingerprint = db.Column(db.Text, nullable=True)
 
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма
@@ -336,6 +345,90 @@ class Account(db.Model):
         """Сколько дней прошло до последнего ALL Gesperrt"""
         ticket = self.latest_support_decision("all_gesperrt")
         return (ticket.resolved_date - ticket.sent_date).days if ticket and ticket.sent_date else None
+
+    @property
+    def adspower_snapshot_data(self):
+        """Снапшот профиля в виде dict (или None)."""
+        if not self.adspower_snapshot:
+            return None
+        try:
+            data = json.loads(self.adspower_snapshot)
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    @property
+    def can_recreate_profile(self):
+        """Есть из чего воссоздавать: снапшот с прокси и логином."""
+        data = self.adspower_snapshot_data
+        return bool(data and data.get("proxy") and data.get("username"))
+
+
+# ============================================================
+# ПУЛ ПРОКСИ ДЛЯ ADSPOWER
+# ============================================================
+class Proxy(db.Model):
+    """Одна прокси из пула. На аккаунт выдаётся ровно одна.
+
+    Статусы: free — свободна, busy — выдана аккаунту, used — списана
+    после продажи, dead — не работает.
+    """
+
+    __tablename__ = "proxies"
+
+    id = db.Column(db.Integer, primary_key=True)
+    raw = db.Column(db.Text, nullable=True)              # строка, как её вставили
+    proxy_type = db.Column(db.String(16), default="http")
+    host = db.Column(db.String(255), nullable=False)
+    port = db.Column(db.String(16), nullable=False)
+    username = db.Column(db.String(255), nullable=True)
+    password = db.Column(db.String(255), nullable=True)
+    stats_url = db.Column(db.Text, nullable=True)        # ссылка в [квадратных скобках]
+    country = db.Column(db.String(8), default="DE")
+    status = db.Column(db.String(16), default="free", nullable=False)
+    account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=True)
+    note = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    assigned_at = db.Column(db.DateTime, nullable=True)
+    used_at = db.Column(db.DateTime, nullable=True)
+
+    account = db.relationship(
+        "Account",
+        backref=db.backref("proxy_record", uselist=False),
+        foreign_keys=[account_id],
+    )
+
+    @property
+    def address(self):
+        return f"{self.host}:{self.port}"
+
+    @property
+    def masked(self):
+        """Адрес без логина и пароля — для показа в интерфейсе."""
+        return self.address
+
+    def to_config(self):
+        """user_proxy_config для AdsPower."""
+        config = {
+            "proxy_soft": "other",
+            "proxy_type": self.proxy_type or "http",
+            "proxy_host": self.host,
+            "proxy_port": str(self.port),
+        }
+        if self.username:
+            config["proxy_user"] = self.username
+        if self.password:
+            config["proxy_password"] = self.password
+        return config
+
+    @property
+    def one_line(self):
+        """Строка для копирования (без ссылки статистики)."""
+        auth = f"{self.username}:{self.password}@" if self.username else ""
+        return f"{self.proxy_type}://{auth}{self.host}:{self.port}"
+
+    def __repr__(self):
+        return f"<Proxy {self.address} [{self.status}]>"
 
 
 # ============================================================

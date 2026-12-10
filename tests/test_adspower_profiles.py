@@ -1,0 +1,488 @@
+"""Тесты профилей AdsPower: пул прокси, создание, снапшот, воссоздание.
+
+Запуск отдельным процессом: временная БД задаётся через DATABASE_URL до
+импорта приложения (как в остальных тестах проекта).
+"""
+from __future__ import annotations
+
+import json
+import json as jsonlib
+import os
+import sys
+import tempfile
+from datetime import date, datetime
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DB_PATH = os.path.join(tempfile.gettempdir(), f"adspower_profiles_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
+
+from app import adspower, adspower_profiles, create_app, db, proxies  # noqa: E402
+from app.models import Account, Proxy, SupportTicket, User  # noqa: E402
+
+app = create_app()
+app.testing = True
+app.config["ADSPOWER_API_URL"] = "http://ads.test:50325"
+app.config["ADSPOWER_API_KEY"] = ""
+app.config["ADSPOWER_COOKIE_DOMAIN"] = "kleinanzeigen.de"
+app.config["ADSPOWER_GROUP_NAME"] = "Online"
+
+COOKIES = [
+    {"name": "ka_session", "value": "1", "domain": ".kleinanzeigen.de", "path": "/"},
+    {"name": "ka_user", "value": "2", "domain": "www.kleinanzeigen.de", "path": "/"},
+    {"name": "ga", "value": "3", "domain": ".google.com", "path": "/"},
+]
+
+STATE = {
+    "profiles": [],
+    "created": [],
+    "deleted": [],
+}
+
+
+class FakeResponse:
+    def __init__(self, payload, status=200):
+        self._payload = payload
+        self.status_code = status
+
+    def json(self):
+        return self._payload
+
+
+def fake_request(method, url, params=None, json=None, headers=None, timeout=None):
+    path = url.split(":50325", 1)[-1]
+    payload = json or {}
+
+    if path == "/api/v1/group/list":
+        return FakeResponse({
+            "code": 0, "msg": "Success",
+            "data": {"list": [
+                {"group_id": "109", "group_name": "Online"},
+                {"group_id": "110", "group_name": "Other"},
+            ]},
+        })
+
+    if path == "/api/v2/browser-profile/list":
+        wanted = payload.get("profile_id")
+        items = STATE["profiles"]
+        if wanted:
+            items = [p for p in items if p["profile_id"] in wanted]
+        return FakeResponse({
+            "code": 0, "msg": "Success",
+            "data": {"list": items, "page": 1, "limit": 100},
+        })
+
+    if path == "/api/v2/browser-profile/create":
+        STATE["created"].append(payload)
+        profile_id = f"new{len(STATE['created'])}"
+        return FakeResponse({
+            "code": 0, "msg": "Success",
+            "data": {"profile_id": profile_id, "profile_no": "1"},
+        })
+
+    if path == "/api/v2/browser-profile/cookies":
+        return FakeResponse({
+            "code": 0, "msg": "success",
+            "data": {"cookies": jsonlib.dumps(COOKIES)},
+        })
+
+    if path in ("/api/v2/browser-profile/delete", "/api/v1/user/delete"):
+        ids = payload.get("profile_id") or payload.get("user_ids") or []
+        STATE["deleted"].extend(ids)
+        return FakeResponse({"code": 0, "msg": "success", "data": {}})
+
+    raise AssertionError(f"неожиданный запрос {method} {url}")
+
+
+def reset_state(profiles=None):
+    STATE["profiles"] = list(profiles or [])
+    STATE["created"] = []
+    STATE["deleted"] = []
+
+
+def _admin():
+    return User.query.filter_by(username="admin").one()
+
+
+def _add_account(email, **kwargs):
+    account = Account(
+        created_by=_admin().id,
+        reg_date=date(2026, 1, 1),
+        email=email,
+        email_password="mail-pass",
+        account_password="acc-pass",
+        **kwargs,
+    )
+    db.session.add(account)
+    db.session.flush()
+    return account
+
+
+def _add_proxy(host="1.2.3.4", port="1000", user="u", password="p"):
+    proxy = Proxy(
+        raw=f"http://{user}:{password}@{host}:{port}",
+        proxy_type="http",
+        host=host,
+        port=port,
+        username=user,
+        password=password,
+        status="free",
+    )
+    db.session.add(proxy)
+    db.session.flush()
+    return proxy
+
+
+# ============================================================
+# ПАРСИНГ ПРОКСИ
+# ============================================================
+def test_proxy_parsing():
+    line = (
+        "http://bpuser-fLe1N1Tg:4Febk4MY58nYYr80FkYC_country-DE_session-QRUsVsbm_lifetime-1440"
+        "@residential-x.bpproxy.at:1000[https://ip.bpproxy.at/r/D1PYdZOYaf68]"
+    )
+    data = proxies.parse_line(line)
+    assert data is not None
+    assert data["proxy_type"] == "http"
+    assert data["host"] == "residential-x.bpproxy.at"
+    assert data["port"] == "1000"
+    assert data["username"] == "bpuser-fLe1N1Tg"
+    assert data["password"].endswith("_lifetime-1440")
+    assert data["stats_url"].startswith("https://ip.bpproxy.at/r/")
+
+    colon = proxies.parse_line("5.6.7.8:8000:user:pass")
+    assert colon["host"] == "5.6.7.8" and colon["username"] == "user"
+
+    plain = proxies.parse_line("5.6.7.8:8000")
+    assert plain["username"] is None and plain["port"] == "8000"
+
+    socks = proxies.parse_line("socks5://user:pass@1.1.1.1:1080")
+    assert socks["proxy_type"] == "socks5"
+
+    assert proxies.parse_line("ерунда") is None
+    assert proxies.parse_line("1.2.3.4:99999") is None
+    print("OK: прокси разбираются из всех форматов, мусор отбрасывается")
+
+
+def test_proxy_import_dedup():
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+
+        added, skipped, errors = proxies.import_text(
+            "http://u:p@1.1.1.1:1000\n"
+            "http://u:p@1.1.1.1:1000\n"
+            "2.2.2.2:2000:user:pass\n"
+            "мусор\n"
+        )
+        assert added == 2, added
+        assert skipped == 1, skipped
+        assert errors == ["мусор"], errors
+        assert proxies.free_count() == 2
+    print("OK: импорт пула пропускает дубликаты и показывает мусор")
+
+
+# ============================================================
+# СОЗДАНИЕ ПРОФИЛЯ
+# ============================================================
+def test_create_profile():
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("create@test.de")
+        _add_proxy()
+        db.session.commit()
+        account_id = account.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        profile_id = adspower_profiles.create_for_account(account)
+        assert profile_id == "new1"
+
+        payload = STATE["created"][0]
+        assert payload["name"] == "create@test.de"
+        assert payload["username"] == "create@test.de"
+        assert payload["password"] == "acc-pass"
+        assert payload["group_id"] == "109"
+        assert payload["platform"] == "kleinanzeigen.de"
+
+        fp = payload["fingerprint_config"]
+        assert fp["webrtc"] == "disabled"
+        assert fp["timezone"] == "Europe/Berlin"
+        assert fp["automatic_timezone"] == "0"
+        assert fp["language"] == ["de-DE", "de"]
+        assert fp["language_switch"] == "0"
+        assert fp["webgl"] == "3"
+        assert fp["screen_resolution"] == "random"
+
+        assert payload["user_proxy_config"]["proxy_host"] == "1.2.3.4"
+        assert payload["user_proxy_config"]["proxy_password"] == "p"
+
+        account = db.session.get(Account, account_id)
+        assert account.adspower_profile_id == "new1"
+        assert account.is_on_pc is True
+        assert account.adspower_fingerprint
+
+        proxy = account.proxy_record
+        assert proxy is not None and proxy.status == "busy"
+        assert proxies.free_count() == 0
+    print("OK: профиль создаётся с берлинской таймзоной, немецким языком и WebRTC off")
+
+
+def test_create_requires_proxy():
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("noproxy@test.de")
+        db.session.commit()
+
+        try:
+            with mock.patch.object(adspower.requests, "request", side_effect=fake_request):
+                adspower_profiles.create_for_account(account)
+        except adspower_profiles.ProfileError as error:
+            assert "прокси" in str(error).lower()
+        else:
+            raise AssertionError("ожидали ошибку про пул прокси")
+    print("OK: без свободной прокси профиль не создаётся")
+
+
+def test_create_refuses_duplicate():
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("dup@test.de")
+        _add_proxy()
+        db.session.commit()
+
+    reset_state([{"profile_id": "old1", "name": "dup@test.de"}])
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = Account.query.filter_by(email="dup@test.de").one()
+        try:
+            adspower_profiles.create_for_account(account)
+        except adspower_profiles.ProfileError as error:
+            assert "уже есть профиль" in str(error)
+        else:
+            raise AssertionError("ожидали отказ из-за дубля")
+        assert STATE["created"] == []
+    print("OK: если профиль с таким email уже есть — создание отклоняется")
+
+
+# ============================================================
+# СНАПШОТ И УДАЛЕНИЕ
+# ============================================================
+def test_snapshot_and_delete():
+    with app.app_context():
+        account = Account.query.filter_by(email="create@test.de").one()
+        account_id = account.id
+        profile_id = account.adspower_profile_id
+
+    reset_state([{
+        "profile_id": profile_id,
+        "name": "create@test.de",
+        "group_id": "109",
+        "group_name": "Online",
+        "platform": "kleinanzeigen.de",
+        "username": "create@test.de",
+        "password": "acc-pass",
+        "user_proxy_config": {
+            "proxy_soft": "other", "proxy_type": "http",
+            "proxy_host": "1.2.3.4", "proxy_port": "1000",
+            "proxy_user": "u", "proxy_password": "p",
+        },
+    }])
+
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        snapshot = adspower_profiles.snapshot_and_delete(account)
+
+        assert STATE["deleted"] == [profile_id]
+        assert len(snapshot["cookies"]) == 2
+        assert snapshot["proxy"]["proxy_host"] == "1.2.3.4"
+        assert snapshot["username"] == "create@test.de"
+        assert snapshot["fingerprint"]["webrtc"] == "disabled"
+
+        account = db.session.get(Account, account_id)
+        assert account.adspower_profile_id is None
+        assert account.is_on_pc is False
+        assert account.adspower_deleted_at is not None
+        assert account.can_recreate_profile is True
+        assert account.cookies_text
+        assert json.loads(account.cookies_text)[0]["name"] == "ka_session"
+    print("OK: снапшот сохраняет прокси, логин и куки, профиль удаляется")
+
+
+# ============================================================
+# ВОССОЗДАНИЕ
+# ============================================================
+def test_recreate():
+    with app.app_context():
+        account = Account.query.filter_by(email="create@test.de").one()
+        account_id = account.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        profile_id = adspower_profiles.recreate_for_account(account)
+        assert profile_id == "new1"
+
+        payload = STATE["created"][0]
+        assert payload["name"] == "create@test.de"
+        assert payload["user_proxy_config"]["proxy_host"] == "1.2.3.4"
+        # Куки вернулись в профиль (только домен KA).
+        cookies = json.loads(payload["cookie"])
+        assert {c["name"] for c in cookies} == {"ka_session", "ka_user"}
+        assert payload["fingerprint_config"]["webrtc"] == "disabled"
+
+        account = db.session.get(Account, account_id)
+        assert account.adspower_profile_id == "new1"
+        assert account.is_on_pc is True
+        assert account.adspower_deleted_at is None
+    print("OK: воссоздание подставляет прокси, логин и cookies из снапшота")
+
+
+# ============================================================
+# ПИСЬМО В ТП УДАЛЯЕТ ПРОФИЛЬ
+# ============================================================
+def test_ticket_removes_profile():
+    with app.app_context():
+        account = Account.query.filter_by(email="create@test.de").one()
+        account_id = account.id
+        profile_id = account.adspower_profile_id
+
+    reset_state([{
+        "profile_id": profile_id,
+        "name": "create@test.de",
+        "username": "create@test.de",
+        "password": "acc-pass",
+        "user_proxy_config": {"proxy_host": "1.2.3.4", "proxy_port": "1000"},
+    }])
+
+    client = app.test_client()
+    client.post("/login", data={"username": "admin", "password": "Pass79461355!"})
+
+    with mock.patch.object(adspower.requests, "request", side_effect=fake_request):
+        response = client.post(
+            f"/account/{account_id}/ticket/add",
+            data={
+                "sent_date": "2026-12-10",
+                "text": "Прошу разблокировать",
+                "outcome": "pending",
+                "remove_profile": "on",
+            },
+        )
+    assert response.status_code == 200, response.data
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert payload.get("profile_removed") is True, payload
+
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        assert account.adspower_profile_id is None
+        assert account.is_on_pc is False
+        assert SupportTicket.query.filter_by(account_id=account_id).count() >= 1
+    print("OK: письмо в ТП собирает снапшот и удаляет профиль")
+
+
+def test_ticket_keeps_profile_without_flag():
+    with app.app_context():
+        account = _add_account("keep@test.de", adspower_profile_id="keep1")
+        db.session.commit()
+        account_id = account.id
+
+    reset_state([{"profile_id": "keep1", "name": "keep@test.de"}])
+
+    client = app.test_client()
+    client.post("/login", data={"username": "admin", "password": "Pass79461355!"})
+
+    with mock.patch.object(adspower.requests, "request", side_effect=fake_request):
+        response = client.post(
+            f"/account/{account_id}/ticket/add",
+            data={"sent_date": "2026-12-10", "outcome": "pending"},
+        )
+    assert response.status_code == 200
+    assert response.get_json().get("profile_removed") is None
+
+    with app.app_context():
+        assert db.session.get(Account, account_id).adspower_profile_id == "keep1"
+    print("OK: без галки профиль не трогается")
+
+
+# ============================================================
+# ПРОКСИ ПОСЛЕ ПРОДАЖИ
+# ============================================================
+def test_proxy_released_on_sale():
+    with app.app_context():
+        account = _add_account("sold@test.de")
+        proxy = _add_proxy(host="9.9.9.9", port="9999")
+        proxy.status = "busy"
+        proxy.account_id = account.id
+        db.session.commit()
+
+        proxies.release_for_sale(account)
+        db.session.commit()
+
+        proxy = db.session.get(Proxy, proxy.id)
+        assert proxy.status == "used"
+        assert proxy.account_id is None
+        assert proxy.used_at is not None
+        assert account.proxy_record is None
+    print("OK: после продажи прокси списывается навсегда")
+
+
+def test_pages_render():
+    client = app.test_client()
+    response = client.post(
+        "/login", data={"username": "admin", "password": "Pass79461355!"}
+    )
+    assert response.status_code in (302, 303)
+
+    for url in ("/", "/proxies", "/adspower/migrate"):
+        response = client.get(url)
+        assert response.status_code == 200, (url, response.status_code)
+        assert b"<!doctype html>" in response.data[:200].lower(), url
+
+    with app.app_context():
+        account = Account.query.filter_by(email="keep@test.de").one()
+        account_id = account.id
+
+    response = client.get(f"/account/{account_id}/adspower/info")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert payload["profile_id"] == "keep1"
+    assert payload["is_on_pc"] in (True, False)
+    print("OK: главная, пул прокси, страница миграции и карточка профиля открываются")
+
+
+if __name__ == "__main__":
+    try:
+        test_proxy_parsing()
+        test_proxy_import_dedup()
+        test_create_profile()
+        test_create_requires_proxy()
+        test_create_refuses_duplicate()
+        test_snapshot_and_delete()
+        test_recreate()
+        test_ticket_removes_profile()
+        test_ticket_keeps_profile_without_flag()
+        test_proxy_released_on_sale()
+        test_pages_render()
+        print("Все тесты профилей AdsPower прошли")
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        if os.path.exists(DB_PATH):
+            os.remove(DB_PATH)

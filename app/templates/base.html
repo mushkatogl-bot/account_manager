@@ -28,6 +28,8 @@
             <a href="/accounting" {% if request.path.startswith('/accounting') %}aria-current="page"{% endif %}>Бухгалтерия</a>
             <a href="/logs" {% if request.path == '/logs' %}aria-current="page"{% endif %}>Логи</a>
             {% if current_user.role == 'admin' %}
+                <a href="/proxies" {% if request.path.startswith('/proxies') %}aria-current="page"{% endif %}>Прокси</a>
+                <a href="/adspower/migrate" {% if request.path.startswith('/adspower') %}aria-current="page"{% endif %}>Ads</a>
                 <a href="/admin/" {% if request.path.startswith('/admin') %}aria-current="page"{% endif %}>Админка</a>
             {% endif %}
         </div>
