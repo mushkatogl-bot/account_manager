@@ -405,6 +405,45 @@ def proxy_status(proxy_id):
     return jsonify(ok=True, status=proxy.status)
 
 
+@bp.route("/proxies/check", methods=["POST"])
+@login_required
+def proxy_check():
+    """Проверяет свободные прокси и помечает нерабочие как мёртвые."""
+    if not _admin_only():
+        return jsonify(ok=False, error="нет доступа"), 403
+
+    limit = request.form.get("limit", 20, type=int) or 20
+    rows = (
+        Proxy.query.filter(Proxy.status.in_(["free", "busy"]))
+        .order_by(Proxy.id.asc())
+        .limit(limit)
+        .all()
+    )
+
+    good, bad = [], []
+    for proxy in rows:
+        ok, ip, reason = proxies.check_proxy(proxy)
+        if ok:
+            good.append({"id": proxy.id, "ip": ip})
+        else:
+            bad.append({"id": proxy.id, "ip": ip, "reason": reason})
+            # Занятую не помечаем мёртвой — она уже у аккаунта.
+            if proxy.status == "free":
+                proxy.status = "dead"
+                proxy.note = (reason or "")[:255]
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="proxies_checked",
+        target="pool",
+        details=f"проверено {len(rows)}, рабочих {len(good)}, отбраковано {len(bad)}",
+    ))
+    db.session.commit()
+
+    return jsonify(ok=True, checked=len(rows), good=good, bad=bad)
+
+
 @bp.route("/proxies/<int:proxy_id>/delete", methods=["POST"])
 @login_required
 def proxy_delete(proxy_id):

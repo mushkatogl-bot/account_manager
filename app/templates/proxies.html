@@ -3,6 +3,7 @@
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
     <h1 class="h4 m-0">Прокси для Ads Browser</h1>
     <div class="d-flex gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="checkProxies()">Проверить прокси</button>
         <span class="badge bg-success">свободно: {{ counts.get('free', 0) }}</span>
         <span class="badge bg-primary">занято: {{ counts.get('busy', 0) }}</span>
         <span class="badge bg-secondary">списано: {{ counts.get('used', 0) }}</span>
@@ -107,6 +108,28 @@ socks5://user:pass@host:port"></textarea>
 {% endif %}
 
 <script>
+async function checkProxies() {
+    const status = document.createElement("div");
+    status.className = "alert alert-info py-2 mt-2";
+    status.textContent = "Проверяю прокси… это может занять минуту";
+    document.querySelector(".card").after(status);
+
+    const res = await fetch("/proxies/check", {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        status.className = "alert alert-danger py-2 mt-2";
+        status.textContent = data.error || "Не удалось проверить";
+        return;
+    }
+
+    status.className = "alert alert-success py-2 mt-2";
+    status.textContent = `Проверено ${data.checked}: рабочих ${data.good.length}, ` +
+        `отбраковано ${data.bad.length}`;
+    if (data.bad.length) {
+        setTimeout(() => location.reload(), 1500);
+    }
+}
+
 async function setProxyStatus(id, status) {
     const res = await fetch(`/proxies/${id}/status`, {
         method: "POST",

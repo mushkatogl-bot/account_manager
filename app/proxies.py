@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from flask import current_app
+
 from app import db
 from app.models import Proxy
 
@@ -138,23 +140,105 @@ def total_count():
     return Proxy.query.count()
 
 
-def take_free(account):
+def _proxy_url(proxy):
+    auth = ""
+    if proxy.username:
+        auth = f"{proxy.username}:{proxy.password}@"
+    return f"{proxy.proxy_type or 'http'}://{auth}{proxy.host}:{proxy.port}"
+
+
+def check_proxy(proxy, attempts=2):
+    """Проверяет, открывает ли прокси Kleinanzeigen.
+
+    Возвращает (ok, ip, причина). Блокировка IP у Кляза временная, поэтому
+    пробуем несколько раз — иногда достаточно «обновить страницу».
+    """
+    import requests
+
+    mapping = {"http": _proxy_url(proxy), "https": _proxy_url(proxy)}
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Safari/537.36"),
+        "Accept-Language": "de-DE,de;q=0.9",
+    }
+
+    ip = ""
+    try:
+        ip = requests.get(
+            "https://api.ipify.org", proxies=mapping, timeout=20
+        ).text.strip()[:20]
+    except Exception as error:  # noqa: BLE001
+        return False, "", f"прокси не отвечает ({type(error).__name__})"
+
+    reason = "неизвестно"
+    for _ in range(max(1, attempts)):
+        try:
+            response = requests.get(
+                "https://www.kleinanzeigen.de/",
+                proxies=mapping, timeout=35, headers=headers,
+            )
+            body = response.text
+            if "IP-Bereich" in body:
+                reason = "IP заблокирован Клязом"
+                continue
+            if response.status_code == 200 and len(body) > 5000:
+                return True, ip, ""
+            reason = f"HTTP {response.status_code}"
+            break
+        except Exception as error:  # noqa: BLE001
+            reason = f"ошибка {type(error).__name__}"
+
+    return False, ip, reason
+
+
+def take_free(account, validate=True, max_tries=None):
     """Выдаёт аккаунту свободную прокси и помечает её занятой.
 
-    Возвращает Proxy или None, если свободных нет.
+    Если ``validate`` — берём не первую попавшуюся, а первую, которая
+    реально открывает Kleinanzeigen. Неподходящие помечаем ``dead``,
+    чтобы больше не выдавались.
+
+    Возвращает Proxy или None, если подходящих нет.
     """
-    proxy = (
+    limit = max_tries or int(
+        current_app.config.get("PROXY_CHECK_TRIES", 8)
+    )
+
+    candidates = (
         Proxy.query.filter_by(status="free")
         .order_by(Proxy.id.asc())
-        .first()
+        .limit(limit)
+        .all()
     )
-    if proxy is None:
+    if not candidates:
         return None
 
-    proxy.status = "busy"
-    proxy.account_id = account.id
-    proxy.assigned_at = datetime.utcnow()
-    return proxy
+    chosen = None
+    if validate:
+        for candidate in candidates:
+            ok, ip, reason = check_proxy(candidate)
+            if ok:
+                chosen = candidate
+                candidate.note = (candidate.note or "")[:200]
+                break
+            candidate.status = "dead"
+            candidate.note = (reason or "не прошла проверку")[:255]
+            current_app.logger.warning(
+                "прокси %s (%s) отбракована: %s",
+                candidate.address, ip or "?", reason,
+            )
+        db.session.commit()
+    else:
+        chosen = candidates[0]
+
+    if chosen is None:
+        return None
+
+    chosen.status = "busy"
+    chosen.account_id = account.id
+    chosen.assigned_at = datetime.utcnow()
+    return chosen
 
 
 def release_for_sale(account):
