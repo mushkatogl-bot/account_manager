@@ -1068,6 +1068,10 @@ def poll_mail(now):
 
 poll_mail.last = 0.0
 
+# Сколько раз не удалось отправить письмо: после трёх попыток не долбим
+# Telegram, но письмо остаётся на сайте.
+_mail_send_failures = {}
+
 
 def notify_mail():
     """Новые письма — владельцу аккаунта (или общий чат), через почтовый бот."""
@@ -1114,7 +1118,7 @@ def notify_mail():
 
         elif message.kind == "registration":
             links = message.registration_links_list
-            stage = "письмо пришло" if message.registration_stage == "first" else "регистрируемся"
+            stage = "письмо пришло" if message.registration_stage == "first" else "⚠️ регистрируемся"
             text = (
                 "📩 <b>Регистрация Kleinanzeigen</b>\n"
                 f"<code>{html.escape(email)}</code>\n"
@@ -1125,7 +1129,7 @@ def notify_mail():
                 text += f"\n\nСсылок: {len(links)}"
             for index, link in enumerate(links, 1):
                 prefix = f"{index}. " if len(links) > 1 else ""
-                text += f"\n{prefix}<a href=\"{html.escape(link)}\">Открыть ссылку</a>"
+                text += f"\n{prefix}🔗 <a href=\"{html.escape(link)}\">Открыть ссылку</a>"
 
         elif message.kind == "receipt":
             text = (
@@ -1182,7 +1186,19 @@ def notify_mail():
             continue
 
         if not mailbot.send(text, chat=chat):
-            return
+            # Например, человек ещё не нажал /start у нового бота.
+            # Не блокируем остальные письма и не зацикливаемся.
+            attempts = _mail_send_failures.get(message.id, 0) + 1
+            _mail_send_failures[message.id] = attempts
+            current_app.logger.warning(
+                "письмо %s не отправлено в чат %s (попытка %s)",
+                message.id, chat, attempts,
+            )
+            if attempts >= 3:
+                mailpoll.mark_notified(message)
+            continue
+
+        _mail_send_failures.pop(message.id, None)
         mailpoll.mark_notified(message)
 
 

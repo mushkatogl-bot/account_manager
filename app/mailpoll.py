@@ -73,12 +73,18 @@ def poll_tabs():
 def poll_accounts():
     """Аккаунты, которые надо опросить прямо сейчас."""
     tabs = poll_tabs()
-    every = max(1, int(current_app.config.get("MAIL_POLL_EVERY_MINUTES", 10)))
+    every = max(1, int(current_app.config.get("MAIL_POLL_EVERY_MINUTES", 20)))
     backoff = timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_HOURS", 6)))
     now = datetime.utcnow()
 
     # Тестовый режим: пока не убедились, что всё хорошо, трогаем один ящик.
     test_email = (current_app.config.get("MAIL_POLL_TEST_EMAIL") or "").strip().lower()
+
+    # Ящики, куда уже пришло уведомление о блокировке: у проданных они
+    # больше не нужны — аккаунт мёртв, опрос прекращаем.
+    blocked_accounts = set(db.session.scalars(
+        select(MailMessage.account_id).where(MailMessage.kind == "blocked").distinct()
+    ))
 
     rows = db.session.scalars(
         select(Account).where(
@@ -89,16 +95,24 @@ def poll_accounts():
 
     # Проданные опрашиваем реже: от них нужны только письма о новых
     # объявлениях, остальное неважно.
-    sold_every = max(1, int(current_app.config.get("MAIL_SOLD_EVERY_MINUTES", 60)))
+    sold_every = max(1, int(current_app.config.get("MAIL_SOLD_EVERY_MINUTES", 180)))
 
     ready = []
     for account in rows:
         if test_email and (account.email or "").strip().lower() != test_email:
             continue
 
+        # «ALL gesperrt» не опрашиваем вообще: аккаунт закрыт навсегда.
+        if account.tab_category == "invalid":
+            continue
+
         is_sold = bool(account.sold)
         if is_sold:
             if "sold" not in tabs:
+                continue
+            # Пришло уведомление о блокировке — ящик проданного аккаунта
+            # больше не нужен.
+            if account.id in blocked_accounts:
                 continue
             interval = timedelta(minutes=sold_every)
         else:
