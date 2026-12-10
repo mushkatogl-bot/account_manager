@@ -380,6 +380,37 @@ def test_receipt_confirms_ticket():
     print("OK: письмо «обращение получено» само ставит галку в тикете")
 
 
+def test_blocked_mail_does_not_change_status():
+    """Автоуведомление о блокировке не переводит аккаунт в «Заблокированные».
+
+    Иначе аккаунт уходит из «Ожидания», где его как раз ждут в работе.
+    """
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        account = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="blocked@example.com", email_password="p",
+            account_password="a", status="online Loshung",
+        )
+        db.session.add(account)
+        db.session.commit()
+        account_id = account.id
+
+        message = MailMessage(
+            account_id=account_id, uid=1, kind="blocked",
+            support_outcome="all_gesperrt",
+            subject="Sperrung deines Nutzerkontos bei Kleinanzeigen",
+        )
+        db.session.add(message)
+        db.session.commit()
+        mailpoll.apply_to_account(message)
+
+        account = db.session.get(Account, account_id)
+        assert account.status == "online Loshung", account.status
+        assert account.tab_category == "pending", account.tab_category
+    print("OK: письмо о блокировке не трогает статус и вкладку")
+
+
 def test_owner_chat_for_message():
     with app.app_context():
         admin = User.query.filter_by(username="admin").one()
@@ -412,6 +443,7 @@ if __name__ == "__main__":
         test_only_pending_tab_and_test_email()
         test_outcome_changes_account()
         test_receipt_confirms_ticket()
+        test_blocked_mail_does_not_change_status()
         test_owner_chat_for_message()
         print("Все тесты почты прошли")
     finally:
