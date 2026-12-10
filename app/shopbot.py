@@ -1096,16 +1096,21 @@ def notify_mail():
                 chat = channel
             titles = message.listing_titles_list
             nick = message.listing_nick or ""
-            text = "🆕 <b>Новое объявление</b>"
-            if nick:
-                text += f"\nНик: <b>{html.escape(nick)}</b>"
+            text = "🆕 <b>Объявление выставлено</b>"
             if titles:
                 for title in titles:
-                    text += f"\n• {html.escape(title)}"
-            else:
-                text += f"\n{html.escape((message.snippet or '')[:300])}"
+                    text += f"\n<b>{html.escape(title)}</b>"
+            if nick:
+                text += f"\nНик: {html.escape(nick)}"
+            if message.ad_id:
+                text += f"\n№ <code>{html.escape(message.ad_id)}</code>"
             if account is not None:
                 text += f"\n<code>{html.escape(email)}</code>"
+            link = ""
+            if message.ad_id:
+                link = f"https://www.kleinanzeigen.de/s-anzeige/{message.ad_id}"
+            if link:
+                text += f"\n<a href=\"{link}\">Открыть объявление</a>"
 
         elif message.kind == "registration":
             links = message.registration_links_list

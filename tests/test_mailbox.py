@@ -437,13 +437,27 @@ def test_owner_chat_for_message():
 
 
 LISTING_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
+Subject: =?UTF-8?B?QW56ZWlnZSDigJ5Cb3dlcnMgV2lsa2lucyBETTYwMSBTMyBwYWFy4oCfIGVyZm9sZ3JlaWNoIHZlcsO2ZmZlbnRsaWNodC4=?=
+Date: Tue, 15 Dec 2026 10:00:00 +0100
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+Vielen Dank, inesmadav! Deine Anzeige wurde erfolgreich ver&ouml;ffentlicht. &#x1F389;
+Bowers Wilkins DM601 S3 paar
+Bowers &amp; Wilkins DM601 S3 - Lautsprecherpaar Verkaufe ein Paar hochwertige... 200 &euro; VB
+Anzeige verwalten
+<a href="https://www.kleinanzeigen.de/m-meine-anzeigen.html?articles=3537609914:65">Anzeige verwalten</a>
+</body></html>
+"""
+
+# Спам Кляза про ЧУЖИЕ объявления — нам не нужен.
+SPAM_LISTING_MAIL = b"""From: Kleinanzeigen <noreply@kleinanzeigen.de>
 Subject: =?UTF-8?B?TmV1ZSBBbnplaWdlIHZvbiBLYW1pbA==?=
 Date: Tue, 15 Dec 2026 10:00:00 +0100
 Content-Type: text/html; charset=utf-8
 
 <html><body>
-Kleinanzeigen | Anzeigen gratis inserieren mit Kleinanzeigen
-Neue Anzeige Kamil hat eine neue Anzeige aufgegeben. Alle Anzeigen ansehen
+Neue Anzeige Kamil hat eine neue Anzeige aufgegeben.
 50968 Siemens Waschmaschine WM 14 E 2 B 1 Anzeige ansehen
 </body></html>
 """
@@ -452,9 +466,16 @@ Neue Anzeige Kamil hat eine neue Anzeige aufgegeben. Alle Anzeigen ansehen
 def test_listing_email():
     parsed = mailbox.parse_message(LISTING_MAIL, 141)
     assert parsed["kind"] == "listing", parsed["kind"]
-    assert parsed["listing_nick"] == "Kamil", parsed["listing_nick"]
-    assert parsed["listing_titles"] == ["Siemens Waschmaschine WM 14 E 2 B 1"], parsed["listing_titles"]
-    print("OK: из письма о новом объявлении достаётся ник и название товара")
+    assert parsed["listing_nick"] == "inesmadav", parsed["listing_nick"]
+    assert parsed["listing_titles"] == ["Bowers Wilkins DM601 S3 paar"], parsed["listing_titles"]
+    assert parsed["ad_id"] == "3537609914", parsed["ad_id"]
+    print("OK: из письма о публикации достаётся название, ник и номер")
+
+
+def test_spam_listing_ignored():
+    parsed = mailbox.parse_message(SPAM_LISTING_MAIL, 142)
+    assert parsed["kind"] == "other", parsed["kind"]
+    print("OK: спам «Neue Anzeige von …» про чужие объявления игнорируется")
 
 
 def test_sold_account_only_listing_notified():
@@ -484,6 +505,7 @@ if __name__ == "__main__":
         test_receipt_and_deletion()
         test_registration_stage()
         test_listing_email()
+        test_spam_listing_ignored()
         test_parse_support_and_other()
         test_poll_one_saves_messages()
         test_auth_error_backoff()

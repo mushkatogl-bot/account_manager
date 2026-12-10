@@ -478,9 +478,10 @@ class MailMessage(db.Model):
     # Номера удалённых объявлений из писем «Löschung» (JSON-массив).
     ad_numbers = db.Column(db.Text, nullable=True)
     ad_titles = db.Column(db.Text, nullable=True)
-    # Новое объявление выставлено: ник и названия товаров (JSON-массив).
+    # Новое объявление выставлено: ник, названия товаров (JSON) и номер.
     listing_nick = db.Column(db.String(120), nullable=True)
     listing_titles = db.Column(db.Text, nullable=True)
+    ad_id = db.Column(db.String(32), nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 

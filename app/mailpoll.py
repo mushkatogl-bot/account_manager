@@ -134,6 +134,7 @@ def poll_one(account, *, force=False):
             listing_titles=json.dumps(
                 item.get("listing_titles") or [], ensure_ascii=False
             ),
+            ad_id=(item.get("ad_id") or None),
         )
         db.session.add(record)
         fresh.append(record)

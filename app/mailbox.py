@@ -77,15 +77,13 @@ _DELETION_SUBJECTS = (
     "löschung ihrer anzeige",
 )
 
-# Объявление выставлено: «Neue Anzeige von X» и подтверждения публикации.
+# Объявление ВЫСТАВЛЕНО (только своё!). «Neue Anzeige von X» — это спам
+# Кляза про чужие объявления, его игнорируем.
 _LISTING_SUBJECTS = (
-    "neue anzeige von",
-    "neue anzeigen von",
-    "anzeige ist online",
-    "anzeige wurde veröffentlicht",
-    "anzeige wurde veroeffentlicht",
-    "anzeige ist jetzt online",
-    "deine anzeige ist",
+    "erfolgreich veröffentlicht",
+    "erfolgreich veroeffentlicht",
+    "wurde erfolgreich veröffentlicht",
+    "wurde erfolgreich veroeffentlicht",
 )
 
 # Мусорные ссылки в письмах KA: логотип, соцсети, помощь, условия.
@@ -390,31 +388,59 @@ def deleted_ads(text):
 # Ник в теме «Neue Anzeige von <ник>».
 _LISTING_NICK_RE = re.compile(r"neue\s+anzeigen?\s+von\s+(.+)$", re.IGNORECASE)
 
-# Название товара в письме: «<PLZ> <название> Anzeige ansehen».
-# Индекс — ровно 5 цифр, название идёт до кнопки «Anzeige ansehen».
-_LISTING_TITLE_RE = re.compile(
-    r"\b\d{5}\s+(.{3,150}?)\s+(?:Anzeige ansehen|Anzeigen ansehen|Jetzt ansehen)",
-    re.IGNORECASE,
+# Ник из письма о публикации: «Vielen Dank, inesmadav! Deine Anzeige…».
+_PUBLISHED_NICK_RE = re.compile(r"Vielen\s+Dank,\s*(.+?)!", re.IGNORECASE)
+
+# Название товара в теме: Anzeige „Bowers Wilkins DM601 S3 paar‟ erfolgreich…
+_PUBLISHED_TITLE_RE = re.compile(
+    r"Anzeige\s+[„\"'](.+?)[“\"'‟]\s+(?:wurde\s+)?erfolgreich",
+    re.IGNORECASE | re.DOTALL,
 )
 
+# Название после «erfolgreich veröffentlicht. 🎉 <название>» — запасной путь.
+_PUBLISHED_BODY_RE = re.compile(
+    r"erfolgreich\s+ver(?:ö|oe)ffentlicht\.?\s*[^\w]*\s*(.{3,150}?)\s+"
+    r"(?:Anzeige verwalten|Anzeige\s+verwalten)",
+    re.IGNORECASE | re.DOTALL,
+)
 
-def listing_info(subject, text):
-    """(ник, [названия товаров]) из письма о новом объявлении."""
+# Номер объявления: articles=3537609914:65 или adId=3537609914.
+_AD_ID_RE = re.compile(r"(?:articles=|adId=)(\d{6,})", re.IGNORECASE)
+
+
+def listing_info(subject, text, links=None):
+    """(ник, [названия], номер объявления) из письма о публикации."""
     nick = ""
-    match = _LISTING_NICK_RE.search((subject or "").strip())
+    match = _PUBLISHED_NICK_RE.search(text or "")
     if match:
         nick = match.group(1).strip()[:120]
 
     titles = []
-    for raw in _LISTING_TITLE_RE.findall(text or ""):
-        title = html_lib.unescape(raw)
-        title = re.sub(r"\s+", " ", title).strip(" -–—")
-        # Иногда в название попадает мусор из вёрстки — отсекаем короткое.
-        if len(title) < 3:
-            continue
-        if title and title not in titles:
+    match = _PUBLISHED_TITLE_RE.search(subject or "")
+    if match:
+        title = re.sub(r"\s+", " ", html_lib.unescape(match.group(1))).strip()
+        if len(title) >= 3:
             titles.append(title[:200])
-    return nick, titles[:10]
+
+    if not titles:
+        match = _PUBLISHED_BODY_RE.search(text or "")
+        if match:
+            title = re.sub(r"\s+", " ", html_lib.unescape(match.group(1))).strip(" -–—")
+            if len(title) >= 3:
+                titles.append(title[:200])
+
+    ad_id = ""
+    for url in links or []:
+        found = _AD_ID_RE.search(url or "")
+        if found:
+            ad_id = found.group(1)
+            break
+    if not ad_id:
+        found = _AD_ID_RE.search(text or "")
+        if found:
+            ad_id = found.group(1)
+
+    return nick, titles[:10], ad_id
 
 
 def parse_message(raw, uid):
@@ -459,9 +485,9 @@ def parse_message(raw, uid):
     if kind == "deletion":
         ad_numbers, ad_titles = deleted_ads(text)
 
-    listing_nick, listing_titles = ("", [])
+    listing_nick, listing_titles, ad_id = ("", [], "")
     if kind == "listing":
-        listing_nick, listing_titles = listing_info(subject, text)
+        listing_nick, listing_titles, ad_id = listing_info(subject, text, links)
 
     snippet = re.sub(r"\s+", " ", text).strip()[:600]
     return {
@@ -480,6 +506,7 @@ def parse_message(raw, uid):
         "ad_titles": ad_titles,
         "listing_nick": listing_nick,
         "listing_titles": listing_titles,
+        "ad_id": ad_id,
     }
 
 
