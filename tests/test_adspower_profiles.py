@@ -602,6 +602,34 @@ def test_recreate_without_snapshot():
     print("OK: воссоздание работает даже без снапшота — из карточки аккаунта")
 
 
+def test_snapshot_not_wiped_by_repeat():
+    """Повторное «Собрать и удалить» не должно отнимать куки."""
+    with app.app_context():
+        account = Account.query.filter_by(email="create@test.de").one()
+        account_id = account.id
+        # Профиль уже удалён, снапшот с куками есть.
+        account.adspower_profile_id = None
+        account.adspower_snapshot = json.dumps({
+            "profile_id": "old1",
+            "username": "create@test.de",
+            "password": "acc-pass",
+            "cookies": [{"name": "ka_session", "value": "1",
+                         "domain": ".kleinanzeigen.de"}],
+            "proxy": {"proxy_host": "1.2.3.4", "proxy_port": "1000"},
+            "fingerprint": {"webrtc": "disabled"},
+        })
+        db.session.commit()
+
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        snapshot = adspower_profiles.snapshot_and_delete(account)
+        assert len(snapshot["cookies"]) == 1, snapshot["cookies"]
+        assert snapshot["proxy"]["proxy_host"] == "1.2.3.4"
+        assert snapshot["fingerprint"]["webrtc"] == "disabled"
+        assert account.can_recreate_profile is True
+    print("OK: повторное удаление сохраняет куки, прокси и отпечаток")
+
+
 def test_all_routes_exist():
     """Все кнопки карточки должны иметь живой маршрут.
 
@@ -644,6 +672,7 @@ if __name__ == "__main__":
         test_sync_links_and_proxies()
         test_edit_does_not_wipe_cookies()
         test_recreate_without_snapshot()
+        test_snapshot_not_wiped_by_repeat()
         test_all_routes_exist()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")

@@ -147,8 +147,9 @@ def create_for_account(account, actor=None):
 def snapshot_and_delete(account, *, actor=None):
     """Снимает снапшот и удаляет профиль.
 
-    Если профиль уже удалён в AdsPower — всё равно сохраняем то, что знаем
-    (прокси и логин), чтобы аккаунт можно было воссоздать.
+    Если профиль уже удалён в AdsPower — сохраняем то, что знаем, но
+    НИКОГДА не затираем хороший снапшот пустым: повторное нажатие кнопки
+    не должно отнимать куки.
     """
     profile_id = (account.adspower_profile_id or "").strip()
     profile = None
@@ -166,20 +167,37 @@ def snapshot_and_delete(account, *, actor=None):
             except adspower.AdsPowerError:
                 cookies = []
 
+    old_snapshot = account.adspower_snapshot_data or {}
+
+    # Куки: свежие из профиля -> из прошлого снапшота -> из поля аккаунта.
+    if not cookies:
+        cookies = list(old_snapshot.get("cookies") or [])
+    if not cookies and account.cookies_text:
+        try:
+            parsed = json.loads(account.cookies_text)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            cookies = [c for c in parsed if isinstance(c, dict)]
+
     fingerprint = {}
     if account.adspower_fingerprint:
         try:
             fingerprint = json.loads(account.adspower_fingerprint) or {}
         except (TypeError, ValueError):
             fingerprint = {}
+    if not fingerprint:
+        fingerprint = old_snapshot.get("fingerprint") or {}
 
     snapshot = build_snapshot(
         profile or {
-            "profile_id": profile_id,
+            "profile_id": profile_id or old_snapshot.get("profile_id", ""),
             "name": account.email,
-            "username": account.email,
-            "password": account.account_password,
+            "username": old_snapshot.get("username") or account.email,
+            "password": old_snapshot.get("password") or account.account_password,
             "platform": _platform(),
+            "group_id": old_snapshot.get("group_id", ""),
+            "group_name": old_snapshot.get("group_name", ""),
         },
         fingerprint=fingerprint,
         cookies=cookies,
@@ -190,6 +208,8 @@ def snapshot_and_delete(account, *, actor=None):
     if proxy is not None:
         snapshot["proxy"] = proxy.to_config()
         snapshot["proxy_stats_url"] = proxy.stats_url
+    elif not (snapshot.get("proxy") or {}).get("proxy_host"):
+        snapshot["proxy"] = old_snapshot.get("proxy") or {}
 
     account.adspower_snapshot = json.dumps(snapshot, ensure_ascii=False)
 

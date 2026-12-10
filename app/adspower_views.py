@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import time
+
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
@@ -10,6 +12,10 @@ from app import adspower, adspower_profiles, db, proxies
 from app.models import Account, Log, Proxy
 
 bp = Blueprint("adspower_views", __name__)
+
+# Пауза между аккаунтами в массовой операции: AdsPower ограничивает частоту
+# запросов (cookies — примерно 1 запрос в секунду).
+BULK_DELAY_SECONDS = 0.4
 
 
 # ============================================================
@@ -291,20 +297,33 @@ def bulk():
         result["id"] = acc_id
         result["email"] = account.email
         results.append(result)
+        # AdsPower не любит частые запросы (лимит ~1 запрос в секунду
+        # на cookies) — между аккаунтами делаем паузу.
+        time.sleep(BULK_DELAY_SECONDS)
 
     done = sum(1 for item in results if item.get("ok"))
-    return jsonify(ok=True, done=done, total=len(results), results=results)
+    skipped = sum(1 for item in results if item.get("skipped"))
+    return jsonify(
+        ok=True, done=done, total=len(results), skipped=skipped, results=results
+    )
 
 
 def _bulk_one(action, account):
     try:
         if action == "create":
+            if account.adspower_profile_id:
+                return {"ok": True, "skipped": True, "note": "профиль уже есть"}
             adspower_profiles.create_for_account(account)
             return {"ok": True}
         if action == "pull":
+            if not account.adspower_profile_id:
+                return {"ok": True, "skipped": True, "note": "профиля нет"}
             adspower_profiles.pull_cookies(account)
             return {"ok": True}
         if action == "snapshot-delete":
+            if not account.adspower_profile_id:
+                # Профиля уже нет: повторять нечего, снапшот не трогаем.
+                return {"ok": True, "skipped": True, "note": "профиля уже нет"}
             adspower_profiles.snapshot_and_delete(account)
             return {"ok": True}
     except (adspower_profiles.ProfileError, adspower.AdsPowerError) as problem:

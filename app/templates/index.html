@@ -1618,11 +1618,13 @@ async function bulkAds(action) {
         }
 
         const failed = (data.results || []).filter(r => !r.ok);
-        if (status) status.textContent = `Готово: ${data.done} из ${data.total}`;
+        if (status) status.textContent = `Готово: ${data.done} из ${data.total}` +
+            (data.skipped ? `, пропущено: ${data.skipped}` : "");
         if (failed.length) {
             alert(`Готово: ${data.done} из ${data.total}.\nНе получилось:\n` +
                 failed.map(r => `${r.email}: ${r.error}`).join("\n"));
         }
+        bulkClear();
         tooltipDataCache = {};
         if (action === "create" || action === "snapshot-delete") {
             setTimeout(() => location.reload(), 800);
