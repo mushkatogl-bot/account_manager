@@ -29,6 +29,8 @@ app.config["ADSPOWER_API_URL"] = "http://ads.test:50325"
 app.config["ADSPOWER_API_KEY"] = ""
 app.config["ADSPOWER_COOKIE_DOMAIN"] = "kleinanzeigen.de"
 app.config["ADSPOWER_GROUP_NAME"] = "Online"
+# Проверка прокси ходит в интернет — в тестах не нужна.
+app.config["PROXY_VALIDATE"] = False
 
 COOKIES = [
     {"name": "ka_session", "value": "1", "domain": ".kleinanzeigen.de", "path": "/"},

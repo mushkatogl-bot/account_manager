@@ -205,6 +205,9 @@ def take_free(account, validate=True, max_tries=None):
         current_app.config.get("PROXY_CHECK_TRIES", 8)
     )
 
+    if not current_app.config.get("PROXY_VALIDATE", True):
+        validate = False
+
     candidates = (
         Proxy.query.filter_by(status="free")
         .order_by(Proxy.id.asc())

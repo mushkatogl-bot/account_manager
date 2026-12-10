@@ -48,6 +48,8 @@ class Config:
     ADSPOWER_PLATFORM = os.environ.get("ADSPOWER_PLATFORM", "kleinanzeigen.de")
     # Сколько прокси проверять при выдаче, если первая не открывает Кляза.
     PROXY_CHECK_TRIES = int(os.environ.get("PROXY_CHECK_TRIES", "8"))
+    # Проверять прокси перед выдачей (в тестах выключается).
+    PROXY_VALIDATE = os.environ.get("PROXY_VALIDATE", "1") not in ("0", "false", "False")
     # Через сколько минут после выдачи заказа удалять профиль AdsPower.
     ADSPOWER_DELETE_AFTER_MINUTES = int(
         os.environ.get("ADSPOWER_DELETE_AFTER_MINUTES", "60")
@@ -78,25 +80,6 @@ class Config:
     MAIL_CYCLE_SECONDS = int(os.environ.get("MAIL_CYCLE_SECONDS", "120"))
     # Тестовый режим: опрашивать только этот ящик (пусто — обычный режим).
     MAIL_POLL_TEST_EMAIL = os.environ.get("MAIL_POLL_TEST_EMAIL", "").strip()
-
-    # --- bob-sms: покупка номеров для регистрации ---
-    # Ключ API. Пусто — покупка номеров выключена.
-    BOB_SMS_API_KEY = os.environ.get("BOB_SMS_API_KEY", "").strip()
-    # Какие провайдеры разрешены (через запятую). По умолчанию только bob.
-    BOB_ALLOWED_GATEWAYS = os.environ.get("BOB_ALLOWED_GATEWAYS", "bob")
-    # Максимальная цена номера, $.
-    BOB_MAX_PRICE = float(os.environ.get("BOB_MAX_PRICE", "0.6"))
-    # Сервис и страна для покупки.
-    BOB_SERVICE = os.environ.get("BOB_SERVICE", "kleinanzeigen")
-    BOB_COUNTRY = os.environ.get("BOB_COUNTRY", "DE")
-
-    # --- Автоматическая регистрация (агент на ПК) ---
-    # Агент забирает задачи у сайта. Ключ — общий секрет.
-    AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip()
-    # Сколько минут ждать письмо с первой ссылкой, прежде чем сдаться.
-    REG_WAIT_FIRST_LINK_MINUTES = int(
-        os.environ.get("REG_WAIT_FIRST_LINK_MINUTES", "10")
-    )
 
     # --- Отдельный бот для почтовых оповещений ---
     # Токен нового бота от @BotFather. Пусто — шлём через основного бота.

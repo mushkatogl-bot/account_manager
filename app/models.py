@@ -80,24 +80,6 @@ class Account(db.Model):
     mail_error = db.Column(db.String(255), nullable=True)
     mail_error_at = db.Column(db.DateTime, nullable=True)
 
-    # --- Автоматическая регистрация ---
-    # none → profile → form → wait_link1 → link1 → wait_link2 → link2
-    #   → sms → code → login_wait → logged_in | failed
-    reg_state = db.Column(db.String(24), nullable=True)
-    reg_state_at = db.Column(db.DateTime, nullable=True)
-    reg_error = db.Column(db.String(500), nullable=True)
-    # Купленный номер: заказ в bob, номер, код, цена.
-    sms_order_id = db.Column(db.String(32), nullable=True)
-    sms_phone = db.Column(db.String(32), nullable=True)
-    sms_code = db.Column(db.String(16), nullable=True)
-    sms_price = db.Column(db.String(16), nullable=True)
-    # Сколько раз пробовали (защита от бесконечных попыток).
-    reg_attempts = db.Column(db.Integer, default=0)
-    # Задача для агента на ПК: что ему делать сейчас.
-    agent_task = db.Column(db.String(32), nullable=True)
-    agent_task_at = db.Column(db.DateTime, nullable=True)
-    agent_result = db.Column(db.String(500), nullable=True)
-
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма
     support_text = db.Column(db.Text, nullable=True)            # текст письма

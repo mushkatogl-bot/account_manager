@@ -378,19 +378,6 @@ def apply_to_account(message):
     if message.kind == "receipt":
         _apply_receipt(account, message)
         change = "обращение в ТП подтверждено письмом"
-    elif message.kind == "registration":
-        # Письмо с ссылкой — двигаем регистрацию вперёд.
-        from app import registration
-        try:
-            registration.on_link_received(
-                account, message.registration_stage or "first"
-            )
-            if message.registration_stage == "reminder":
-                change = "пришла вторая ссылка — можно входить"
-            else:
-                change = "пришла первая ссылка"
-        except Exception:  # noqa: BLE001
-            current_app.logger.exception("не удалось продвинуть регистрацию")
     elif message.kind == "support":
         outcome = _apply_support_outcome(account, message)
         if outcome == "unlocked":
