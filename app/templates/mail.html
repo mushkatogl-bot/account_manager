@@ -14,6 +14,7 @@
             <button type="submit" class="btn btn-sm btn-outline-secondary">Прочитать все</button>
         </form>
         <button type="button" class="btn btn-sm btn-outline-success" onclick="testBot()">Проверить бота</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="testChannel()">Проверить канал</button>
         {% endif %}
     </div>
 </div>
@@ -109,6 +110,14 @@ async function testBot() {
     }
     alert(`Сообщение отправлено${data.bot ? " через @" + data.bot : ""}.` +
         (data.separate ? "" : "\n\nВнимание: используется основной бот витрины."));
+async function testChannel() {
+    const res = await fetch("/mail/test-notify?target=channel", {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        alert(data.error || "Не удалось отправить в канал");
+        return;
+    }
+    alert(`Сообщение отправлено в канал ${data.channel}.`);
 }
 </script>
 {% endblock %}

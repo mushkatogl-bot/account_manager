@@ -97,11 +97,13 @@ def check_one(acc_id):
 @bp.route("/mail/test-notify", methods=["POST"])
 @login_required
 def test_notify():
-    """Проверка почтового бота: одно тестовое сообщение владельцу."""
+    """Проверка почтового бота: одно тестовое сообщение владельцу или в канал."""
     if current_user.role != "admin":
         return jsonify(ok=False, error="Только для админа"), 403
 
     from app import mailbot
+
+    target = (request.form.get("target") or request.args.get("target") or "").strip()
 
     if not mailbot.configured():
         return jsonify(
@@ -109,6 +111,26 @@ def test_notify():
             error="Почтовый бот не настроен: нужен MAIL_BOT_TOKEN "
                   "(и MAIL_BOT_CHAT_ID либо TELEGRAM_OWNER_ID)",
         ), 400
+
+    if target == "channel":
+        channel = (current_app.config.get("MAIL_LISTING_CHANNEL") or "").strip()
+        if not channel:
+            return jsonify(
+                ok=False,
+                error="Канал не задан: добавьте MAIL_LISTING_CHANNEL в .env "
+                      "(например -1001234567890) и перезапустите сервис",
+            ), 400
+        ok = mailbot.send(
+            "🧪 Проверка канала: сюда будут приходить новые объявления.",
+            chat=channel,
+        )
+        if not ok:
+            return jsonify(
+                ok=False,
+                error="Не удалось написать в канал. Добавьте бота в канал "
+                      "администратором и проверьте id (начинается с -100).",
+            ), 502
+        return jsonify(ok=True, bot=mailbot.whoami(), channel=channel)
 
     if not mailbot.send("🧪 Проверка почтового бота: связь работает."):
         return jsonify(
