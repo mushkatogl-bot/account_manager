@@ -11,3 +11,8 @@ account.txt
 app/static/shop_bg/*.jpg
 app/static/shop_bg/*.png
 app/static/shop_bg/*.jpeg
+
+# Агент: скриншоты и HTML содержат IP прокси и данные аккаунтов
+agent/shots/
+agent/agent.log
+agent/.env
