@@ -321,6 +321,11 @@ class Account(db.Model):
         return any(t.screens_sent for t in self.support_tickets)
 
     @property
+    def mail_confirmed(self):
+        """Письмо «обращение получено» пришло — конвертик с галочкой."""
+        return any(getattr(t, "confirmed", False) for t in self.support_tickets)
+
+    @property
     def first_ticket_date(self):
         """Дата первого тикета"""
         if not self.support_tickets:

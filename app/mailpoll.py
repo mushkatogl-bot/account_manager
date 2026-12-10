@@ -282,10 +282,15 @@ def apply_to_account(message):
         outcome = _apply_support_outcome(account, message)
         change = f"ответ ТП: {outcome or 'не распознан'}"
     elif message.kind == "blocked":
-        # Автоуведомление «Sperrung deines Nutzerkontos» — это только начало
-        # истории: аккаунт заблокировали, сейчас пишем в ТП. Статус НЕ меняем,
-        # иначе аккаунт уйдёт из «Ожидания» и потеряется из работы.
-        change = "письмо о блокировке (статус не тронут)"
+        # Автоуведомление «Sperrung deines Nutzerkontos»: аккаунт закрыли.
+        # Ставим «Gesperrt» (не «ALL gesperrt»!) — это ещё не отказ ТП,
+        # работа продолжается: пишем обращение и ждём ответа. Вкладка
+        # «Ожидание» при этом сохраняется.
+        if account.status != "ALL gesperrt" and account.status != "Gesperrt":
+            account.status = "Gesperrt"
+            change = "статус → Gesperrt (письмо о блокировке)"
+        else:
+            change = "письмо о блокировке"
 
     db.session.commit()
     return change
