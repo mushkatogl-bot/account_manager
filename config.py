@@ -58,16 +58,19 @@ class Config:
     # Какие вкладки опрашивать. «pending» — ожидание, «sold» — проданные
     # (у них нужны только письма о новых объявлениях).
     MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending,sold")
-    # Как часто перепроверять один ящик (минуты).
-    MAIL_POLL_EVERY_MINUTES = int(os.environ.get("MAIL_POLL_EVERY_MINUTES", "10"))
-    # Проданные аккаунты опрашиваем реже — раз в час.
-    MAIL_SOLD_EVERY_MINUTES = int(os.environ.get("MAIL_SOLD_EVERY_MINUTES", "60"))
-    # Канал (или chat_id) для сообщений о новых объявлениях проданных аккаунтов.
-    MAIL_LISTING_CHANNEL = os.environ.get("MAIL_LISTING_CHANNEL", "").strip()
+    # Как часто перепроверять один ящик (минуты). Не частим: GMX не любит
+    # частые логины и может временно закрыть доступ.
+    MAIL_POLL_EVERY_MINUTES = int(os.environ.get("MAIL_POLL_EVERY_MINUTES", "20"))
+    # Проданные аккаунты опрашиваем реже — раз в 3 часа.
+    MAIL_SOLD_EVERY_MINUTES = int(os.environ.get("MAIL_SOLD_EVERY_MINUTES", "180"))
     # Сколько ящиков за один проход воркера (защита от лавины логинов).
-    MAIL_MAX_PER_CYCLE = int(os.environ.get("MAIL_MAX_PER_CYCLE", "25"))
+    MAIL_MAX_PER_CYCLE = int(os.environ.get("MAIL_MAX_PER_CYCLE", "8"))
     # Сколько часов не трогать ящик после ошибки входа.
     MAIL_AUTH_BACKOFF_HOURS = float(os.environ.get("MAIL_AUTH_BACKOFF_HOURS", "6"))
+    # Пауза всего опроса, если почтовый сервер намекнул на лимит (минуты).
+    MAIL_PAUSE_MINUTES = int(os.environ.get("MAIL_PAUSE_MINUTES", "60"))
+    # Канал (или chat_id) для сообщений о новых объявлениях проданных аккаунтов.
+    MAIL_LISTING_CHANNEL = os.environ.get("MAIL_LISTING_CHANNEL", "").strip()
     # Слать новые письма владельцу в Telegram.
     MAIL_NOTIFY_TELEGRAM = os.environ.get("MAIL_NOTIFY_TELEGRAM", "1") not in ("0", "false", "False")
     # Как часто воркер заходит в почту (секунды).

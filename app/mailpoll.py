@@ -27,6 +27,44 @@ def enabled():
     return bool(current_app.config.get("MAIL_POLL_ENABLED", True))
 
 
+# Предохранитель: если GMX начал отвечать «слишком много запросов»,
+# останавливаем весь опрос на время, чтобы не получить блокировку ящиков.
+_pause_until = None
+_limit_hits = 0
+
+
+def _register_limit_error(error):
+    """Считает «лимитные» ошибки и при повторе ставит опрос на паузу."""
+    global _pause_until, _limit_hits
+
+    text = str(error).lower()
+    looks_like_limit = any(
+        word in text for word in ("too many", "limit", "block", "rate", "try again")
+    )
+    if not looks_like_limit:
+        return
+
+    _limit_hits += 1
+    if _limit_hits >= 2:
+        minutes = int(current_app.config.get("MAIL_PAUSE_MINUTES", 60))
+        _pause_until = datetime.utcnow() + timedelta(minutes=minutes)
+        _limit_hits = 0
+        current_app.logger.warning(
+            "почта: GMX ограничил доступ, опрос остановлен на %s мин", minutes
+        )
+
+
+def paused():
+    """Опрос на паузе после лимита со стороны почтового сервера."""
+    global _pause_until
+    if _pause_until is None:
+        return False
+    if datetime.utcnow() >= _pause_until:
+        _pause_until = None
+        return False
+    return True
+
+
 def poll_tabs():
     raw = (current_app.config.get("MAIL_POLL_TABS") or "pending,sold").strip()
     return {part.strip() for part in raw.split(",") if part.strip()}
@@ -160,8 +198,10 @@ def run_cycle(limit=None):
     """Один проход по ящикам. Возвращает (проверено, новых писем, ошибок)."""
     if not enabled():
         return 0, 0, []
+    if paused():
+        return 0, 0, []
 
-    max_per_cycle = limit or int(current_app.config.get("MAIL_MAX_PER_CYCLE", 25))
+    max_per_cycle = limit or int(current_app.config.get("MAIL_MAX_PER_CYCLE", 8))
     checked = 0
     fresh_count = 0
     errors = []
@@ -171,6 +211,7 @@ def run_cycle(limit=None):
         try:
             fresh = poll_one(account)
         except mailbox.MailError as error:
+            _register_limit_error(error)
             errors.append((account.email, str(error)))
             continue
         fresh_count += len(fresh)
