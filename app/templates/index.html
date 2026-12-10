@@ -616,6 +616,10 @@
                 <span id="e_ads_state" class="badge bg-secondary">нет</span>
               </label>
               <div class="small text-muted mb-2" id="e_ads_details">—</div>
+              <details class="mb-2 d-none" id="e_ads_more">
+                <summary class="small text-muted" style="cursor:pointer">Данные профиля</summary>
+                <div class="small mt-1 font-monospace" id="e_ads_more_body" style="white-space:pre-wrap"></div>
+              </details>
               <div class="d-flex gap-2 flex-wrap">
                 <button type="button" class="btn btn-sm btn-outline-success" id="e_ads_create"
                         onclick="adsCreate()"
@@ -1319,6 +1323,22 @@ function renderAdsProfile(data) {
         parts.push("профиль ещё не создан");
     }
     details.textContent = parts.join(" · ");
+
+    const more = document.getElementById("e_ads_more");
+    const moreBody = document.getElementById("e_ads_more_body");
+    if (more && moreBody) {
+        const lines = [];
+        const proxyLine = (data.proxy && data.proxy.one_line) || data.snapshot_proxy_line || "";
+        if (proxyLine) lines.push(`Прокси: ${proxyLine}`);
+        if (data.proxy && data.proxy.stats_url) lines.push(`Статистика: ${data.proxy.stats_url}`);
+        const login = data.snapshot_username || (document.getElementById("e_email").value || "");
+        if (login) lines.push(`Логин: ${login}`);
+        if (data.snapshot_group) lines.push(`Группа: ${data.snapshot_group}`);
+        if (data.snapshot_fakey) lines.push(`2FA: ${data.snapshot_fakey}`);
+        if (data.snapshot_at) lines.push(`Снапшот: ${data.snapshot_at}`);
+        moreBody.textContent = lines.join("\n");
+        more.classList.toggle("d-none", lines.length === 0);
+    }
 
     btnCreate.classList.toggle("d-none", !!data.profile_id);
     btnPull.classList.toggle("d-none", !data.profile_id);

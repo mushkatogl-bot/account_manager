@@ -70,10 +70,22 @@ def info(acc_id):
             "stats_url": (proxy.stats_url if proxy else "") or "",
         },
         snapshot_proxy=(snapshot.get("proxy") or {}).get("proxy_host") or "",
+        snapshot_proxy_line=_proxy_line(snapshot.get("proxy") or {}),
         snapshot_username=snapshot.get("username") or "",
         snapshot_group=snapshot.get("group_name") or "",
+        snapshot_fakey=snapshot.get("fakey") or "",
         free_proxies=proxies.free_count(),
     )
+
+
+def _proxy_line(proxy):
+    """Одна строка прокси с логином и паролем — для копирования."""
+    if not proxy.get("proxy_host"):
+        return ""
+    auth = ""
+    if proxy.get("proxy_user"):
+        auth = f"{proxy['proxy_user']}:{proxy.get('proxy_password') or ''}@"
+    return f"{proxy.get('proxy_type') or 'http'}://{auth}{proxy['proxy_host']}:{proxy.get('proxy_port') or ''}"
 
 
 def _fmt(value):
