@@ -75,6 +75,14 @@ def check_one(acc_id):
     except mailbox.MailError as error:
         return jsonify(ok=False, error=str(error)), 502
 
+    # Проверили вручную — сразу отправляем уведомления, не ждём воркера.
+    if fresh:
+        try:
+            from app.shopbot import notify_mail
+            notify_mail()
+        except Exception:  # noqa: BLE001 — почта важнее уведомления
+            current_app.logger.exception("не удалось отправить уведомления")
+
     return jsonify(
         ok=True,
         new=len(fresh),

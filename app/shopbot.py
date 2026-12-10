@@ -1206,14 +1206,17 @@ def notify_mail():
             attempts = _mail_send_failures.get(message.id, 0) + 1
             _mail_send_failures[message.id] = attempts
             current_app.logger.warning(
-                "письмо %s не отправлено в чат %s (попытка %s)",
-                message.id, chat, attempts,
+                "письмо %s (%s) не отправлено в чат %s (попытка %s)",
+                message.id, message.kind, chat, attempts,
             )
             if attempts >= 3:
                 mailpoll.mark_notified(message)
             continue
 
         _mail_send_failures.pop(message.id, None)
+        current_app.logger.info(
+            "письмо %s (%s) отправлено в чат %s", message.id, message.kind, chat
+        )
         mailpoll.mark_notified(message)
 
 
