@@ -31,39 +31,17 @@ def enabled():
 
 
 # Предохранитель: если GMX начал отвечать «слишком много запросов»,
-# останавливаем весь опрос на время, чтобы не получить блокировку ящиков.
+# Предохранитель: если почтовый сервер начал отбивать входы, останавливаем
+# весь опрос на время, чтобы не получить блокировку ящиков.
 _pause_until = None
-_limit_hits = 0
-
-
-def _register_limit_error(error):
-    """Считает «лимитные» ошибки и при повторе ставит опрос на паузу."""
-    global _pause_until, _limit_hits
-
-    text = str(error).lower()
-    looks_like_limit = any(
-        word in text for word in ("too many", "limit", "block", "rate", "try again")
-    )
-    if not looks_like_limit:
-        return
-
-    _limit_hits += 1
-    if _limit_hits >= 2:
-        minutes = int(current_app.config.get("MAIL_PAUSE_MINUTES", 60))
-        _pause_until = datetime.utcnow() + timedelta(minutes=minutes)
-        _limit_hits = 0
-        current_app.logger.warning(
-            "почта: GMX ограничил доступ, опрос остановлен на %s мин", minutes
-        )
 
 
 def _pause_polling(minutes=None):
     """Ставит опрос на паузу: почтовый сервер не любит частые входы."""
-    global _pause_until, _limit_hits
+    global _pause_until
     if minutes is None:
         minutes = int(current_app.config.get("MAIL_PAUSE_MINUTES", 60))
     _pause_until = datetime.utcnow() + timedelta(minutes=minutes)
-    _limit_hits = 0
     current_app.logger.warning(
         "почта: опрос остановлен на %s мин (лимит входов)", minutes
     )
