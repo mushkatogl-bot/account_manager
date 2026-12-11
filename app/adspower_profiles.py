@@ -244,6 +244,89 @@ def snapshot_and_delete(account, *, actor=None):
     return snapshot
 
 
+def replace_proxy(account, *, validate=None):
+    """Меняет прокси аккаунта на новую из пула.
+
+    Старую возвращаем в пул, если она живая, или помечаем ``dead``, если
+    нет — иначе она снова кому-то достанется. Профиль в AdsPower
+    обновляем на месте: куки и отпечаток сохраняются.
+    """
+    owner_id = _owner(account)
+    old = account.proxy_record
+
+    if validate is None:
+        validate = bool(current_app.config.get("PROXY_VALIDATE", True))
+
+    # Решаем заранее, что делать со старой, но в пул её пока не отдаём:
+    # иначе take_free может выбрать её же и «замена» ничего не изменит.
+    old_target = ""
+    if old is not None:
+        alive = False
+        if validate:
+            try:
+                alive, _ip, _reason = proxies.check_proxy(old)
+            except Exception:  # noqa: BLE001 — проверка не должна мешать замене
+                alive = False
+        # Без проверки не угадываем: заменённую прокси списываем, вернуть
+        # её в пул можно кнопкой «Вернуть» на странице «Прокси».
+        old_target = "free" if (alive and validate) else "dead"
+        old.status = "dead"
+        db.session.commit()
+
+    try:
+        new = proxies.take_free(account, validate=validate, owner_id=owner_id)
+    except Exception:
+        if old is not None:
+            old.status = "busy"
+            db.session.commit()
+        raise
+
+    if new is None:
+        # Откатываем: старую не тронули, а взять нечего.
+        if old is not None:
+            old.status = "busy"
+            db.session.commit()
+        raise ProfileError(
+            "Свободных прокси в пуле нет. Загрузите новые на странице «Прокси»."
+        )
+
+    if old is not None:
+        old.status = old_target
+        old.account_id = None
+        old.assigned_at = None
+        if old_target == "dead":
+            old.note = "заменена: не прошла проверку"[:255]
+        db.session.commit()
+
+    profile_id = account.adspower_profile_id
+    if profile_id:
+        if not adspower.configured(owner_id):
+            raise ProfileError(
+                "Ads Browser недоступен: профиль не обновлён, но прокси в базе "
+                "уже заменена. Запустите туннель и повторите."
+            )
+        try:
+            adspower.update_profile_proxy(profile_id, new.to_config(), owner_id)
+        except adspower.AdsPowerError as error:
+            raise ProfileError(
+                f"Ads Browser не принял новую прокси: {error}"
+            ) from error
+
+    # Снапшот тоже должен знать про новую прокси, иначе «Воссоздать»
+    # вернёт старую.
+    snapshot = account.adspower_snapshot_data or {}
+    if snapshot:
+        snapshot["proxy"] = new.to_config()
+        snapshot["proxy_stats_url"] = new.stats_url
+        account.adspower_snapshot = json.dumps(snapshot, ensure_ascii=False)
+
+    _log("adspower_proxy_replaced", account,
+         f"прокси {old.address if old else '—'} → {new.address}"
+         f" (старая: {old_target or '—'})")
+    db.session.commit()
+    return new, old
+
+
 def _ensure_proxy(account, profile):
     """Заносит прокси ручного профиля в пул как занятую этим аккаунтом."""
     if account.proxy_record is not None:

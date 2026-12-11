@@ -609,6 +609,11 @@
                         title="Собрать профиль заново по сохранённому снапшоту">
                   {{ account_icon('refresh') }} Воссоздать профиль
                 </button>
+                <button type="button" class="btn btn-sm btn-outline-dark" id="e_ads_proxy_replace"
+                        onclick="adsProxyReplace()"
+                        title="Взять новую прокси из пула. Старая вернётся в пул, если живая, иначе спишется. Куки и отпечаток сохранятся.">
+                  {{ account_icon('refresh') }} Заменить прокси
+                </button>
                 <button type="button" class="btn btn-sm btn-outline-danger" id="e_ads_delete"
                         onclick="adsSnapshotDelete()"
                         title="Сохранить прокси, логин и куки, затем удалить профиль из Ads Browser">
@@ -1443,6 +1448,25 @@ async function adsRecreate() {
     document.getElementById("e_is_on_pc").checked = true;
     await loadAdsProfile(id);
     alert(`Профиль воссоздан: ${data.profile_id}`);
+}
+
+
+async function adsProxyReplace() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Заменить прокси на новую из пула?\n\nСтарая вернётся в пул, если она рабочая, иначе спишется. Куки и отпечаток сохранятся.")) return;
+
+    const data = await adsPost(id, "proxy-replace");
+    if (!data) return;
+    await loadAdsProfile(id);
+    let text = `Новая прокси: ${data.address}`;
+    if (data.old) {
+        text += `\nБыла: ${data.old} (${data.old_status === "dead" ? "списана" : "вернулась в пул"})`;
+    }
+    if (!data.profile_updated) {
+        text += "\n\nПрофиля в Ads Browser нет — прокси заменена только в базе.";
+    }
+    alert(text);
 }
 
 

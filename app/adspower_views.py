@@ -205,6 +205,33 @@ def recreate(acc_id):
 # ============================================================
 # ОБНОВИТЬ КУКИ
 # ============================================================
+@bp.route("/account/<int:acc_id>/adspower/proxy-replace", methods=["POST"])
+@login_required
+def proxy_replace(acc_id):
+    """Меняет прокси аккаунта на новую из пула (старая уходит в мусор)."""
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    try:
+        new, old = adspower_profiles.replace_proxy(account)
+    except adspower_profiles.ProfileError as problem:
+        return _error(str(problem), 400)
+    except adspower.AdsPowerNotConfigured as problem:
+        return _error(str(problem), 503)
+    except adspower.AdsPowerError as problem:
+        return _profile_error(problem)
+
+    return jsonify(
+        ok=True,
+        proxy=new.one_line,
+        address=new.address,
+        old=(old.address if old else ""),
+        old_status=(old.status if old else ""),
+        profile_updated=bool(account.adspower_profile_id),
+    )
+
+
 @bp.route("/account/<int:acc_id>/adspower/pull", methods=["POST"])
 @login_required
 def pull(acc_id):
@@ -365,11 +392,28 @@ def proxy_pool():
         db.session.commit()
 
     page = max(1, request.args.get("page", 1, type=int))
+    query_text = (request.args.get("q") or "").strip()
     per_page = 100
-    total = proxies.total_count(owner_id)
+
+    base = Proxy.query.filter(Proxy.owner_id == owner_id)
+    if query_text:
+        # Ищем по адресу, логину и почте привязанного аккаунта: все прокси
+        # bpproxy выглядят одинаково (один host:port), различить их можно
+        # только по аккаунту или логину.
+        like = f"%{query_text}%"
+        base = base.outerjoin(Account, Account.id == Proxy.account_id).filter(
+            db.or_(
+                Proxy.host.ilike(like),
+                Proxy.username.ilike(like),
+                Proxy.password.ilike(like),
+                Proxy.note.ilike(like),
+                Account.email.ilike(like),
+            )
+        )
+
+    total = base.count()
     rows = (
-        Proxy.query.filter(Proxy.owner_id == owner_id)
-        .order_by(Proxy.id.desc())
+        base.order_by(Proxy.id.desc())
         .offset((page - 1) * per_page)
         .limit(per_page)
         .all()
@@ -382,6 +426,7 @@ def proxy_pool():
         counts=counts,
         total=total,
         page=page,
+        q=query_text,
         pages=max(1, (total + per_page - 1) // per_page),
         message=message,
         errors=errors,

@@ -42,6 +42,7 @@ STATE = {
     "profiles": [],
     "created": [],
     "deleted": [],
+    "updated": [],
 }
 
 
@@ -91,6 +92,10 @@ def fake_request(method, url, params=None, json=None, headers=None, timeout=None
             "data": {"cookies": jsonlib.dumps(COOKIES)},
         })
 
+    if path == "/api/v2/browser-profile/update":
+        STATE["updated"].append(payload)
+        return FakeResponse({"code": 0, "msg": "Success", "data": {}})
+
     if path in ("/api/v2/browser-profile/delete", "/api/v1/user/delete"):
         ids = payload.get("profile_id") or payload.get("user_ids") or []
         STATE["deleted"].extend(ids)
@@ -103,6 +108,7 @@ def reset_state(profiles=None):
     STATE["profiles"] = list(profiles or [])
     STATE["created"] = []
     STATE["deleted"] = []
+    STATE["updated"] = []
 
 
 def _admin():
@@ -633,6 +639,110 @@ def test_snapshot_not_wiped_by_repeat():
     print("OK: повторное удаление сохраняет куки, прокси и отпечаток")
 
 
+def test_replace_proxy():
+    """Замена прокси: старая уходит из аккаунта, профиль обновляется на месте."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("swap@test.de")
+        old = _add_proxy(host="9.9.9.9", user="old", password="oldpass")
+        old.status = "busy"
+        old.account_id = account.id
+        account.adspower_profile_id = "keep1"
+        account.adspower_snapshot = jsonlib.dumps(
+            {"proxy": {"proxy_host": "9.9.9.9", "proxy_port": "1000"}},
+            ensure_ascii=False,
+        )
+        new = _add_proxy(host="8.8.8.8", user="new", password="newpass")
+        db.session.commit()
+        account_id, old_id, new_id = account.id, old.id, new.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        fresh, previous = adspower_profiles.replace_proxy(account)
+
+        assert fresh.id == new_id, fresh.id
+        assert fresh.status == "busy"
+        assert fresh.account_id == account_id
+
+        previous = db.session.get(Proxy, old_id)
+        assert previous.account_id is None, "старая осталась привязана к аккаунту"
+        assert previous.status in ("free", "dead")
+
+        # Профиль обновлён на месте, а не пересоздан.
+        assert len(STATE["updated"]) == 1, STATE["updated"]
+        update = STATE["updated"][0]
+        assert update["profile_id"] == "keep1"
+        assert update["user_proxy_config"]["proxy_host"] == "8.8.8.8"
+        assert not STATE["created"], "профиль не должен пересоздаваться"
+        assert not STATE["deleted"]
+
+        # Снапшот знает новую прокси, иначе «Воссоздать» вернёт старую.
+        snapshot = account.adspower_snapshot_data or {}
+        assert (snapshot.get("proxy") or {}).get("proxy_host") == "8.8.8.8"
+    print("OK: прокси меняется, профиль обновляется на месте, снапшот не врёт")
+
+
+def test_replace_proxy_without_free():
+    """Нет свободных прокси — понятная ошибка, старая остаётся у аккаунта."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("nofree@test.de")
+        old = _add_proxy(host="7.7.7.7")
+        old.status = "busy"
+        old.account_id = account.id
+        db.session.commit()
+        account_id, old_id = account.id, old.id
+
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        try:
+            adspower_profiles.replace_proxy(account)
+        except adspower_profiles.ProfileError as error:
+            assert "Свободных прокси" in str(error), str(error)
+        else:
+            raise AssertionError("ожидали ошибку про пустой пул")
+
+        assert account.proxy_record is not None
+        assert account.proxy_record.id == old_id
+    print("OK: пустой пул — понятная ошибка, аккаунт не остаётся без прокси")
+
+
+def test_proxy_search_finds_by_account():
+    """Поиск в пуле находит прокси по почте аккаунта.
+
+    Все bpproxy делят один host:port, поэтому искать можно только так.
+    """
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("ferdinandblum693@web.de")
+        proxy = _add_proxy(host="residential-x.bpproxy.at", user="u",
+                           password="p_session-AbCdEf_lifetime-30")
+        proxy.status = "busy"
+        proxy.account_id = account.id
+        db.session.commit()
+        admin_id = _admin().id
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["_user_id"] = str(admin_id)
+        session["_fresh"] = True
+
+    page = client.get("/proxies?q=ferdinandblum693")
+    html = page.data.decode("utf-8", "replace")
+    assert page.status_code == 200
+    assert "ferdinandblum693@web.de" in html, "прокси не нашлась по почте"
+    assert "AbCdEf" in html, "метка сессии не показана — строки неотличимы"
+    print("OK: поиск по почте находит прокси, видна метка сессии")
+
+
 def test_all_routes_exist():
     """Все кнопки карточки должны иметь живой маршрут.
 
@@ -647,6 +757,7 @@ def test_all_routes_exist():
         "/account/<int:acc_id>/adspower/pull",
         "/account/<int:acc_id>/adspower/snapshot-delete",
         "/account/<int:acc_id>/adspower/cookies-from-snapshot",
+        "/account/<int:acc_id>/adspower/proxy-replace",
         "/accounts/bulk/adspower",
         "/proxies",
         "/adspower/sync",
@@ -676,6 +787,9 @@ if __name__ == "__main__":
         test_edit_does_not_wipe_cookies()
         test_recreate_without_snapshot()
         test_snapshot_not_wiped_by_repeat()
+        test_replace_proxy()
+        test_replace_proxy_without_free()
+        test_proxy_search_finds_by_account()
         test_all_routes_exist()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")

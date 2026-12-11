@@ -433,6 +433,30 @@ def create_profile(
     return profile_id
 
 
+def update_profile_proxy(profile_id, proxy_config, owner_id=None):
+    """Меняет прокси у существующего профиля.
+
+    AdsPower умеет обновлять профиль на месте, без пересоздания:
+    ``POST /api/v2/browser-profile/update``. Куки и отпечаток при этом
+    остаются прежними — меняется только прокси.
+    """
+    pid = str(profile_id or "").strip()
+    if not pid:
+        raise AdsPowerError("У аккаунта нет профиля Ads Browser")
+    if not proxy_config:
+        raise AdsPowerError("Не передана прокси")
+
+    _request(
+        "POST", "/api/v2/browser-profile/update",
+        payload={
+            "profile_id": pid,
+            "user_proxy_config": proxy_config,
+        },
+        owner_id=owner_id,
+    )
+    return True
+
+
 def delete_profile(profile_id, owner_id=None):
     """Удаляет один профиль. v2, при отказе — старый v1."""
     pid = str(profile_id or "").strip()

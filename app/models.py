@@ -428,6 +428,18 @@ class Proxy(db.Model):
         return f"{self.host}:{self.port}"
 
     @property
+    def session_tag(self):
+        """Короткая метка сессии из пароля.
+
+        У bpproxy все прокси делят один host:port, различаются только
+        сессией в пароле (`..._session-OiuVcjgI_lifetime-1440`). Без неё
+        строки в списке неотличимы.
+        """
+        import re as _re
+        found = _re.search(r"session-([A-Za-z0-9]+)", self.password or "")
+        return found.group(1)[:6] if found else ""
+
+    @property
     def masked(self):
         """Адрес без логина и пароля — для показа в интерфейсе."""
         return self.address
