@@ -202,10 +202,12 @@ def check_batch():
     ) or 0
 
     checked = []
+    delay = float(current_app.config.get("MAIL_CHECK_DELAY", 2.5))
+
     for index, account in enumerate(accounts):
         # Пауза между ящиками — иначе GMX включает защиту от частых входов.
-        if index:
-            time.sleep(random.uniform(2.0, 3.5))
+        if index and delay > 0:
+            time.sleep(random.uniform(delay * 0.8, delay * 1.4))
 
         password = account.email_password or ""
         temporary = False

@@ -80,6 +80,9 @@ class Config:
     MAIL_CYCLE_SECONDS = int(os.environ.get("MAIL_CYCLE_SECONDS", "120"))
     # Тестовый режим: опрашивать только этот ящик (пусто — обычный режим).
     MAIL_POLL_TEST_EMAIL = os.environ.get("MAIL_POLL_TEST_EMAIL", "").strip()
+    # Пауза между ящиками при ручной проверке (секунды). GMX не любит
+    # частые входы подряд и начинает отбивать таймаутом.
+    MAIL_CHECK_DELAY = float(os.environ.get("MAIL_CHECK_DELAY", "2.5"))
 
     # --- Отдельный бот для почтовых оповещений ---
     # Токен нового бота от @BotFather. Пусто — шлём через основного бота.

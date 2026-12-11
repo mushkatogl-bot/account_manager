@@ -23,6 +23,8 @@ app.config["MAIL_POLL_ENABLED"] = True
 app.config["MAIL_POLL_TABS"] = "pending"
 app.config["MAIL_POLL_EVERY_MINUTES"] = 10
 app.config["MAIL_POLL_TEST_EMAIL"] = ""
+# В тестах не ждём паузы между ящиками.
+app.config["MAIL_CHECK_DELAY"] = 0
 
 REGISTRATION_MAIL = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
 To: test@example.com
@@ -530,19 +532,31 @@ def test_check_login_detects_short_password():
         session["_user_id"] = str(admin_id)
         session["_fresh"] = True
 
-    # Первый батч захватит и наш аккаунт.
-    response = client.post(
-        "/mail/check-batch", json={"offset": 0, "limit": 25}
-    )
-    assert response.status_code == 200, response.data
-    payload = response.get_json()
-    assert payload["ok"] is True
-    assert "total" in payload and "next_offset" in payload
+    # Сеть в тестах не нужна: подменяем реальную проверку.
+    with mock.patch.object(
+        mailbox, "check_login", return_value=(False, "Вход отклонён")
+    ):
+        found = None
+        offset = 0
+        for _ in range(60):
+            response = client.post(
+                "/mail/check-batch", json={"offset": offset, "limit": 6}
+            )
+            assert response.status_code == 200, response.data
+            payload = response.get_json()
+            assert payload["ok"] is True
 
-    short = [c for c in payload["checked"] if c["email"] == "short@test.de"]
-    assert short, "аккаунт не попал в проверку"
-    assert short[0]["ok"] is False
-    assert "короткий" in short[0]["message"].lower(), short[0]["message"]
+            for item in payload["checked"]:
+                if item["email"] == "short@test.de":
+                    found = item
+                    break
+            if found or payload.get("done") or payload.get("stopped"):
+                break
+            offset = payload["next_offset"]
+
+    assert found, "аккаунт не попал в проверку"
+    assert found["ok"] is False
+    assert "короткий" in found["message"].lower(), found["message"]
 
     with app.app_context():
         account = db.session.get(Account, account_id)
