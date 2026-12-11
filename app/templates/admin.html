@@ -16,6 +16,7 @@
                 <th style="width:60px;">ID</th>
                 <th>Логин</th>
                 <th style="width:170px;">Telegram ID</th>
+                <th style="width:200px;">AdsPower</th>
                 <th style="width:120px;">Роль</th>
                 <th style="width:180px;">Создан</th>
                 <th style="width:240px;">Права</th>
@@ -40,6 +41,19 @@
                                aria-label="Telegram ID {{ u.username }}">
                         <button type="submit" class="btn btn-sm btn-outline-success" title="Сохранить">✓</button>
                     </form>
+                </td>
+                <td>
+                    <form method="post" action="{{ url_for('admin.user_adspower', user_id=u.id) }}"
+                          class="d-flex gap-1">
+                        <input type="text" name="adspower_api_url" class="form-control form-control-sm"
+                               value="{{ u.adspower_api_url or '' }}"
+                               placeholder="http://127.0.0.1:50326"
+                               aria-label="AdsPower адрес {{ u.username }}">
+                        <button type="submit" class="btn btn-sm btn-outline-success" title="Сохранить">✓</button>
+                    </form>
+                    <div class="form-text small">
+                        {% if u.adspower_api_url %}свой ПК{% else %}общий{% endif %}
+                    </div>
                 </td>
                 <td>
                     {% if u.role == 'admin' %}

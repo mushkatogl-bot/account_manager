@@ -43,6 +43,8 @@ MISSING_COLUMNS = [
     ("mail_messages", "is_notified", "BOOLEAN DEFAULT FALSE"),
     ("support_tickets", "confirmed", "BOOLEAN DEFAULT FALSE"),
     ("users", "telegram_id", "VARCHAR(32)"),
+    ("users", "adspower_api_url", "VARCHAR(255)"),
+    ("proxies", "owner_id", "INTEGER"),
 ]
 
 

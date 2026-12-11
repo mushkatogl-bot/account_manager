@@ -133,6 +133,35 @@ def user_telegram(user_id):
 
 
 # ============================================================
+# ADSPOWER АДРЕС ПОЛЬЗОВАТЕЛЯ (свой ПК)
+# ============================================================
+@bp.route("/users/<int:user_id>/adspower", methods=["POST"])
+@admin_required
+def user_adspower(user_id):
+    u = User.query.get_or_404(user_id)
+    value = (request.form.get("adspower_api_url") or "").strip()
+
+    if value and not value.startswith(("http://", "https://")):
+        flash("Адрес должен начинаться с http:// или https://", "danger")
+        return redirect(url_for("admin.index"))
+
+    u.adspower_api_url = value.rstrip("/") or None
+    db.session.commit()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="admin_set_adspower",
+        target=u.username,
+        details=f"adspower={u.adspower_api_url or 'общий'}",
+    ))
+    db.session.commit()
+
+    flash(f"Адрес AdsPower для {u.username} сохранён", "success")
+    return redirect(url_for("admin.index"))
+
+
+# ============================================================
 # УДАЛЕНИЕ ПОЛЬЗОВАТЕЛЯ
 # ============================================================
 @bp.route("/users/<int:user_id>/delete", methods=["POST"])

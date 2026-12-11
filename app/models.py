@@ -21,6 +21,8 @@ class User(UserMixin, db.Model):
     # Telegram-id для почтовых оповещений. В личке совпадает с chat_id,
     # поэтому по нему бот и пишет человеку.
     telegram_id = db.Column(db.String(32), nullable=True)
+    # Свой AdsPower у пользователя (другой ПК). Пусто — общий из env.
+    adspower_api_url = db.Column(db.String(255), nullable=True)
     avatar = db.relationship('UserAvatar', uselist=False, cascade='all, delete-orphan')
 
 
@@ -405,6 +407,8 @@ class Proxy(db.Model):
     country = db.Column(db.String(8), default="DE")
     status = db.Column(db.String(16), default="free", nullable=False)
     account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=True)
+    # Чей это пул: у каждого пользователя свои прокси.
+    owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     note = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     assigned_at = db.Column(db.DateTime, nullable=True)

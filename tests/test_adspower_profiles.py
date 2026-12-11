@@ -132,6 +132,7 @@ def _add_proxy(host="1.2.3.4", port="1000", user="u", password="p"):
         username=user,
         password=password,
         status="free",
+        owner_id=_admin().id,
     )
     db.session.add(proxy)
     db.session.flush()

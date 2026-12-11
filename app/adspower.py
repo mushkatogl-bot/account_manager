@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 import requests
 from flask import current_app
 
+from app import db
+
 log = logging.getLogger(__name__)
 
 # AdsPower отдаёт профили страницами; 100 — максимум для v2.
@@ -61,23 +63,35 @@ class DeleteResult:
     failed: list[tuple[str, str]] = field(default_factory=list)
 
 
-def base_url():
+def base_url(owner_id=None):
+    """Адрес AdsPower. У пользователя может быть свой (другой ПК).
+
+    Приоритет: личный адрес пользователя → общий из env.
+    """
+    if owner_id is not None:
+        from app.models import User
+
+        user = db.session.get(User, owner_id) if owner_id else None
+        personal = (getattr(user, "adspower_api_url", "") or "").strip()
+        if personal:
+            return personal.rstrip("/")
+
     return (current_app.config.get("ADSPOWER_API_URL") or "").strip().rstrip("/")
 
 
-def configured():
-    """Включена ли интеграция (задан ли адрес API)."""
-    return bool(base_url())
+def configured(owner_id=None):
+    """Включена ли интеграция для этого владельца."""
+    return bool(base_url(owner_id))
 
 
-def _headers():
+def _headers(owner_id=None):
     key = (current_app.config.get("ADSPOWER_API_KEY") or "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def _request(method, path, *, params=None, payload=None):
+def _request(method, path, *, params=None, payload=None, owner_id=None):
     """Один запрос к AdsPower с понятной ошибкой вместо голого исключения."""
-    url = base_url()
+    url = base_url(owner_id)
     if not url:
         raise AdsPowerNotConfigured(
             "Ads Browser не настроен: задайте ADSPOWER_API_URL в окружении сервера"
@@ -89,7 +103,7 @@ def _request(method, path, *, params=None, payload=None):
             url + path,
             params=params,
             json=payload,
-            headers=_headers(),
+            headers=_headers(owner_id),
             timeout=REQUEST_TIMEOUT,
         )
     except requests.RequestException as error:
@@ -116,13 +130,13 @@ def _request(method, path, *, params=None, payload=None):
     return body if isinstance(body, dict) else {}
 
 
-def check_connection():
+def check_connection(owner_id=None):
     """Проверка доступности API (GET /status)."""
-    _request("GET", "/status")
+    _request("GET", "/status", owner_id=owner_id)
     return True
 
 
-def list_profiles():
+def list_profiles(owner_id=None):
     """Все профили AdsPower (постранично)."""
     profiles = []
     for page in range(1, MAX_PROFILE_PAGES + 1):
@@ -130,6 +144,7 @@ def list_profiles():
             "POST",
             "/api/v2/browser-profile/list",
             payload={"page": page, "limit": PROFILE_PAGE_SIZE},
+            owner_id=owner_id,
         )
         chunk = data.get("list") or []
         if not isinstance(chunk, list):
@@ -140,23 +155,23 @@ def list_profiles():
     return profiles
 
 
-def _profiles_by_name():
+def _profiles_by_name(owner_id=None):
     """{имя в нижнем регистре: [профиль, ...]} — имена в AdsPower = email."""
     index = {}
-    for profile in list_profiles():
+    for profile in list_profiles(owner_id):
         name = str(profile.get("name") or "").strip().casefold()
         if name:
             index.setdefault(name, []).append(profile)
     return index
 
 
-def find_profile(email):
+def find_profile(email, owner_id=None):
     """Профиль, имя которого совпадает с email (без учёта регистра)."""
     name = (email or "").strip()
     if not name:
         raise ProfileNotFound("У аккаунта не заполнен email")
 
-    matches = _profiles_by_name().get(name.casefold(), [])
+    matches = _profiles_by_name(owner_id).get(name.casefold(), [])
     if not matches:
         raise ProfileNotFound(f"В Ads Browser нет профиля с именем {name}")
     if len(matches) > 1:
@@ -168,19 +183,19 @@ def find_profile(email):
     return matches[0]
 
 
-def pull_cookies(email):
+def pull_cookies(email, owner_id=None):
     """Cookies профиля, имя которого равно email.
 
     Возвращает только cookies домена из ``ADSPOWER_COOKIE_DOMAIN`` (по
     умолчанию kleinanzeigen.de): в профиле могут лежать посторонние сайты,
     покупателю они не нужны.
     """
-    profile = find_profile(email)
+    profile = find_profile(email, owner_id)
     profile_id = str(profile.get("profile_id") or "").strip()
     if not profile_id:
         raise AdsPowerError(f"У профиля {email} нет profile_id")
 
-    cookies = cookies_of(profile_id)
+    cookies = cookies_of(profile_id, owner_id)
     if not cookies:
         raise AdsPowerError(f"Профиль {email} вернул пустые cookies")
 
@@ -206,7 +221,7 @@ def pull_cookies(email):
     )
 
 
-def delete_profiles_for_emails(emails):
+def delete_profiles_for_emails(emails, owner_id=None):
     """Удаляет профили, имена которых совпадают с переданными email.
 
     Список профилей запрашивается один раз на всю пачку. Возвращает
@@ -222,7 +237,7 @@ def delete_profiles_for_emails(emails):
     if not wanted:
         return result
 
-    index = _profiles_by_name()
+    index = _profiles_by_name(owner_id)
     for email in wanted:
         matches = index.get(email.casefold(), [])
         if not matches:
@@ -242,6 +257,7 @@ def delete_profiles_for_emails(emails):
                 "POST",
                 "/api/v1/user/delete",
                 payload={"user_ids": [profile_id]},
+                owner_id=owner_id,
             )
         except AdsPowerError as error:
             result.failed.append((email, str(error)))
@@ -257,7 +273,7 @@ def delete_profiles_for_emails(emails):
 DEFAULT_PLATFORM = "kleinanzeigen.de"
 
 
-def group_id_by_name(name):
+def group_id_by_name(name, owner_id=None):
     """id группы по имени. None — если такой группы нет."""
     wanted = (name or "").strip()
     if not wanted:
@@ -267,6 +283,7 @@ def group_id_by_name(name):
             "GET",
             "/api/v1/group/list",
             params={"group_name": wanted, "page": 1, "page_size": 200},
+            owner_id=owner_id,
         )
     except AdsPowerError:
         return None
@@ -318,7 +335,7 @@ def build_fingerprint():
     }
 
 
-def profile_by_id(profile_id):
+def profile_by_id(profile_id, owner_id=None):
     """Карточка профиля из AdsPower (или None)."""
     pid = str(profile_id or "").strip()
     if not pid:
@@ -327,6 +344,7 @@ def profile_by_id(profile_id):
         "POST",
         "/api/v2/browser-profile/list",
         payload={"profile_id": [pid], "page": 1, "limit": 100},
+        owner_id=owner_id,
     )
     for item in data.get("list") or []:
         if str(item.get("profile_id") or "") == pid:
@@ -334,12 +352,13 @@ def profile_by_id(profile_id):
     return None
 
 
-def cookies_of(profile_id):
+def cookies_of(profile_id, owner_id=None):
     """Все cookies профиля (список dict)."""
     data = _request(
         "GET",
         "/api/v2/browser-profile/cookies",
         params={"profile_id": profile_id},
+        owner_id=owner_id,
     )
     raw = data.get("cookies")
     if isinstance(raw, str):
@@ -377,6 +396,7 @@ def create_profile(
     platform=DEFAULT_PLATFORM,
     fakey="",
     remark="",
+    owner_id=None,
 ):
     """Создаёт профиль. Возвращает profile_id."""
     profile_name = (name or "").strip()
@@ -403,21 +423,30 @@ def create_profile(
             else json.dumps(cookies, ensure_ascii=False)
         )
 
-    data = _request("POST", "/api/v2/browser-profile/create", payload=payload)
+    data = _request(
+        "POST", "/api/v2/browser-profile/create",
+        payload=payload, owner_id=owner_id,
+    )
     profile_id = str(data.get("profile_id") or "").strip()
     if not profile_id:
         raise AdsPowerError("Ads Browser не вернул id созданного профиля")
     return profile_id
 
 
-def delete_profile(profile_id):
+def delete_profile(profile_id, owner_id=None):
     """Удаляет один профиль. v2, при отказе — старый v1."""
     pid = str(profile_id or "").strip()
     if not pid:
         return True
     try:
-        _request("POST", "/api/v2/browser-profile/delete", payload={"profile_id": [pid]})
+        _request(
+            "POST", "/api/v2/browser-profile/delete",
+            payload={"profile_id": [pid]}, owner_id=owner_id,
+        )
         return True
     except AdsPowerError:
-        _request("POST", "/api/v1/user/delete", payload={"user_ids": [pid]})
+        _request(
+            "POST", "/api/v1/user/delete",
+            payload={"user_ids": [pid]}, owner_id=owner_id,
+        )
         return True

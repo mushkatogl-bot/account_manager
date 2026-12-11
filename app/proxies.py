@@ -88,7 +88,7 @@ def parse_line(line):
     }
 
 
-def _exists(engine_data):
+def _exists(engine_data, owner_id=None):
     """Дубль — только если совпали хост, порт, логин И пароль.
 
     У bpproxy все сессии идут на один хост с одним логином и различаются
@@ -100,11 +100,13 @@ def _exists(engine_data):
         username=engine_data["username"],
         password=engine_data["password"],
     )
+    if owner_id is not None:
+        query = query.filter(Proxy.owner_id == owner_id)
     return db.session.query(query.exists()).scalar()
 
 
-def import_text(text):
-    """Разбирает пачку строк и добавляет новые прокси.
+def import_text(text, owner_id=None):
+    """Разбирает пачку строк и добавляет новые прокси владельцу.
 
     Возвращает (added, skipped, errors): сколько добавили, сколько уже было,
     список строк, которые не разобрали.
@@ -121,10 +123,10 @@ def import_text(text):
             if not line.strip().startswith("#"):
                 errors.append(line.strip()[:120])
             continue
-        if _exists(data):
+        if _exists(data, owner_id):
             skipped += 1
             continue
-        db.session.add(Proxy(**data))
+        db.session.add(Proxy(owner_id=owner_id, **data))
         added += 1
 
     if added:
@@ -132,12 +134,18 @@ def import_text(text):
     return added, skipped, errors
 
 
-def free_count():
-    return Proxy.query.filter_by(status="free").count()
+def free_count(owner_id=None):
+    query = Proxy.query.filter_by(status="free")
+    if owner_id is not None:
+        query = query.filter(Proxy.owner_id == owner_id)
+    return query.count()
 
 
-def total_count():
-    return Proxy.query.count()
+def total_count(owner_id=None):
+    query = Proxy.query
+    if owner_id is not None:
+        query = query.filter(Proxy.owner_id == owner_id)
+    return query.count()
 
 
 def _proxy_url(proxy):
@@ -192,9 +200,10 @@ def check_proxy(proxy, attempts=2):
     return False, ip, reason
 
 
-def take_free(account, validate=True, max_tries=None):
+def take_free(account, validate=True, max_tries=None, owner_id=None):
     """Выдаёт аккаунту свободную прокси и помечает её занятой.
 
+    Берёт только из пула владельца аккаунта: у каждого свой.
     Если ``validate`` — берём не первую попавшуюся, а первую, которая
     реально открывает Kleinanzeigen. Неподходящие помечаем ``dead``,
     чтобы больше не выдавались.
@@ -208,8 +217,11 @@ def take_free(account, validate=True, max_tries=None):
     if not current_app.config.get("PROXY_VALIDATE", True):
         validate = False
 
+    if owner_id is None:
+        owner_id = account.created_by
+
     candidates = (
-        Proxy.query.filter_by(status="free")
+        Proxy.query.filter_by(status="free", owner_id=owner_id)
         .order_by(Proxy.id.asc())
         .limit(limit)
         .all()
@@ -255,6 +267,9 @@ def release_for_sale(account):
     return proxy
 
 
-def stats():
-    rows = db.session.query(Proxy.status, db.func.count(Proxy.id)).group_by(Proxy.status)
+def stats(owner_id=None):
+    query = db.session.query(Proxy.status, db.func.count(Proxy.id))
+    if owner_id is not None:
+        query = query.filter(Proxy.owner_id == owner_id)
+    rows = query.group_by(Proxy.status)
     return {status: count for status, count in rows}

@@ -336,9 +336,6 @@ def delete_sold_adspower_profiles(now=None):
 
     from app import adspower
 
-    if not adspower.configured():
-        return 0
-
     moment = time.monotonic()
     if moment < _ads_retry_after:
         return 0
@@ -377,13 +374,32 @@ def delete_sold_adspower_profiles(now=None):
     by_email = {a.email: a for a in accounts.values() if a.email}
     if not by_email:
         return 0
-    try:
-        result = adspower.delete_profiles_for_emails(list(by_email))
-    except adspower.AdsPowerError as error:
-        _ads_retry_after = moment + 300
-        _ads_warn("offline", str(error))
-        db.session.rollback()
+
+    # У каждого владельца свой AdsPower: удаляем профили по группам.
+    by_owner = {}
+    for account in by_email.values():
+        if not adspower.configured(account.created_by):
+            continue
+        by_owner.setdefault(account.created_by, []).append(account.email)
+
+    if not by_owner:
         return 0
+
+    merged = adspower.DeleteResult()
+    for owner_id, emails in by_owner.items():
+        try:
+            part = adspower.delete_profiles_for_emails(emails, owner_id)
+        except adspower.AdsPowerError as error:
+            _ads_retry_after = moment + 300
+            _ads_warn(("offline", owner_id), str(error))
+            db.session.rollback()
+            continue
+        merged.deleted.extend(part.deleted)
+        merged.missing.extend(part.missing)
+        merged.ambiguous.extend(part.ambiguous)
+        merged.failed.extend(part.failed)
+
+    result = merged
 
     done = 0
     logged = False

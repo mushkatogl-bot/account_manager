@@ -48,7 +48,7 @@ _link_state = {"ok": True, "until": 0.0}
 def _try_link(account):
     import time
 
-    if account.adspower_profile_id or not adspower.configured():
+    if account.adspower_profile_id or not adspower.configured(account.created_by):
         return
     if not _link_state["ok"] and time.monotonic() < _link_state["until"]:
         return
@@ -82,7 +82,7 @@ def info(acc_id):
 
     return jsonify(
         ok=True,
-        configured=adspower.configured(),
+        configured=adspower.configured(account.created_by),
         profile_id=account.adspower_profile_id,
         is_on_pc=bool(account.is_on_pc),
         created_at=_fmt(account.adspower_created_at),
@@ -104,7 +104,7 @@ def info(acc_id):
         snapshot_fakey=snapshot.get("fakey") or "",
         snapshot_cookies=len(snapshot.get("cookies") or []),
         has_cookies=bool(account.cookies_text),
-        free_proxies=proxies.free_count(),
+        free_proxies=proxies.free_count(account.created_by),
     )
 
 
@@ -342,14 +342,14 @@ def _admin_only():
 @bp.route("/proxies", methods=["GET", "POST"])
 @login_required
 def proxy_pool():
-    if not _admin_only():
-        return redirect(url_for("routes.index"))
+    # У каждого свой пул: каждый видит и пополняет только свои прокси.
+    owner_id = current_user.id
 
     message = None
     errors = []
     if request.method == "POST":
         text = request.form.get("lines", "")
-        added, skipped, bad = proxies.import_text(text)
+        added, skipped, bad = proxies.import_text(text, owner_id)
         message = f"Добавлено: {added}"
         if skipped:
             message += f", уже были: {skipped}"
@@ -366,14 +366,15 @@ def proxy_pool():
 
     page = max(1, request.args.get("page", 1, type=int))
     per_page = 100
-    total = proxies.total_count()
+    total = proxies.total_count(owner_id)
     rows = (
-        Proxy.query.order_by(Proxy.id.desc())
+        Proxy.query.filter(Proxy.owner_id == owner_id)
+        .order_by(Proxy.id.desc())
         .offset((page - 1) * per_page)
         .limit(per_page)
         .all()
     )
-    counts = proxies.stats()
+    counts = proxies.stats(owner_id)
 
     return render_template(
         "proxies.html",
@@ -390,11 +391,11 @@ def proxy_pool():
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])
 @login_required
 def proxy_status(proxy_id):
-    if not _admin_only():
-        return jsonify(ok=False, error="нет доступа"), 403
     proxy = db.session.get(Proxy, proxy_id)
     if proxy is None:
         return jsonify(ok=False, error="прокси не найдена"), 404
+    if proxy.owner_id != current_user.id and current_user.role != "admin":
+        return jsonify(ok=False, error="нет доступа"), 403
     status = (request.form.get("status") or "").strip()
     if status not in {"free", "dead"}:
         return jsonify(ok=False, error="недопустимый статус"), 400
@@ -409,16 +410,11 @@ def proxy_status(proxy_id):
 @login_required
 def proxy_check():
     """Проверяет свободные прокси и помечает нерабочие как мёртвые."""
-    if not _admin_only():
-        return jsonify(ok=False, error="нет доступа"), 403
-
     limit = request.form.get("limit", 20, type=int) or 20
-    rows = (
-        Proxy.query.filter(Proxy.status.in_(["free", "busy"]))
-        .order_by(Proxy.id.asc())
-        .limit(limit)
-        .all()
-    )
+    query = Proxy.query.filter(Proxy.status.in_(["free", "busy"]))
+    if current_user.role != "admin":
+        query = query.filter(Proxy.owner_id == current_user.id)
+    rows = query.order_by(Proxy.id.asc()).limit(limit).all()
 
     good, bad = [], []
     for proxy in rows:
@@ -452,6 +448,8 @@ def proxy_delete(proxy_id):
     proxy = db.session.get(Proxy, proxy_id)
     if proxy is None:
         return jsonify(ok=False, error="прокси не найдена"), 404
+    if proxy.owner_id != current_user.id and current_user.role != "admin":
+        return jsonify(ok=False, error="нет доступа"), 403
     if proxy.status == "busy":
         return jsonify(ok=False, error="прокси занята аккаунтом"), 400
     db.session.delete(proxy)
@@ -465,8 +463,6 @@ def proxy_delete(proxy_id):
 @bp.route("/adspower/sync", methods=["POST"])
 @login_required
 def sync():
-    if not _admin_only():
-        return jsonify(ok=False, error="нет доступа"), 403
     try:
         linked, ambiguous, total = adspower_profiles.sync_links()
     except adspower.AdsPowerError as problem:
@@ -487,23 +483,23 @@ def sync():
 @bp.route("/adspower/migrate")
 @login_required
 def migrate_page():
-    if not _admin_only():
-        return redirect(url_for("routes.index"))
+    # Показываем только свои аккаунты и свой AdsPower.
+    owner_id = current_user.id
 
-    accounts = (
-        Account.query
-        .filter(db.or_(Account.adspower_profile_id.isnot(None), Account.is_on_pc.is_(True)))
-        .order_by(Account.id.asc())
-        .all()
+    query = Account.query.filter(
+        db.or_(Account.adspower_profile_id.isnot(None), Account.is_on_pc.is_(True))
     )
+    if current_user.role != "admin":
+        query = query.filter(Account.created_by == owner_id)
+    accounts = query.order_by(Account.id.asc()).all()
 
     profiles = {}
     problem = None
-    if adspower.configured():
+    if adspower.configured(owner_id):
         try:
             profiles = {
                 str(item.get("name") or "").strip().casefold(): item
-                for item in adspower.list_profiles()
+                for item in adspower.list_profiles(owner_id)
             }
         except adspower.AdsPowerError as error:
             problem = str(error)
@@ -526,6 +522,6 @@ def migrate_page():
         "adspower_migrate.html",
         rows=rows,
         problem=problem,
-        configured=adspower.configured(),
-        free_proxies=proxies.free_count(),
+        configured=adspower.configured(owner_id),
+        free_proxies=proxies.free_count(owner_id),
     )

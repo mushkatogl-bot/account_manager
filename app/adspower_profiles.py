@@ -23,11 +23,16 @@ def _platform():
     return current_app.config.get("ADSPOWER_PLATFORM") or adspower.DEFAULT_PLATFORM
 
 
-def _group():
+def _group(owner_id=None):
     name = (current_app.config.get("ADSPOWER_GROUP_NAME") or "").strip()
     if not name:
         return None
-    return adspower.group_id_by_name(name)
+    return adspower.group_id_by_name(name, owner_id)
+
+
+def _owner(account):
+    """Чей это AdsPower: id владельца аккаунта."""
+    return account.created_by
 
 
 def _config_from_snapshot(snapshot):
@@ -85,7 +90,9 @@ def create_for_account(account, actor=None):
 
     Возвращает profile_id. Бросает ProfileError с текстом для человека.
     """
-    if not adspower.configured():
+    owner_id = _owner(account)
+
+    if not adspower.configured(owner_id):
         raise ProfileError(
             "Ads Browser не настроен: задайте ADSPOWER_API_URL в окружении сервера"
         )
@@ -97,7 +104,7 @@ def create_for_account(account, actor=None):
         )
 
     try:
-        adspower.find_profile(account.email)
+        adspower.find_profile(account.email, owner_id)
     except adspower.ProfileNotFound:
         pass
     else:
@@ -106,7 +113,7 @@ def create_for_account(account, actor=None):
             "сначала разберитесь с ним, чтобы не было дубля"
         )
 
-    proxy = proxies.take_free(account)
+    proxy = proxies.take_free(account, owner_id=owner_id)
     if proxy is None:
         raise ProfileError(
             "В пуле не осталось свободных прокси — загрузите новые"
@@ -120,8 +127,9 @@ def create_for_account(account, actor=None):
             username=account.email,
             password=account.account_password,
             fingerprint=fingerprint,
-            group_id=_group(),
+            group_id=_group(owner_id),
             platform=_platform(),
+            owner_id=owner_id,
         )
     except Exception:
         # Профиль не создался — прокси возвращаем в пул.
@@ -134,7 +142,7 @@ def create_for_account(account, actor=None):
     account.adspower_profile_id = profile_id
     account.adspower_created_at = datetime.utcnow()
     account.adspower_deleted_at = None
-    account.adspower_group_id = _group() or ""
+    account.adspower_group_id = _group(owner_id) or ""
     account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
     account.is_on_pc = True
 
@@ -154,16 +162,19 @@ def snapshot_and_delete(account, *, actor=None):
     profile_id = (account.adspower_profile_id or "").strip()
     profile = None
     cookies = []
+    owner_id = _owner(account)
 
     if profile_id:
         try:
-            profile = adspower.profile_by_id(profile_id)
+            profile = adspower.profile_by_id(profile_id, owner_id)
         except adspower.AdsPowerError as error:
             raise ProfileError(f"Не удалось прочитать профиль: {error}") from error
 
         if profile is not None:
             try:
-                cookies = adspower.filter_by_domain(adspower.cookies_of(profile_id))
+                cookies = adspower.filter_by_domain(
+                    adspower.cookies_of(profile_id, owner_id)
+                )
             except adspower.AdsPowerError:
                 cookies = []
 
@@ -219,7 +230,7 @@ def snapshot_and_delete(account, *, actor=None):
 
     if profile_id:
         try:
-            adspower.delete_profile(profile_id)
+            adspower.delete_profile(profile_id, owner_id)
         except adspower.AdsPowerError as error:
             raise ProfileError(f"Не удалось удалить профиль: {error}") from error
 
@@ -293,7 +304,7 @@ def link_account(account):
     """
     if account.adspower_profile_id:
         return None
-    profile = adspower.find_profile(account.email)
+    profile = adspower.find_profile(account.email, _owner(account))
     _apply_link(account, profile)
     _log("adspower_profile_linked", account,
          f"профиль {account.adspower_profile_id} найден по email")
@@ -302,23 +313,39 @@ def link_account(account):
 
 
 def sync_links():
-    """Связывает все аккаунты без профиля с профилями AdsPower по email.
+    """Связывает аккаунты без профиля с профилями AdsPower по email.
 
-    Возвращает (linked, ambiguous, total_profiles).
+    У каждого владельца свой AdsPower, поэтому профили запрашиваем
+    отдельно для каждого.
     """
-    index = adspower._profiles_by_name()
     linked, ambiguous = [], []
+    total = 0
 
     accounts = Account.query.filter(Account.adspower_profile_id.is_(None)).all()
+
+    # Группируем по владельцу: у каждого свой AdsPower.
+    by_owner = {}
     for account in accounts:
-        matches = index.get((account.email or "").strip().casefold(), [])
-        if not matches:
+        by_owner.setdefault(_owner(account), []).append(account)
+
+    for owner_id, owner_accounts in by_owner.items():
+        if not adspower.configured(owner_id):
             continue
-        if len(matches) > 1:
-            ambiguous.append(account.email)
+        try:
+            index = adspower._profiles_by_name(owner_id)
+        except adspower.AdsPowerError:
             continue
-        _apply_link(account, matches[0])
-        linked.append(account.email)
+        total += len(index)
+
+        for account in owner_accounts:
+            matches = index.get((account.email or "").strip().casefold(), [])
+            if not matches:
+                continue
+            if len(matches) > 1:
+                ambiguous.append(account.email)
+                continue
+            _apply_link(account, matches[0])
+            linked.append(account.email)
 
     if linked:
         db.session.add(Log(
@@ -329,12 +356,14 @@ def sync_links():
             details=f"связано профилей: {len(linked)}",
         ))
     db.session.commit()
-    return linked, ambiguous, len(index)
+    return linked, ambiguous, total
 
 
 def recreate_for_account(account, actor=None):
     """Создаёт профиль заново по снапшоту: та же прокси, логин, cookies."""
-    if not adspower.configured():
+    owner_id = _owner(account)
+
+    if not adspower.configured(owner_id):
         raise ProfileError("Ads Browser не настроен")
     if account.adspower_profile_id:
         raise ProfileError("У аккаунта уже есть профиль")
@@ -360,7 +389,7 @@ def recreate_for_account(account, actor=None):
                 snapshot["cookies"] = [c for c in parsed if isinstance(c, dict)]
 
     try:
-        adspower.find_profile(account.email)
+        adspower.find_profile(account.email, owner_id)
     except adspower.ProfileNotFound:
         pass
     else:
@@ -377,7 +406,7 @@ def recreate_for_account(account, actor=None):
     if not config:
         # Ни старой прокси, ни записи в пуле — берём свободную.
         from app import proxies
-        fresh = proxies.take_free(account)
+        fresh = proxies.take_free(account, owner_id=owner_id)
         if fresh is None:
             raise ProfileError(
                 "Нечем воссоздавать: в пуле не осталось свободных прокси. "
@@ -395,8 +424,9 @@ def recreate_for_account(account, actor=None):
         fakey=snapshot.get("fakey") or "",
         fingerprint=fingerprint,
         cookies=snapshot.get("cookies") or None,
-        group_id=snapshot.get("group_id") or _group(),
+        group_id=snapshot.get("group_id") or _group(owner_id),
         platform=snapshot.get("platform") or _platform(),
+        owner_id=owner_id,
     )
 
     account.adspower_profile_id = profile_id
@@ -415,7 +445,7 @@ def pull_cookies(account, actor=None):
     """Обновляет cookies аккаунта из живого профиля."""
     if not account.adspower_profile_id:
         raise ProfileError("Профиля нет — сначала создайте его")
-    pulled = adspower.pull_cookies(account.email)
+    pulled = adspower.pull_cookies(account.email, _owner(account))
     account.cookies_text = pulled.text
     account.adspower_profile_id = pulled.profile_id
     account.adspower_cookies_at = datetime.utcnow()

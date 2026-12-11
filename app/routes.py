@@ -927,7 +927,7 @@ def cookies_from_adspower(acc_id):
     from app import adspower
 
     try:
-        pulled = adspower.pull_cookies(a.email)
+        pulled = adspower.pull_cookies(a.email, a.created_by)
     except adspower.AdsPowerNotConfigured as error:
         return jsonify(ok=False, error=str(error)), 503
     except adspower.ProfileNotFound as error:
