@@ -232,10 +232,9 @@ def check_batch():
             account.mail_error = None
             account.mail_error_at = None
         elif temporary:
-            # Временную блокировку записываем, но без паузы 6 часов:
-            # пусть бот попробует снова, когда GMX отпустит.
-            account.mail_error = message[:255]
-            account.mail_error_at = None
+            # Лимит GMX — это НЕ ошибка пароля. Ничего не записываем,
+            # иначе весь пул покроется ложными «неверный пароль».
+            pass
         else:
             account.mail_error = message[:255]
             account.mail_error_at = datetime.utcnow()
@@ -250,6 +249,23 @@ def check_batch():
             "sold": bool(account.sold),
             "tab": account.tab_category,
         })
+
+        # GMX начал отбивать по лимиту — дальше проверять бессмысленно
+        # и вредно: остановимся и скажем об этом.
+        if temporary:
+            db.session.commit()
+            next_offset = offset + index + 1
+            return jsonify(
+                ok=True,
+                total=total,
+                checked=checked,
+                next_offset=next_offset,
+                done=True,
+                stopped="limit",
+                processed=next_offset,
+                message="GMX включил защиту от частых входов. "
+                        "Подождите 15–20 минут и продолжите.",
+            )
 
     db.session.commit()
 

@@ -186,6 +186,14 @@ async function checkAllMailboxes() {
         progress.textContent = `${Math.min(offset, total)} из ${total}`;
         summary.textContent = `Работает: ${okCount} · Не пускает: ${badCount}`;
 
+        if (data.stopped === "limit") {
+            bar.classList.add("bg-warning");
+            summary.className = "small mb-2 text-warning";
+            summary.textContent = data.message ||
+                "GMX включил защиту от частых входов. Подождите 15–20 минут.";
+            return;
+        }
+
         if (data.done) break;
     }
 
