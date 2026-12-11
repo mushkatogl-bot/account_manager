@@ -511,6 +511,45 @@ def test_offer_is_not_registration():
     print("OK: «Du hast ein Angebot …» не считается регистрацией")
 
 
+def test_check_login_detects_short_password():
+    """Проверка входа: короткий пароль ловится до похода на сервер."""
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        account = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="short@test.de", email_password="ab",
+            account_password="acc", status="online",
+        )
+        db.session.add(account)
+        db.session.commit()
+        account_id = account.id
+        admin_id = admin.id
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["_user_id"] = str(admin_id)
+        session["_fresh"] = True
+
+    # Первый батч захватит и наш аккаунт.
+    response = client.post(
+        "/mail/check-batch", json={"offset": 0, "limit": 25}
+    )
+    assert response.status_code == 200, response.data
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert "total" in payload and "next_offset" in payload
+
+    short = [c for c in payload["checked"] if c["email"] == "short@test.de"]
+    assert short, "аккаунт не попал в проверку"
+    assert short[0]["ok"] is False
+    assert "короткий" in short[0]["message"].lower(), short[0]["message"]
+
+    with app.app_context():
+        account = db.session.get(Account, account_id)
+        assert account.mail_error
+    print("OK: короткий пароль ловится без обращения к серверу")
+
+
 if __name__ == "__main__":
     try:
         test_host_detection()
@@ -532,6 +571,7 @@ if __name__ == "__main__":
         test_blocked_mail_sets_gesperrt()
         test_sold_account_only_listing_notified()
         test_owner_chat_for_message()
+        test_check_login_detects_short_password()
         print("Все тесты почты прошли")
     finally:
         with app.app_context():

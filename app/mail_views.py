@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import select
+from datetime import datetime
 
 from app import db, mailbox, mailpoll
 from app.models import Account, Log, MailMessage
@@ -162,6 +163,80 @@ def mark_read(message_id):
     message.is_read = True
     db.session.commit()
     return jsonify(ok=True)
+
+
+@bp.route("/mail/check-batch", methods=["POST"])
+@login_required
+def check_batch():
+    """Проверяет вход в ящики порциями: по 15 за запрос.
+
+    Возвращает прогресс, чтобы страница могла показать «проверено N из M».
+    """
+    data = request.get_json(silent=True) or {}
+    offset = max(0, int(data.get("offset") or 0))
+    limit = min(25, max(1, int(data.get("limit") or 15)))
+
+    query = select(Account).where(
+        Account.email_password.isnot(None),
+        Account.email_password != "",
+    )
+    if current_user.role != "admin":
+        query = query.where(Account.created_by == current_user.id)
+
+    accounts = db.session.scalars(
+        query.order_by(Account.id.asc()).offset(offset).limit(limit)
+    ).all()
+
+    total = db.session.scalar(
+        select(db.func.count(Account.id)).where(
+            Account.email_password.isnot(None),
+            Account.email_password != "",
+            *([] if current_user.role == "admin"
+              else [Account.created_by == current_user.id]),
+        )
+    ) or 0
+
+    checked = []
+    for account in accounts:
+        password = account.email_password or ""
+        if len(password) < 6:
+            ok, message = False, f"Пароль слишком короткий ({len(password)} симв.) — похоже, обрезан"
+        else:
+            try:
+                ok, message = mailbox.check_login(account.email, password)
+            except Exception as error:  # noqa: BLE001
+                ok, message = False, f"сбой: {error}"
+
+        account.mail_checked_at = datetime.utcnow()
+        if ok:
+            account.mail_error = None
+            account.mail_error_at = None
+        else:
+            account.mail_error = message[:255]
+            account.mail_error_at = datetime.utcnow()
+
+        checked.append({
+            "id": account.id,
+            "email": account.email,
+            "ok": ok,
+            "message": message,
+            "password_len": len(password),
+            "sold": bool(account.sold),
+            "tab": account.tab_category,
+        })
+
+    db.session.commit()
+
+    next_offset = offset + len(accounts)
+    done = len(accounts) < limit
+    return jsonify(
+        ok=True,
+        total=total,
+        checked=checked,
+        next_offset=next_offset,
+        done=done,
+        processed=next_offset,
+    )
 
 
 @bp.route("/mail/read-all", methods=["POST"])

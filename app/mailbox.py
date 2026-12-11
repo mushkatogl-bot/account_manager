@@ -629,5 +629,36 @@ def fetch_new(address, password, last_uid=0, limit=None):
             pass
 
 
+def check_login(address, password):
+    """Быстрая проверка: пускает ли ящик по IMAP.
+
+    Возвращает (ok, message). Письма не читает — только вход и выход.
+    """
+    host = host_for(address)
+    if not host:
+        return False, "не удалось определить почтовый сервер"
+
+    try:
+        imap = imaplib.IMAP4_SSL(host, 993, timeout=20)
+    except Exception as error:  # noqa: BLE001
+        return False, f"{host} недоступен: {error}"
+
+    try:
+        try:
+            imap.login(address, password)
+        except imaplib.IMAP4.error as error:
+            text = str(error)
+            low = text.lower()
+            if "too many" in low or "limit" in low or "block" in low:
+                return False, f"GMX ограничил вход: {text}"
+            return False, "Вход отклонён: неверный пароль или IMAP закрыт"
+        return True, "Вход работает"
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def dump_links(links):
     return json.dumps(list(links or []), ensure_ascii=False)

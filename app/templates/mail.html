@@ -9,6 +9,7 @@
         <a class="btn btn-sm btn-outline-warning {% if kind == 'support' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='support') }}">ТП</a>
         <a class="btn btn-sm btn-outline-danger {% if kind == 'blocked' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='blocked') }}">Блокировки</a>
         <a class="btn btn-sm btn-outline-primary {% if only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list', new=1) }}">Только новые</a>
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="checkAllMailboxes()">Проверить все ящики</button>
         {% if current_user.role == 'admin' %}
         <form method="post" action="{{ url_for('mail_views.mark_all_read') }}" class="m-0">
             <button type="submit" class="btn btn-sm btn-outline-secondary">Прочитать все</button>
@@ -27,6 +28,32 @@
     Тестовый режим: автоматически опрашивается только <strong>{{ test_email }}</strong>.
 </div>
 {% endif %}
+
+<div id="mailbox-check" class="card mb-3 d-none">
+    <div class="card-body py-2">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+            <strong>Проверка ящиков</strong>
+            <span class="small text-muted" id="mc-progress"></span>
+        </div>
+        <div class="progress mb-2" style="height:6px">
+            <div class="progress-bar" id="mc-bar" style="width:0%"></div>
+        </div>
+        <div id="mc-summary" class="small mb-2"></div>
+        <div class="table-responsive" style="max-height:420px;overflow:auto">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="sticky-top bg-body">
+                <tr>
+                    <th>Почта</th>
+                    <th style="width:90px;">Пароль</th>
+                    <th style="width:130px;">Статус</th>
+                    <th>Что не так</th>
+                </tr>
+                </thead>
+                <tbody id="mc-rows"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
 
 <div class="table-responsive">
     <table class="table table-sm align-middle">
@@ -96,6 +123,78 @@
 </div>
 
 <script>
+async function checkAllMailboxes() {
+    const box = document.getElementById("mailbox-check");
+    const bar = document.getElementById("mc-bar");
+    const progress = document.getElementById("mc-progress");
+    const summary = document.getElementById("mc-summary");
+    const rows = document.getElementById("mc-rows");
+
+    box.classList.remove("d-none");
+    rows.innerHTML = "";
+    bar.style.width = "0%";
+    bar.className = "progress-bar";
+
+    let offset = 0;
+    let okCount = 0;
+    let badCount = 0;
+    let total = 0;
+
+    while (true) {
+        const res = await fetch("/mail/check-batch", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({offset, limit: 15}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            summary.className = "small mb-2 text-danger";
+            summary.textContent = data.error || "Не удалось проверить";
+            return;
+        }
+
+        total = data.total;
+        for (const item of data.checked) {
+            if (item.ok) {
+                okCount++;
+            } else {
+                badCount++;
+            }
+            const tr = document.createElement("tr");
+            if (!item.ok) tr.className = "table-danger";
+            const pwd = item.password_len < 6
+                ? `<span class="badge bg-danger">${item.password_len}</span>`
+                : `${item.password_len}`;
+            tr.innerHTML = `
+                <td class="small">${item.email}
+                    ${item.sold ? '<span class="badge bg-secondary">продан</span>' : ''}
+                </td>
+                <td class="small">${pwd}</td>
+                <td>${item.ok
+                    ? '<span class="badge bg-success">вход есть</span>'
+                    : '<span class="badge bg-danger">нет входа</span>'}</td>
+                <td class="small text-muted">${item.ok ? '' : item.message}</td>`;
+            rows.appendChild(tr);
+        }
+
+        offset = data.next_offset;
+        const percent = total ? Math.round(offset / total * 100) : 0;
+        bar.style.width = percent + "%";
+        progress.textContent = `${Math.min(offset, total)} из ${total}`;
+        summary.textContent = `Работает: ${okCount} · Не пускает: ${badCount}`;
+
+        if (data.done) break;
+    }
+
+    summary.className = badCount
+        ? "small mb-2 text-warning"
+        : "small mb-2 text-success";
+    summary.textContent = `Готово. Работает: ${okCount} · Не пускает: ${badCount}`;
+    if (badCount) {
+        bar.classList.add("bg-warning");
+    }
+}
+
 async function markRead(id) {
     const res = await fetch(`/mail/${id}/read`, {method: "POST"});
     if (res.ok) location.reload();
