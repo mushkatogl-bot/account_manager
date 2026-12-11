@@ -313,6 +313,25 @@ def support_outcome(subject, text):
         "wieder wie gewohnt in ihr nutzerkonto einloggen",
         "konto wiederhergestellt",
         "wieder freigegeben",
+        # «Anzeige» вместо «Konto»: ТП восстановил объявление, а не аккаунт.
+        # Пример: «Deine Anzeige wurde wiederhergestellt».
+        "anzeige wurde wiederhergestellt",
+        "anzeigen wurden wiederhergestellt",
+        "anzeige wiederhergestellt",
+        "anzeigen wiederhergestellt",
+        "anzeige ist wieder online",
+        "anzeigen sind wieder online",
+        "anzeige wurde wieder freigeschaltet",
+        "anzeige wieder freigeschaltet",
+        "anzeige wurde wieder aktiviert",
+        "anzeige ist wieder aktiv",
+        # «…dass die Anzeige unseren Grundsätzen entspricht» — решение в
+        # пользу продавца, объявление вернули.
+        "anzeige entspricht unseren grundsaetzen",
+        "anzeigen entsprechen unseren grundsaetzen",
+        "entspricht unseren grundsaetzen",
+        "kein verstoss gegen unsere grundsaetze",
+        "keinen verstoss gegen unsere grundsaetze",
     )
     if any(_norm(marker) in body for marker in unlocked):
         return "unlocked"

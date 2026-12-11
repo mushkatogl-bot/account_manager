@@ -159,6 +159,44 @@ def test_support_outcomes():
     print("OK: отказ и разблокировка ТП распознаются по реальным формулировкам")
 
 
+def test_ad_restored_is_unlocked():
+    """«Deine Anzeige wurde wiederhergestellt» — это разблокировка.
+
+    ТП восстанавливает объявление, а не аккаунт, поэтому старый список
+    маркеров («konto wurde entsperrt») такое письмо не ловил.
+    """
+    restored = (
+        "Hallo, vielen Dank für deine Nachricht. Wir haben deine Anzeige "
+        "nochmals überprüft und haben entschieden, dass die Anzeige unseren "
+        "Grundsätzen entspricht. Deine Anzeige wurde wiederhergestellt. Wir "
+        "bitten dich um Entschuldigung für die Unannehmlichkeiten."
+    )
+    assert mailbox.support_outcome("Gartenbank wird entfernt", restored) == "unlocked"
+
+    # То же в ASCII-написании (письмо могло прийти без умлаутов).
+    ascii_restored = (
+        "Wir haben entschieden, dass die Anzeige unseren Grundsaetzen "
+        "entspricht. Deine Anzeige wurde wiederhergestellt."
+    )
+    assert mailbox.support_outcome("", ascii_restored) == "unlocked"
+
+    # Отказ должен оставаться отказом, даже если рядом есть слово «Anzeige».
+    refusal = (
+        "Wir haben deine Anzeige geprüft. Die Entscheidung ist endgültig, "
+        "eine Anzeige ist nicht mehr möglich."
+    )
+    assert mailbox.support_outcome("", refusal) == "all_gesperrt"
+
+    # Извинение само по себе — не повод ставить разблокировку.
+    sorry = (
+        "Vielen Dank für Ihre Nachricht. Leider können wir Ihrem Wunsch "
+        "nicht nachkommen. Wir bitten um Entschuldigung für die "
+        "Unannehmlichkeiten."
+    )
+    assert mailbox.support_outcome("", sorry) == "", mailbox.support_outcome("", sorry)
+    print("OK: восстановление объявления ставит разблокировку, отказ — нет")
+
+
 def test_support_not_confused_with_buyer_chat():
     buyer = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
 Subject: =?UTF-8?B?TnV0emVyLUFuZnJhZ2UgenUgZGVpbmVyIEFuemVpZ2U=?=
@@ -608,6 +646,7 @@ if __name__ == "__main__":
         test_parse_registration()
         test_registration_links_from_html()
         test_support_outcomes()
+        test_ad_restored_is_unlocked()
         test_support_not_confused_with_buyer_chat()
         test_receipt_and_deletion()
         test_registration_stage()
