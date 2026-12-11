@@ -1,10 +1,13 @@
 """Страница «Почта»: письма из ящиков аккаунтов и ручная проверка."""
 from __future__ import annotations
 
+import random
+import time
+from datetime import datetime
+
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import select
-from datetime import datetime
 
 from app import db, mailbox, mailpoll
 from app.models import Account, Log, MailMessage
@@ -168,13 +171,15 @@ def mark_read(message_id):
 @bp.route("/mail/check-batch", methods=["POST"])
 @login_required
 def check_batch():
-    """Проверяет вход в ящики порциями: по 15 за запрос.
+    """Проверяет вход в ящики маленькими порциями.
 
-    Возвращает прогресс, чтобы страница могла показать «проверено N из M».
+    GMX не любит частые логины: при пачке запросов подряд он начинает
+    отвечать таймаутом. Поэтому между ящиками делаем паузу, а порция
+    маленькая — страница вызывает метод несколько раз подряд.
     """
     data = request.get_json(silent=True) or {}
     offset = max(0, int(data.get("offset") or 0))
-    limit = min(25, max(1, int(data.get("limit") or 15)))
+    limit = min(6, max(1, int(data.get("limit") or 4)))
 
     query = select(Account).where(
         Account.email_password.isnot(None),
@@ -197,19 +202,39 @@ def check_batch():
     ) or 0
 
     checked = []
-    for account in accounts:
+    for index, account in enumerate(accounts):
+        # Пауза между ящиками — иначе GMX включает защиту от частых входов.
+        if index:
+            time.sleep(random.uniform(2.0, 3.5))
+
         password = account.email_password or ""
+        temporary = False
+
         if len(password) < 6:
-            ok, message = False, f"Пароль слишком короткий ({len(password)} симв.) — похоже, обрезан"
+            ok, message = False, (
+                f"Пароль слишком короткий ({len(password)} симв.) — похоже, обрезан"
+            )
         else:
             try:
                 ok, message = mailbox.check_login(account.email, password)
             except Exception as error:  # noqa: BLE001
                 ok, message = False, f"сбой: {error}"
 
+            # Таймаут/недоступность — это не неверный пароль, а лимит GMX.
+            low = (message or "").lower()
+            if not ok and ("timed out" in low or "недоступен" in low
+                           or "ограничил" in low or "connection" in low):
+                temporary = True
+                message = "GMX временно не пускает (лимит входов) — повторите позже"
+
         account.mail_checked_at = datetime.utcnow()
         if ok:
             account.mail_error = None
+            account.mail_error_at = None
+        elif temporary:
+            # Временную блокировку записываем, но без паузы 6 часов:
+            # пусть бот попробует снова, когда GMX отпустит.
+            account.mail_error = message[:255]
             account.mail_error_at = None
         else:
             account.mail_error = message[:255]
@@ -219,6 +244,7 @@ def check_batch():
             "id": account.id,
             "email": account.email,
             "ok": ok,
+            "temporary": temporary,
             "message": message,
             "password_len": len(password),
             "sold": bool(account.sold),

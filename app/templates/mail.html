@@ -144,7 +144,7 @@ async function checkAllMailboxes() {
         const res = await fetch("/mail/check-batch", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({offset, limit: 15}),
+            body: JSON.stringify({offset, limit: 4}),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) {
@@ -161,18 +161,21 @@ async function checkAllMailboxes() {
                 badCount++;
             }
             const tr = document.createElement("tr");
-            if (!item.ok) tr.className = "table-danger";
+            if (!item.ok) tr.className = item.temporary ? "table-warning" : "table-danger";
             const pwd = item.password_len < 6
                 ? `<span class="badge bg-danger">${item.password_len}</span>`
                 : `${item.password_len}`;
+            const statusBadge = item.ok
+                ? '<span class="badge bg-success">вход есть</span>'
+                : (item.temporary
+                    ? '<span class="badge bg-warning text-dark">лимит</span>'
+                    : '<span class="badge bg-danger">нет входа</span>');
             tr.innerHTML = `
                 <td class="small">${item.email}
                     ${item.sold ? '<span class="badge bg-secondary">продан</span>' : ''}
                 </td>
                 <td class="small">${pwd}</td>
-                <td>${item.ok
-                    ? '<span class="badge bg-success">вход есть</span>'
-                    : '<span class="badge bg-danger">нет входа</span>'}</td>
+                <td>${statusBadge}</td>
                 <td class="small text-muted">${item.ok ? '' : item.message}</td>`;
             rows.appendChild(tr);
         }
