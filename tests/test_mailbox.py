@@ -197,6 +197,39 @@ def test_ad_restored_is_unlocked():
     print("OK: восстановление объявления ставит разблокировку, отказ — нет")
 
 
+def test_account_unrestricted_is_unlocked():
+    """«Nutzerkonto wieder uneingeschränkt zur Verfügung» — это разблокировка."""
+    body = (
+        "Hallo, vielen Dank für deine Nachricht. Wir haben die Einschränkung "
+        "erneut überprüft und können mitteilen, dass dir dein Nutzerkonto "
+        "wieder uneingeschränkt zur Verfügung steht. Für die "
+        "Unannehmlichkeiten bitten wir dich um Entschuldigung."
+    )
+    assert mailbox.support_outcome("Bitte um Prüfung", body) == "unlocked"
+
+    # Без умлаутов — тоже.
+    ascii_body = (
+        "wir haben die Einschraenkung erneut ueberprueft und koennen "
+        "mitteilen, dass dir dein Nutzerkonto wieder uneingeschraenkt zur "
+        "Verfuegung steht."
+    )
+    assert mailbox.support_outcome("", ascii_body) == "unlocked"
+
+    # Автоуведомление о блокировке — НЕ отказ: статус ставит mailpoll.
+    blocked = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
+Subject: Grundsatzverstoss - Sperrung deines Nutzerkontos bei Kleinanzeigen
+Date: Fri, 11 Dec 2026 20:12:17 +0100
+Content-Type: text/plain; charset=utf-8
+
+Dein Kleinanzeigen-Konto wurde von uns gesperrt. Du kannst daher nicht mehr
+auf unsere Plattform zugreifen.
+"""
+    parsed = mailbox.parse_message(blocked, 901)
+    assert parsed["kind"] == "blocked", parsed["kind"]
+    assert parsed["support_outcome"] == "", parsed["support_outcome"]
+    print("OK: снятие блокировки распознаётся, автоуведомление не помечается отказом")
+
+
 def test_support_not_confused_with_buyer_chat():
     buyer = b"""From: Kleinanzeigen <noreply@mail.kleinanzeigen.de>
 Subject: =?UTF-8?B?TnV0emVyLUFuZnJhZ2UgenUgZGVpbmVyIEFuemVpZ2U=?=
@@ -647,6 +680,7 @@ if __name__ == "__main__":
         test_registration_links_from_html()
         test_support_outcomes()
         test_ad_restored_is_unlocked()
+        test_account_unrestricted_is_unlocked()
         test_support_not_confused_with_buyer_chat()
         test_receipt_and_deletion()
         test_registration_stage()

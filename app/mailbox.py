@@ -332,6 +332,17 @@ def support_outcome(subject, text):
         "entspricht unseren grundsaetzen",
         "kein verstoss gegen unsere grundsaetze",
         "keinen verstoss gegen unsere grundsaetze",
+        # «…dass dir dein Nutzerkonto wieder uneingeschränkt zur Verfügung
+        # steht» — стандартная формулировка снятия блокировки.
+        "nutzerkonto wieder uneingeschraenkt zur verfuegung",
+        "konto wieder uneingeschraenkt zur verfuegung",
+        "wieder uneingeschraenkt zur verfuegung",
+        "uneingeschraenkt zur verfuegung steht",
+        "nutzerkonto wieder zur verfuegung steht",
+        "sperrung wurde aufgehoben",
+        "sperrung aufgehoben",
+        "konto wurde wieder freigegeben",
+        "einschraenkung wurde aufgehoben",
     )
     if any(_norm(marker) in body for marker in unlocked):
         return "unlocked"
@@ -528,10 +539,9 @@ def parse_message(raw, uid):
                 links.append(href)
 
     kind = classify(sender, subject, text)
-    outcome = support_outcome(subject, text) if kind in ("support", "blocked") else ""
-    if kind == "blocked" and not outcome:
-        # Автоуведомление о блокировке — всегда отказ.
-        outcome = "all_gesperrt"
+    # Итог ТП считаем только для ответов поддержки. Автоуведомление о
+    # блокировке — не «ALL gesperrt»: статус ставит mailpoll.
+    outcome = support_outcome(subject, text) if kind == "support" else ""
 
     confirm_links = registration_links(links) if kind == "registration" else []
     stage = registration_stage(subject) if kind == "registration" else ""
