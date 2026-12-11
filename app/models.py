@@ -81,6 +81,9 @@ class Account(db.Model):
     mail_checked_at = db.Column(db.DateTime, nullable=True)
     mail_error = db.Column(db.String(255), nullable=True)
     mail_error_at = db.Column(db.DateTime, nullable=True)
+    # Сколько раз подряд вход не удался: пауза растёт (30 мин → 2 ч → 6 ч),
+    # чтобы исправленный пароль не ждал шесть часов впустую.
+    mail_error_count = db.Column(db.Integer, default=0, nullable=True)
 
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма

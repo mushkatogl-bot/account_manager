@@ -78,7 +78,14 @@ def poll_accounts():
     """Аккаунты, которые надо опросить прямо сейчас."""
     tabs = poll_tabs()
     every = max(1, int(current_app.config.get("MAIL_POLL_EVERY_MINUTES", 20)))
-    backoff = timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_HOURS", 6)))
+    # Пауза после ошибки входа растёт с числом неудач подряд. Первая
+    # неудача — короткая: чаще всего это лимит сервера или только что
+    # исправленный пароль, ждать шесть часов незачем.
+    backoff_steps = [
+        timedelta(minutes=float(current_app.config.get("MAIL_AUTH_BACKOFF_1_MIN", 30))),
+        timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_2_HOURS", 2))),
+        timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_HOURS", 6))),
+    ]
     now = datetime.utcnow()
 
     # Тестовый режим: пока не убедились, что всё хорошо, трогаем один ящик.
@@ -126,8 +133,13 @@ def poll_accounts():
 
         if account.mail_checked_at and now - account.mail_checked_at < interval:
             continue
-        if account.mail_error_at and now - account.mail_error_at < backoff:
-            continue
+        if account.mail_error_at:
+            step = min(
+                max(int(account.mail_error_count or 1) - 1, 0),
+                len(backoff_steps) - 1,
+            )
+            if now - account.mail_error_at < backoff_steps[step]:
+                continue
         ready.append(account)
     return ready
 
@@ -147,12 +159,14 @@ def poll_one(account, *, force=False):
         account.mail_error = str(error)[:255]
         account.mail_error_at = datetime.utcnow()
         account.mail_checked_at = datetime.utcnow()
+        account.mail_error_count = int(account.mail_error_count or 0) + 1
         db.session.commit()
         raise
     except mailbox.MailError as error:
         account.mail_error = str(error)[:255]
         account.mail_error_at = datetime.utcnow()
         account.mail_checked_at = datetime.utcnow()
+        account.mail_error_count = int(account.mail_error_count or 0) + 1
         db.session.commit()
         raise
 
@@ -200,6 +214,7 @@ def poll_one(account, *, force=False):
     account.mail_checked_at = datetime.utcnow()
     account.mail_error = None
     account.mail_error_at = None
+    account.mail_error_count = 0
     db.session.commit()
 
     # Письма сразу влияют на аккаунт: галка тикета, статус, вкладка.

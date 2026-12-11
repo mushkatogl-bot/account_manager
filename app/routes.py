@@ -758,10 +758,13 @@ def account_edit(acc_id):
     old_mail_password = a.email_password
     new_mail_password = request.form.get("email_password", "").strip()
     a.email_password = new_mail_password
-    # Пароль исправили — снимаем старую ошибку входа, бот попробует снова.
+    # Пароль исправили — снимаем старую ошибку входа, бот попробует снова
+    # на ближайшем цикле, не дожидаясь паузы.
     if new_mail_password and new_mail_password != old_mail_password:
         a.mail_error = None
         a.mail_error_at = None
+        a.mail_error_count = 0
+        a.mail_checked_at = None
     a.nick = request.form.get("nick", "").strip() or None
     a.account_password = request.form.get("account_password", "").strip()
     a.phone = request.form.get("phone", "").strip() or None

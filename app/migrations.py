@@ -30,6 +30,7 @@ MISSING_COLUMNS = [
     ("accounts", "mail_checked_at", "TIMESTAMP"),
     ("accounts", "mail_error", "VARCHAR(255)"),
     ("accounts", "mail_error_at", "TIMESTAMP"),
+    ("accounts", "mail_error_count", "INTEGER DEFAULT 0"),
     ("mail_messages", "registration_links", "TEXT"),
     ("mail_messages", "support_outcome", "VARCHAR(16)"),
     ("mail_messages", "registration_stage", "VARCHAR(16)"),
