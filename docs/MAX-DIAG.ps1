@@ -61,9 +61,10 @@ if (Test-Path $KEY) {
 
 if (Test-Path "$KEY.pub") {
     $pub = (Get-Content "$KEY.pub" -Raw).Trim()
-    $short = if ($pub.Length -gt 60) { $pub.Substring(0, 60) + "…" } else { $pub }
-    Info "Публичный ключ: $short"
+    Info "Публичный ключ целиком:"
+    Add "       $pub"
     Info "Эту строку нужно отправить владельцу (если ещё не отправляли)"
+    try { Set-Clipboard -Value $pub } catch { }
 } else {
     Bad "Нет публичного ключа $KEY.pub"
 }
@@ -73,9 +74,9 @@ Head "3. СВЯЗЬ С СЕРВЕРОМ"
 # ------------------------------------------------------------
 $tcp = Test-NetConnection -ComputerName $SERVER -Port 22 -InformationLevel Quiet -WarningAction SilentlyContinue
 if ($tcp) {
-    Ok "Сервер $SERVER:22 доступен"
+    Ok "Сервер ${SERVER}:22 доступен"
 } else {
-    Bad "Сервер $SERVER:22 недоступен — проверьте интернет/файрвол"
+    Bad "Сервер ${SERVER}:22 недоступен — проверьте интернет/файрвол"
 }
 
 $ssh = Join-Path $env:SystemRoot "System32\OpenSSH\ssh.exe"
@@ -91,7 +92,8 @@ if (Test-Path $KEY) {
     if ($probe -match "SSH_OK") {
         Ok "Вход по ключу работает"
     } else {
-        Bad "Вход по ключу не работает: $($probe | Select-Object -First 2)"
+        $reason = ($probe | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -First 2) -join " | "
+        Bad "Вход по ключу не работает: $reason"
         Info "Скорее всего ключ ещё не добавлен на сервере (шаг 3 инструкции)"
     }
 }
