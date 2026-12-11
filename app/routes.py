@@ -755,7 +755,13 @@ def account_edit(acc_id):
     a.reg_date = datetime.strptime(request.form["reg_date"], "%Y-%m-%d").date()
     a.reg_time = request.form.get("reg_time") or None
     a.email = request.form.get("email", "").strip()
-    a.email_password = request.form.get("email_password", "").strip()
+    old_mail_password = a.email_password
+    new_mail_password = request.form.get("email_password", "").strip()
+    a.email_password = new_mail_password
+    # Пароль исправили — снимаем старую ошибку входа, бот попробует снова.
+    if new_mail_password and new_mail_password != old_mail_password:
+        a.mail_error = None
+        a.mail_error_at = None
     a.nick = request.form.get("nick", "").strip() or None
     a.account_password = request.form.get("account_password", "").strip()
     a.phone = request.form.get("phone", "").strip() or None

@@ -1244,7 +1244,11 @@ function renderMailState(data) {
     if (data.mail_error) {
         state.className = "badge bg-danger";
         state.textContent = "ошибка входа";
-        if (hint) hint.textContent = data.mail_error;
+        if (hint) {
+            hint.textContent = data.mail_error +
+                " · проверьте в настройках почты доступ по IMAP " +
+                "(POP3/IMAP) и что пароль совпадает";
+        }
     } else if (data.mail_checked_at) {
         state.className = "badge bg-success";
         state.textContent = `проверена ${data.mail_checked_at}`;
