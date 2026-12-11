@@ -532,9 +532,9 @@ def test_check_login_detects_short_password():
         session["_user_id"] = str(admin_id)
         session["_fresh"] = True
 
-    # Сеть в тестах не нужна: подменяем реальную проверку.
+    # Сеть в тестах не нужна: считаем, что все ящики пускают.
     with mock.patch.object(
-        mailbox, "check_login", return_value=(False, "Вход отклонён")
+        mailbox, "check_login", return_value=(True, "Вход работает")
     ):
         found = None
         offset = 0
@@ -564,6 +564,44 @@ def test_check_login_detects_short_password():
     print("OK: короткий пароль ловится без обращения к серверу")
 
 
+def test_cycle_stops_on_mass_auth_failures():
+    """Три отказа входа подряд — лимит сервера, ложные ошибки не пишутся."""
+    with app.app_context():
+        mailpoll._pause_until = None
+        admin = User.query.filter_by(username="admin").one()
+        # Нужно минимум три ящика, чтобы сработал предохранитель.
+        for index in range(3):
+            email = f"mass{index}@test.de"
+            if Account.query.filter_by(email=email).first() is None:
+                db.session.add(Account(
+                    created_by=admin.id, reg_date=date(2026, 1, 1),
+                    email=email, email_password="secret12",
+                    account_password="acc", status="online",
+                ))
+        db.session.query(Account).update({
+            "mail_error": None,
+            "mail_error_at": None,
+            "mail_checked_at": None,
+        })
+        db.session.commit()
+
+        with mock.patch.object(
+            mailbox, "fetch_new",
+            side_effect=mailbox.MailAuthError("Неверный пароль почты"),
+        ):
+            checked, fresh, errors = mailpoll.run_cycle(limit=6)
+
+        assert checked >= 3, checked
+        assert fresh == 0
+        assert errors == [], errors
+        assert mailpoll.paused() is True, "опрос должен встать на паузу"
+        left = Account.query.filter(Account.mail_error.isnot(None)).count()
+        assert left == 0, f"осталось ложных ошибок: {left}"
+
+        mailpoll._pause_until = None
+    print("OK: массовые отказы входа — это лимит, ложные ошибки не пишутся")
+
+
 if __name__ == "__main__":
     try:
         test_host_detection()
@@ -585,6 +623,7 @@ if __name__ == "__main__":
         test_blocked_mail_sets_gesperrt()
         test_sold_account_only_listing_notified()
         test_owner_chat_for_message()
+        test_cycle_stops_on_mass_auth_failures()
         test_check_login_detects_short_password()
         print("Все тесты почты прошли")
     finally:

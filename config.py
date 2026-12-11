@@ -72,6 +72,9 @@ class Config:
     MAIL_AUTH_BACKOFF_HOURS = float(os.environ.get("MAIL_AUTH_BACKOFF_HOURS", "6"))
     # Пауза всего опроса, если почтовый сервер намекнул на лимит (минуты).
     MAIL_PAUSE_MINUTES = int(os.environ.get("MAIL_PAUSE_MINUTES", "60"))
+    # Ручная пауза опроса до указанного времени (ISO, UTC), например
+    # 2026-12-11T12:00:00. Пусто — без ручной паузы.
+    MAIL_PAUSE_UNTIL = os.environ.get("MAIL_PAUSE_UNTIL", "").strip()
     # Канал (или chat_id) для сообщений о новых объявлениях проданных аккаунтов.
     MAIL_LISTING_CHANNEL = os.environ.get("MAIL_LISTING_CHANNEL", "").strip()
     # Слать новые письма владельцу в Telegram.

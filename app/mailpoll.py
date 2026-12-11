@@ -22,6 +22,9 @@ from app.models import Account, MailMessage, Log
 # Сколько новых писем отдавать боту за один цикл (чтобы не залить чат).
 NOTIFY_LIMIT = 15
 
+# Сколько отказов входа подряд считать лимитом сервера, а не паролями.
+AUTH_FAILURE_LIMIT = 3
+
 
 def enabled():
     return bool(current_app.config.get("MAIL_POLL_ENABLED", True))
@@ -54,9 +57,32 @@ def _register_limit_error(error):
         )
 
 
+def _pause_polling(minutes=None):
+    """Ставит опрос на паузу: почтовый сервер не любит частые входы."""
+    global _pause_until, _limit_hits
+    if minutes is None:
+        minutes = int(current_app.config.get("MAIL_PAUSE_MINUTES", 60))
+    _pause_until = datetime.utcnow() + timedelta(minutes=minutes)
+    _limit_hits = 0
+    current_app.logger.warning(
+        "почта: опрос остановлен на %s мин (лимит входов)", minutes
+    )
+
+
 def paused():
     """Опрос на паузе после лимита со стороны почтового сервера."""
     global _pause_until
+
+    # Пауза, заданная вручную через настройку (например, после блокировки).
+    manual = (current_app.config.get("MAIL_PAUSE_UNTIL") or "").strip()
+    if manual:
+        try:
+            until = datetime.fromisoformat(manual)
+        except ValueError:
+            until = None
+        if until is not None and datetime.utcnow() < until:
+            return True
+
     if _pause_until is None:
         return False
     if datetime.utcnow() >= _pause_until:
@@ -219,16 +245,38 @@ def run_cycle(limit=None):
     checked = 0
     fresh_count = 0
     errors = []
+    auth_failed = []
+    network_failed = 0
 
     for account in poll_accounts()[:max_per_cycle]:
         checked += 1
         try:
             fresh = poll_one(account)
-        except mailbox.MailError as error:
-            _register_limit_error(error)
+        except mailbox.MailAuthError as error:
             errors.append((account.email, str(error)))
+            auth_failed.append(account)
+            # Много отказов входа подряд — это лимит сервера, а не пароли.
+            if len(auth_failed) >= AUTH_FAILURE_LIMIT:
+                break
+            continue
+        except mailbox.MailError as error:
+            errors.append((account.email, str(error)))
+            network_failed += 1
+            if network_failed >= AUTH_FAILURE_LIMIT:
+                _pause_polling()
+                break
             continue
         fresh_count += len(fresh)
+
+    if len(auth_failed) >= AUTH_FAILURE_LIMIT:
+        # Снимаем ошибки, поставленные в этом проходе: пароли тут ни при чём,
+        # GMX просто отбивает частые входы.
+        for account in auth_failed:
+            account.mail_error = None
+            account.mail_error_at = None
+        db.session.commit()
+        _pause_polling()
+        errors = []
 
     if fresh_count:
         db.session.add(Log(

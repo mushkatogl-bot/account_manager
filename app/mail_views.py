@@ -203,6 +203,7 @@ def check_batch():
 
     checked = []
     delay = float(current_app.config.get("MAIL_CHECK_DELAY", 2.5))
+    suspect = []
 
     for index, account in enumerate(accounts):
         # Пауза между ящиками — иначе GMX включает защиту от частых входов.
@@ -211,11 +212,13 @@ def check_batch():
 
         password = account.email_password or ""
         temporary = False
+        short_password = False
 
         if len(password) < 6:
             ok, message = False, (
                 f"Пароль слишком короткий ({len(password)} симв.) — похоже, обрезан"
             )
+            short_password = True
         else:
             try:
                 ok, message = mailbox.check_login(account.email, password)
@@ -240,6 +243,8 @@ def check_batch():
         else:
             account.mail_error = message[:255]
             account.mail_error_at = datetime.utcnow()
+            if not short_password:
+                suspect.append(account)
 
         checked.append({
             "id": account.id,
@@ -251,6 +256,26 @@ def check_batch():
             "sold": bool(account.sold),
             "tab": account.tab_category,
         })
+
+        # Три отказа входа подряд — это лимит сервера, а не три неверных
+        # пароля. Снимаем только что поставленные ошибки и останавливаемся.
+        if len(suspect) >= 3:
+            for failed in suspect:
+                failed.mail_error = None
+                failed.mail_error_at = None
+            db.session.commit()
+            next_offset = offset + index + 1
+            return jsonify(
+                ok=True,
+                total=total,
+                checked=checked,
+                next_offset=next_offset,
+                done=True,
+                stopped="limit",
+                processed=next_offset,
+                message="GMX отбивает входы подряд — похоже на лимит. "
+                        "Подождите 15–20 минут и продолжите.",
+            )
 
         # GMX начал отбивать по лимиту — дальше проверять бессмысленно
         # и вредно: остановимся и скажем об этом.
