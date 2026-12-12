@@ -32,8 +32,14 @@ class User(UserMixin, db.Model):
 
     @property
     def ads_available(self):
-        """Показывать ли разделы Ads. None в старой базе считаем «да»."""
-        return self.ads_enabled is not False
+        """Показывать ли разделы Ads. None в старой базе считаем «да».
+
+        Сравнивать через ``is`` нельзя: SQLite отдаёт 0/1, а ``0 is not False``
+        истинно — тогда выключенный Ads считался бы включённым.
+        """
+        if self.ads_enabled is None:
+            return True
+        return bool(self.ads_enabled)
 
 
 class UserAvatar(db.Model):

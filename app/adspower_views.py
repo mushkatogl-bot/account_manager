@@ -30,7 +30,7 @@ def _can_manage(account):
 def _ads_allowed(user=None):
     """Есть ли у пользователя Ads вообще (у КРИКа — нет)."""
     user = user or current_user
-    return bool(getattr(user, "ads_enabled", True))
+    return user.ads_available
 
 
 @bp.before_request

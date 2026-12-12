@@ -73,7 +73,7 @@ def base_url(owner_id=None):
         from app.models import User
 
         user = db.session.get(User, owner_id) if owner_id else None
-        if user is not None and getattr(user, "ads_enabled", True) is False:
+        if user is not None and not user.ads_available:
             return ""
         personal = (getattr(user, "adspower_api_url", "") or "").strip()
         if personal:

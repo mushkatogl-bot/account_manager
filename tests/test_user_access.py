@@ -31,7 +31,7 @@ def test_ads_disabled_blocks_ads_routes():
     with app.app_context():
         user = User(
             username="krik_test", password_hash=generate_password_hash("temp"),
-            role="user", ads_enabled=False, must_change_password=False,
+            role="user", ads_enabled=0, must_change_password=False,
         )
         db.session.add(user)
         db.session.commit()
@@ -40,7 +40,14 @@ def test_ads_disabled_blocks_ads_routes():
     client = app.test_client()
     _login(client, uid)
 
+    # Важно: 0 из базы не должен считаться «включено».
     assert client.get("/proxies").status_code == 403, "прокси должны быть закрыты"
+
+    with app.app_context():
+        from app import adspower
+        user = db.session.get(User, uid)
+        assert user.ads_available is False, "0 из базы приняли за «включено»"
+        assert adspower.configured(uid) is False, "Ads всё ещё настроен"
 
     r = client.get("/account/1/adspower/info")
     assert r.status_code == 403, r.status_code
