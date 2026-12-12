@@ -23,7 +23,17 @@ class User(UserMixin, db.Model):
     telegram_id = db.Column(db.String(32), nullable=True)
     # Свой AdsPower у пользователя (другой ПК). Пусто — общий из env.
     adspower_api_url = db.Column(db.String(255), nullable=True)
+    # Выключено — у пользователя нет Ads вообще: карточка профиля, прокси
+    # и все кнопки Ads ему недоступны (бот, почта, аккаунты — работают).
+    ads_enabled = db.Column(db.Boolean, default=True, nullable=False)
+    # Первый вход: заставляем задать свой пароль.
+    must_change_password = db.Column(db.Boolean, default=False, nullable=False)
     avatar = db.relationship('UserAvatar', uselist=False, cascade='all, delete-orphan')
+
+    @property
+    def ads_available(self):
+        """Показывать ли разделы Ads. None в старой базе считаем «да»."""
+        return self.ads_enabled is not False
 
 
 class UserAvatar(db.Model):

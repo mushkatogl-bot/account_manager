@@ -14,6 +14,19 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+@bp.before_app_request
+def _force_password_change():
+    """Пока пароль не задан самим пользователем — пускаем только на смену."""
+    if not current_user.is_authenticated:
+        return None
+    if not getattr(current_user, "must_change_password", False):
+        return None
+    allowed = {"auth.login", "auth.logout", "routes.profile_password", "static"}
+    if request.endpoint in allowed:
+        return None
+    return redirect(url_for("routes.profile_password"))
+
+
 @bp.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":

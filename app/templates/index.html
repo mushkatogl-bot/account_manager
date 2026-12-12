@@ -582,6 +582,7 @@
                         placeholder="Любые заметки по аккаунту..."></textarea>
             </div>
 
+            {% if current_user.ads_available %}
             <!-- ПРОФИЛЬ ADSPOWER -->
             <div class="col-12">
               <hr>
@@ -627,6 +628,7 @@
               </div>
               <div class="form-text" id="e_ads_hint"></div>
             </div>
+            {% endif %}
 
             <!-- КУКИ -->
             <div class="col-12">

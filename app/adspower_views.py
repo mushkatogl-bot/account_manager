@@ -27,6 +27,28 @@ def _can_manage(account):
     return current_user.role == "admin" or bool(current_user.can_edit_others)
 
 
+def _ads_allowed(user=None):
+    """Есть ли у пользователя Ads вообще (у КРИКа — нет)."""
+    user = user or current_user
+    return bool(getattr(user, "ads_enabled", True))
+
+
+@bp.before_request
+def _block_ads_routes():
+    """Пользователю без Ads все маршруты этого раздела закрыты."""
+    if not current_user.is_authenticated:
+        return None
+    if not _ads_allowed():
+        if request.path.startswith("/proxies"):
+            return "Раздел «Прокси» отключён для вашей учётной записи.", 403
+        return jsonify(
+            ok=False,
+            error="Ads отключён для вашей учётной записи.",
+            ads_disabled=True,
+        ), 403
+    return None
+
+
 def _get_account(acc_id):
     account = db.session.get(Account, acc_id)
     if account is None:

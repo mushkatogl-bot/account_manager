@@ -41,6 +41,8 @@ def user_add():
     username = request.form.get("username", "").strip()
     password = request.form.get("password", "").strip()
     role = request.form.get("role", "user")
+    ads_enabled = request.form.get("ads_enabled", "on") == "on"
+    must_change = request.form.get("must_change_password") == "on"
 
     if not username or not password:
         flash("Логин и пароль обязательны", "danger")
@@ -55,6 +57,8 @@ def user_add():
         password_hash=generate_password_hash(password),
         role=role,
         telegram_id=(request.form.get("telegram_id") or "").strip() or None,
+        ads_enabled=ads_enabled,
+        must_change_password=must_change,
     )
     db.session.add(u)
     db.session.commit()
@@ -64,12 +68,71 @@ def user_add():
         username=current_user.username,
         action="admin_create_user",
         target=username,
-        details=f"Роль: {role}",
+        details=f"Роль: {role}; Ads: {'да' if ads_enabled else 'нет'}; "
+                f"смена пароля при входе: {'да' if must_change else 'нет'}",
     )
     db.session.add(log)
     db.session.commit()
 
     flash(f"Пользователь {username} создан", "success")
+    return redirect(url_for("admin.index"))
+
+
+@bp.route("/users/<int:user_id>/ads", methods=["POST"])
+@admin_required
+def user_ads_toggle(user_id):
+    """Включить/выключить раздел Ads у пользователя."""
+    u = User.query.get_or_404(user_id)
+
+    if u.role == "admin":
+        flash("У админа Ads всегда включён", "warning")
+        return redirect(url_for("admin.index"))
+
+    u.ads_enabled = request.form.get("ads_enabled") == "on"
+    db.session.commit()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="admin_set_ads",
+        target=u.username,
+        details=f"ads_enabled={u.ads_enabled}",
+    ))
+    db.session.commit()
+
+    flash(f"Ads для {u.username}: {'включён' if u.ads_enabled else 'выключен'}", "success")
+    return redirect(url_for("admin.index"))
+
+
+@bp.route("/users/<int:user_id>/reset-password", methods=["POST"])
+@admin_required
+def user_reset_password(user_id):
+    """Ставит временный пароль и заставляет пользователя задать свой."""
+    u = User.query.get_or_404(user_id)
+
+    temp = (request.form.get("password") or "").strip()
+    if not temp:
+        flash("Введите временный пароль", "danger")
+        return redirect(url_for("admin.index"))
+
+    u.password_hash = generate_password_hash(temp)
+    u.must_change_password = True
+    db.session.commit()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="admin_reset_password",
+        target=u.username,
+        details="временный пароль, смена при входе",
+    ))
+    db.session.commit()
+
+    flash(
+        f"Временный пароль для {u.username} задан. "
+        f"При входе он обязан будет придумать свой.",
+        "success",
+    )
     return redirect(url_for("admin.index"))
 
 

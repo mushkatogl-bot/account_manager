@@ -67,11 +67,14 @@ def base_url(owner_id=None):
     """Адрес AdsPower. У пользователя может быть свой (другой ПК).
 
     Приоритет: личный адрес пользователя → общий из env.
+    Если пользователю Ads выключен — адреса нет вообще, интеграция молчит.
     """
     if owner_id is not None:
         from app.models import User
 
         user = db.session.get(User, owner_id) if owner_id else None
+        if user is not None and getattr(user, "ads_enabled", True) is False:
+            return ""
         personal = (getattr(user, "adspower_api_url", "") or "").strip()
         if personal:
             return personal.rstrip("/")

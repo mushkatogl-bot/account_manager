@@ -17,6 +17,7 @@
                 <th>Логин</th>
                 <th style="width:170px;">Telegram ID</th>
                 <th style="width:200px;">AdsPower</th>
+                <th style="width:110px;">Ads</th>
                 <th style="width:120px;">Роль</th>
                 <th style="width:180px;">Создан</th>
                 <th style="width:240px;">Права</th>
@@ -57,6 +58,22 @@
                 </td>
                 <td>
                     {% if u.role == 'admin' %}
+                        <span class="badge bg-danger">вкл</span>
+                    {% else %}
+                    <form method="post" action="{{ url_for('admin.user_ads_toggle', user_id=u.id) }}">
+                        <div class="form-check form-switch m-0">
+                            <input class="form-check-input" type="checkbox" name="ads_enabled"
+                                   id="ads_{{ u.id }}" {% if u.ads_available %}checked{% endif %}
+                                   onchange="this.form.submit()">
+                            <label class="form-check-label small" for="ads_{{ u.id }}">
+                                {% if u.ads_available %}вкл{% else %}выкл{% endif %}
+                            </label>
+                        </div>
+                    </form>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if u.role == 'admin' %}
                         <span class="badge bg-danger">admin</span>
                     {% else %}
                         <span class="badge bg-secondary">user</span>
@@ -93,6 +110,11 @@
                             onclick="openPasswordModal({{ u.id }}, '{{ u.username }}')">
                         🔑 Пароль
                     </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                            onclick="openResetModal({{ u.id }}, '{{ u.username }}')"
+                            title="Временный пароль: при входе пользователь придумает свой">
+                        🔁 Временный
+                    </button>
 
                     <!-- Удаление -->
                     {% if u.id != current_user.id and u.username != 'admin' %}
@@ -126,6 +148,7 @@
           <div class="mb-3">
             <label class="form-label">Пароль <span class="text-danger">*</span></label>
             <input type="text" name="password" class="form-control" required>
+            <div class="form-text">Можно задать временный — пользователь сменит его при входе.</div>
           </div>
           <div class="mb-3">
             <label class="form-label">Роль</label>
@@ -133,6 +156,14 @@
               <option value="user">user (обычный)</option>
               <option value="admin">admin (полный доступ)</option>
             </select>
+          </div>
+          <div class="mb-3 form-check">
+            <input class="form-check-input" type="checkbox" name="ads_enabled" id="add_ads" checked>
+            <label class="form-check-label" for="add_ads">Доступ к Ads (AdsPower, прокси)</label>
+          </div>
+          <div class="mb-3 form-check">
+            <input class="form-check-input" type="checkbox" name="must_change_password" id="add_must_change" checked>
+            <label class="form-check-label" for="add_must_change">Сменить пароль при первом входе</label>
           </div>
           <div class="mb-3">
             <label class="form-label">Telegram ID</label>
@@ -171,11 +202,43 @@
   </div>
 </div>
 
+<!-- ============ МОДАЛКА ВРЕМЕННОГО ПАРОЛЯ ============ -->
+<div class="modal fade" id="resetModal" tabindex="-1">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <form method="post" id="resetForm">
+        <div class="modal-header">
+          <h5 class="modal-title">Временный пароль: <span id="reset_username"></span></h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <label class="form-label">Временный пароль <span class="text-danger">*</span></label>
+          <input type="text" name="password" class="form-control" required>
+          <div class="form-text">
+            При входе пользователь обязан будет придумать свой. Админ его не увидит.
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
+          <button type="submit" class="btn btn-primary">Задать временный</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
 <script>
 function openPasswordModal(userId, username) {
     document.getElementById("passwordForm").action = `/admin/users/${userId}/password`;
     document.getElementById("pwd_username").textContent = username;
     const modal = new bootstrap.Modal(document.getElementById("passwordModal"));
+    modal.show();
+}
+
+function openResetModal(userId, username) {
+    document.getElementById("resetForm").action = `/admin/users/${userId}/reset-password`;
+    document.getElementById("reset_username").textContent = username;
+    const modal = new bootstrap.Modal(document.getElementById("resetModal"));
     modal.show();
 }
 </script>

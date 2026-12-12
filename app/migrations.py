@@ -45,6 +45,8 @@ MISSING_COLUMNS = [
     ("support_tickets", "confirmed", "BOOLEAN DEFAULT FALSE"),
     ("users", "telegram_id", "VARCHAR(32)"),
     ("users", "adspower_api_url", "VARCHAR(255)"),
+    ("users", "ads_enabled", "BOOLEAN DEFAULT TRUE"),
+    ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
     ("proxies", "owner_id", "INTEGER"),
 ]
 

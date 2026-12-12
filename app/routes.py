@@ -4,6 +4,7 @@ from secrets import compare_digest, token_urlsafe
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import selectinload
 from flask_login import login_required, current_user
+from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime
 from math import isfinite
 
@@ -462,6 +463,49 @@ def avatar_token():
     if 'avatar_token' not in session:
         session['avatar_token'] = token_urlsafe(32)
     return session['avatar_token']
+
+
+@bp.route('/profile/password', methods=['GET', 'POST'])
+@login_required
+def profile_password():
+    """Свой пароль: пользователь задаёт его сам при первом входе."""
+    forced = bool(current_user.must_change_password)
+
+    if request.method == 'POST':
+        current = request.form.get('current_password') or ''
+        new = (request.form.get('new_password') or '').strip()
+        repeat = (request.form.get('repeat_password') or '').strip()
+
+        # Пока пароль не задан самим пользователем, текущий не спрашиваем:
+        # его всё равно выдал админ и он временный.
+        if not forced and not check_password_hash(current_user.password_hash, current):
+            flash('Текущий пароль неверный', 'danger')
+            return redirect(url_for('routes.profile_password'))
+
+        if len(new) < 6:
+            flash('Пароль должен быть не короче 6 символов', 'danger')
+            return redirect(url_for('routes.profile_password'))
+        if new != repeat:
+            flash('Пароли не совпадают', 'danger')
+            return redirect(url_for('routes.profile_password'))
+        if new == current and not forced:
+            flash('Новый пароль совпадает со старым', 'warning')
+            return redirect(url_for('routes.profile_password'))
+
+        current_user.password_hash = generate_password_hash(new)
+        current_user.must_change_password = False
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action='self_change_password',
+            target=request.remote_addr,
+            details='',
+        ))
+        db.session.commit()
+        flash('Пароль сохранён', 'success')
+        return redirect(url_for('routes.index'))
+
+    return render_template('password.html', forced=forced)
 
 
 @bp.route('/profile/avatar', methods=['GET', 'POST'])
