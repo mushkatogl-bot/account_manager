@@ -23,6 +23,8 @@ class User(UserMixin, db.Model):
     telegram_id = db.Column(db.String(32), nullable=True)
     # Свой AdsPower у пользователя (другой ПК). Пусто — общий из env.
     adspower_api_url = db.Column(db.String(255), nullable=True)
+    # Свой api-key AdsPower (у новых версий он обязателен). Пусто — общий.
+    adspower_api_key = db.Column(db.String(255), nullable=True)
     # Выключено — у пользователя нет Ads вообще: карточка профиля, прокси
     # и все кнопки Ads ему недоступны (бот, почта, аккаунты — работают).
     ads_enabled = db.Column(db.Boolean, default=True, nullable=False)

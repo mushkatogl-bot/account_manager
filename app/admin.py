@@ -203,12 +203,16 @@ def user_telegram(user_id):
 def user_adspower(user_id):
     u = User.query.get_or_404(user_id)
     value = (request.form.get("adspower_api_url") or "").strip()
+    api_key = (request.form.get("adspower_api_key") or "").strip()
 
     if value and not value.startswith(("http://", "https://")):
         flash("Адрес должен начинаться с http:// или https://", "danger")
         return redirect(url_for("admin.index"))
 
     u.adspower_api_url = value.rstrip("/") or None
+    # Пустое поле ключа не затирает сохранённый: иначе случайно сотрём.
+    if api_key:
+        u.adspower_api_key = api_key
     db.session.commit()
 
     db.session.add(Log(
@@ -216,7 +220,8 @@ def user_adspower(user_id):
         username=current_user.username,
         action="admin_set_adspower",
         target=u.username,
-        details=f"adspower={u.adspower_api_url or 'общий'}",
+        details=f"adspower={u.adspower_api_url or 'общий'}; "
+                f"key={'свой' if u.adspower_api_key else 'общий'}",
     ))
     db.session.commit()
 

@@ -88,7 +88,14 @@ def configured(owner_id=None):
 
 
 def _headers(owner_id=None):
-    key = (current_app.config.get("ADSPOWER_API_KEY") or "").strip()
+    key = ""
+    if owner_id is not None:
+        from app.models import User
+
+        user = db.session.get(User, owner_id) if owner_id else None
+        key = (getattr(user, "adspower_api_key", "") or "").strip()
+    if not key:
+        key = (current_app.config.get("ADSPOWER_API_KEY") or "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 

@@ -45,15 +45,22 @@
                 </td>
                 <td>
                     <form method="post" action="{{ url_for('admin.user_adspower', user_id=u.id) }}"
-                          class="d-flex gap-1">
-                        <input type="text" name="adspower_api_url" class="form-control form-control-sm"
-                               value="{{ u.adspower_api_url or '' }}"
-                               placeholder="http://127.0.0.1:50326"
-                               aria-label="AdsPower адрес {{ u.username }}">
-                        <button type="submit" class="btn btn-sm btn-outline-success" title="Сохранить">✓</button>
+                          class="d-flex flex-column gap-1">
+                        <div class="d-flex gap-1">
+                            <input type="text" name="adspower_api_url" class="form-control form-control-sm"
+                                   value="{{ u.adspower_api_url or '' }}"
+                                   placeholder="http://127.0.0.1:50326"
+                                   aria-label="AdsPower адрес {{ u.username }}">
+                            <button type="submit" class="btn btn-sm btn-outline-success" title="Сохранить">✓</button>
+                        </div>
+                        <input type="password" name="adspower_api_key" class="form-control form-control-sm"
+                               value="" autocomplete="new-password"
+                               placeholder="{% if u.adspower_api_key %}api-key задан (оставьте пустым){% else %}api-key{% endif %}"
+                               aria-label="AdsPower api-key {{ u.username }}">
                     </form>
                     <div class="form-text small">
                         {% if u.adspower_api_url %}свой ПК{% else %}общий{% endif %}
+                        {% if u.adspower_api_key %} · ключ свой{% endif %}
                     </div>
                 </td>
                 <td>
