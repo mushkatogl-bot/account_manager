@@ -395,16 +395,20 @@ def link_account(account):
     return profile
 
 
-def sync_links():
+def sync_links(owner_id=None):
     """Связывает аккаунты без профиля с профилями AdsPower по email.
 
     У каждого владельца свой AdsPower, поэтому профили запрашиваем
-    отдельно для каждого.
+    отдельно для каждого. ``owner_id`` — ограничить только его аккаунтами
+    (для обычного пользователя, чтобы не трогать чужие).
     """
     linked, ambiguous = [], []
     total = 0
 
-    accounts = Account.query.filter(Account.adspower_profile_id.is_(None)).all()
+    query = Account.query.filter(Account.adspower_profile_id.is_(None))
+    if owner_id is not None:
+        query = query.filter(Account.created_by == owner_id)
+    accounts = query.all()
 
     # Группируем по владельцу: у каждого свой AdsPower.
     by_owner = {}

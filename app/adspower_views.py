@@ -530,8 +530,9 @@ def proxy_delete(proxy_id):
 @bp.route("/adspower/sync", methods=["POST"])
 @login_required
 def sync():
+    owner_id = None if current_user.role == "admin" else current_user.id
     try:
-        linked, ambiguous, total = adspower_profiles.sync_links()
+        linked, ambiguous, total = adspower_profiles.sync_links(owner_id)
     except adspower.AdsPowerError as problem:
         return _profile_error(problem)
 
