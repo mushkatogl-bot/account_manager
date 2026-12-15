@@ -34,7 +34,7 @@ from app import db
 from app import shopemoji
 from app import mailpoll
 from app import mailbot
-from app.models import Account, ShopOrder, ShopSetting, User
+from app.models import Account, PayPalAccount, ShopOrder, ShopSetting, User
 from app.shop import (
     active_order,
     cancel_reservation,
@@ -1063,6 +1063,18 @@ def poll_mail(now):
             log.warning("почта %s: %s", email, reason)
     if fresh:
         log.info("почта: проверено %s, новых писем %s", checked, fresh)
+
+    try:
+        pp_checked, pp_fresh, pp_errors = mailpoll.run_paypal_cycle()
+        if pp_errors:
+            for email, reason in pp_errors[:3]:
+                log.warning("почта PayPal %s: %s", email, reason)
+        if pp_fresh:
+            log.info("почта PayPal: проверено %s, новых писем %s",
+                     pp_checked, pp_fresh)
+    except Exception:  # noqa: BLE001 — PayPal не должен ронять опрос Кляза
+        current_app.logger.exception("PayPal mail poll failed")
+
     notify_mail()
 
 
@@ -1218,6 +1230,50 @@ def notify_mail():
             "письмо %s (%s) отправлено в чат %s", message.id, message.kind, chat
         )
         mailpoll.mark_notified(message)
+
+    notify_paypal_mail()
+
+
+def notify_paypal_mail():
+    """Письма из PayPal-ящиков — владельцу PayPal-аккаунта."""
+    for message in mailpoll.pending_paypal_notifications():
+        account = db.session.get(PayPalAccount, message.paypal_account_id)
+        email = account.email if account else "?"
+        subject = html.escape(message.subject or "(без темы)")
+        when = _mail_time(message)
+        when_line = f"\n🕒 {when}" if when else ""
+
+        chat, _owner = mailpoll.owner_chat_for_paypal(message)
+        if not chat:
+            chat = mailbot.chat_id()
+        if not chat:
+            continue
+
+        text = (
+            "💰 <b>Письмо PayPal</b>\n"
+            f"<code>{html.escape(email)}</code>\n"
+            f"{subject}"
+            f"{when_line}\n"
+            f"{html.escape((message.snippet or '')[:300])}"
+        )
+
+        key = f"paypal:{message.id}"
+        if not mailbot.send(text, chat=chat):
+            attempts = _mail_send_failures.get(key, 0) + 1
+            _mail_send_failures[key] = attempts
+            current_app.logger.warning(
+                "письмо PayPal %s не отправлено в чат %s (попытка %s)",
+                message.id, chat, attempts,
+            )
+            if attempts >= 3:
+                mailpoll.mark_paypal_notified(message)
+            continue
+
+        _mail_send_failures.pop(key, None)
+        current_app.logger.info(
+            "письмо PayPal %s отправлено в чат %s", message.id, chat
+        )
+        mailpoll.mark_paypal_notified(message)
 
 
 def run(poll_seconds=3, idle_sleep=15):

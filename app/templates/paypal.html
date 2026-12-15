@@ -1,0 +1,265 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <div>
+        <h1 class="h4 m-0">PayPal</h1>
+        <div class="small text-muted">Аккаунтов: {{ total }}</div>
+    </div>
+    <button type="button" class="btn btn-success btn-sm" onclick="openAdd()">
+        + Добавить аккаунт
+    </button>
+</div>
+
+<form method="get" action="{{ url_for('paypal_views.paypal_list') }}" class="d-flex gap-2 flex-wrap align-items-center mb-3">
+    <input type="text" name="q" value="{{ q or '' }}" class="form-control form-control-sm"
+           style="max-width:320px" placeholder="Поиск: почта, телефон, тег, комментарий">
+    {% if tags %}
+    <select name="tag" class="form-select form-select-sm" style="max-width:200px">
+        <option value="">Все теги</option>
+        {% for t in tags %}
+        <option value="{{ t }}" {% if t == tag %}selected{% endif %}>{{ t }}</option>
+        {% endfor %}
+    </select>
+    {% endif %}
+    <button type="submit" class="btn btn-sm btn-outline-primary">Найти</button>
+    {% if q or tag %}
+    <a href="{{ url_for('paypal_views.paypal_list') }}" class="btn btn-sm btn-outline-secondary">Сбросить</a>
+    {% endif %}
+</form>
+
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+        <tr>
+            <th style="width:50px;">#</th>
+            <th>Почта / пароль PayPal</th>
+            <th style="width:140px;">Телефон</th>
+            <th style="width:140px;">Тег</th>
+            <th>Комментарий</th>
+            <th style="width:190px;">Почта (IMAP)</th>
+            <th style="width:210px;"></th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for p in rows %}
+        <tr data-id="{{ p.id }}"
+            data-email="{{ p.email or '' }}"
+            data-email-password="{{ p.email_password or '' }}"
+            data-paypal-password="{{ p.paypal_password or '' }}"
+            data-phone="{{ p.phone or '' }}"
+            data-comment="{{ p.comment or '' }}"
+            data-tag="{{ p.tag or '' }}">
+            <td class="text-muted">{{ p.id }}</td>
+            <td>
+                <div class="fw-semibold">{{ p.email }}</div>
+                {% if p.paypal_password %}
+                <div class="small text-muted font-monospace" style="user-select:all"
+                     title="Пароль PayPal (клик — выделить)">{{ p.paypal_password }}</div>
+                {% else %}
+                <div class="small text-muted">пароль PayPal не указан</div>
+                {% endif %}
+            </td>
+            <td class="small">{{ p.phone or '—' }}</td>
+            <td>
+                {% if p.tag %}<span class="badge bg-info text-dark">{{ p.tag }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
+            </td>
+            <td class="small" style="white-space:pre-wrap">{{ p.comment or '' }}</td>
+            <td class="small">
+                {% if p.mail_error %}
+                    <span class="badge bg-danger">ошибка входа</span>
+                    <div class="text-muted" style="font-size:.75rem">{{ p.mail_error[:80] }}</div>
+                {% elif p.mail_checked_at %}
+                    <span class="badge bg-success">проверена</span>
+                    <div class="text-muted" style="font-size:.75rem">{{ p.mail_checked_at.strftime('%d.%m.%Y %H:%M') }}</div>
+                {% elif not p.email_password %}
+                    <span class="badge bg-secondary">нет пароля почты</span>
+                {% else %}
+                    <span class="badge bg-secondary">ещё не проверялась</span>
+                {% endif %}
+                {% set last = p.messages|sort(attribute='id')|last if p.messages else None %}
+                {% if last %}
+                <div class="text-muted mt-1" style="font-size:.75rem;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"
+                     title="{{ last.subject or '' }}">
+                    {{ last.received_at.strftime('%d.%m %H:%M') if last.received_at else '' }} · {{ last.subject or '(без темы)' }}
+                </div>
+                {% endif %}
+            </td>
+            <td class="text-end">
+                <div class="btn-group btn-group-sm">
+                    <button type="button" class="btn btn-outline-primary" title="Проверить почту"
+                            onclick="checkMail({{ p.id }}, this)">Почта</button>
+                    <button type="button" class="btn btn-outline-secondary" title="Изменить"
+                            onclick="openEdit(this)">✏️</button>
+                    <button type="button" class="btn btn-outline-danger" title="Удалить"
+                            onclick="removeItem({{ p.id }}, '{{ p.email|e }}')">🗑</button>
+                </div>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center text-muted py-4">
+            {% if q or tag %}Ничего не найдено.{% else %}PayPal-аккаунтов пока нет — нажмите «Добавить аккаунт».{% endif %}
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<!-- ============ МОДАЛКА ДОБАВЛЕНИЯ / ИЗМЕНЕНИЯ ============ -->
+<div class="modal fade" id="ppModal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <form id="ppForm" onsubmit="saveItem(event)">
+        <div class="modal-header">
+          <h5 class="modal-title" id="ppModalTitle">Добавить PayPal</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <input type="hidden" id="pp_id">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label" for="pp_email">Почта <span class="text-danger">*</span></label>
+              <input type="text" class="form-control" id="pp_email" name="email" required autocomplete="off">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="pp_phone">Телефон</label>
+              <input type="text" class="form-control" id="pp_phone" name="phone" autocomplete="off">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="pp_email_password">Пароль от почты</label>
+              <input type="text" class="form-control" id="pp_email_password" name="email_password" autocomplete="off">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="pp_paypal_password">Пароль от PayPal</label>
+              <input type="text" class="form-control" id="pp_paypal_password" name="paypal_password" autocomplete="off">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="pp_tag">ТЕГ</label>
+              <input type="text" class="form-control" id="pp_tag" name="tag" list="pp_tags_list" autocomplete="off">
+              <datalist id="pp_tags_list">
+                {% for t in tags %}<option value="{{ t }}">{% endfor %}
+              </datalist>
+            </div>
+            <div class="col-12">
+              <label class="form-label" for="pp_comment">Комментарий</label>
+              <textarea class="form-control" id="pp_comment" name="comment" rows="3"></textarea>
+            </div>
+          </div>
+          <div class="alert alert-danger py-2 mt-3 d-none" id="pp_error"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
+          <button type="submit" class="btn btn-primary" id="pp_save_btn">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+let ppModal = null;
+
+function ppModalObj() {
+    if (!ppModal) ppModal = new bootstrap.Modal(document.getElementById("ppModal"));
+    return ppModal;
+}
+
+function clearForm() {
+    ["pp_id", "pp_email", "pp_phone", "pp_email_password", "pp_paypal_password", "pp_tag", "pp_comment"]
+        .forEach(id => { document.getElementById(id).value = ""; });
+    const err = document.getElementById("pp_error");
+    err.classList.add("d-none");
+    err.textContent = "";
+}
+
+function openAdd() {
+    clearForm();
+    document.getElementById("ppModalTitle").textContent = "Добавить PayPal";
+    document.getElementById("pp_save_btn").textContent = "Создать";
+    ppModalObj().show();
+    setTimeout(() => document.getElementById("pp_email").focus(), 150);
+}
+
+function openEdit(button) {
+    const tr = button.closest("tr");
+    clearForm();
+    document.getElementById("pp_id").value = tr.dataset.id || "";
+    document.getElementById("pp_email").value = tr.dataset.email || "";
+    document.getElementById("pp_phone").value = tr.dataset.phone || "";
+    document.getElementById("pp_email_password").value = tr.dataset.emailPassword || "";
+    document.getElementById("pp_paypal_password").value = tr.dataset.paypalPassword || "";
+    document.getElementById("pp_tag").value = tr.dataset.tag || "";
+    document.getElementById("pp_comment").value = tr.dataset.comment || "";
+    document.getElementById("ppModalTitle").textContent = "Изменить PayPal";
+    document.getElementById("pp_save_btn").textContent = "Сохранить";
+    ppModalObj().show();
+}
+
+async function saveItem(event) {
+    event.preventDefault();
+    const id = document.getElementById("pp_id").value;
+    const form = document.getElementById("ppForm");
+    const data = new FormData(form);
+    const url = id ? `/paypal/${id}/edit` : "/paypal/add";
+
+    const btn = document.getElementById("pp_save_btn");
+    btn.disabled = true;
+    try {
+        const res = await fetch(url, {
+            method: "POST",
+            body: new URLSearchParams(data),
+            headers: {"X-Requested-With": "XMLHttpRequest"},
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok || !payload.ok) {
+            const err = document.getElementById("pp_error");
+            err.textContent = payload.error || `Не удалось сохранить (HTTP ${res.status})`;
+            err.classList.remove("d-none");
+            return;
+        }
+        ppModalObj().hide();
+        location.reload();
+    } catch (error) {
+        const err = document.getElementById("pp_error");
+        err.textContent = "Ошибка связи с сайтом: " + error;
+        err.classList.remove("d-none");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function removeItem(id, email) {
+    if (!confirm(`Удалить PayPal-аккаунт ${email}?`)) return;
+    const res = await fetch(`/paypal/${id}/delete`, {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось удалить"); return; }
+    location.reload();
+}
+
+async function checkMail(id, button) {
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "…";
+    try {
+        const res = await fetch(`/paypal/${id}/mail/check`, {method: "POST"});
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || `Не удалось проверить (HTTP ${res.status})`);
+            return;
+        }
+        let text = `Проверено. Новых писем: ${data.new}`;
+        if (data.messages && data.messages.length) {
+            text += "\n\n" + data.messages.map(m =>
+                `• ${m.received_at || ''} ${m.subject || '(без темы)'}`.trim()
+            ).join("\n");
+        }
+        alert(text);
+        location.reload();
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+    } finally {
+        button.disabled = false;
+        button.textContent = original;
+    }
+}
+</script>
+{% endblock %}

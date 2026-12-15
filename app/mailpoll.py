@@ -17,7 +17,9 @@ from flask import current_app
 from sqlalchemy import select
 
 from app import db, mailbox
-from app.models import Account, MailMessage, Log
+from app.models import (
+    Account, MailMessage, Log, PayPalAccount, PayPalMail,
+)
 
 # Сколько новых писем отдавать боту за один цикл (чтобы не залить чат).
 NOTIFY_LIMIT = 15
@@ -225,6 +227,186 @@ def poll_one(account, *, force=False):
             current_app.logger.exception("не удалось применить письмо %s", record.uid)
 
     return fresh
+
+
+def _backoff_steps():
+    return [
+        timedelta(minutes=float(current_app.config.get("MAIL_AUTH_BACKOFF_1_MIN", 30))),
+        timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_2_HOURS", 2))),
+        timedelta(hours=float(current_app.config.get("MAIL_AUTH_BACKOFF_HOURS", 6))),
+    ]
+
+
+def _backoff_left(account, now):
+    """True, если ящик ещё отдыхает после ошибки входа."""
+    if not account.mail_error_at:
+        return False
+    steps = _backoff_steps()
+    step = min(max(int(account.mail_error_count or 1) - 1, 0), len(steps) - 1)
+    return now - account.mail_error_at < steps[step]
+
+
+# ============================================================
+# PAYPAL-ЯЩИКИ
+# ============================================================
+def poll_paypal_accounts():
+    """PayPal-ящики, которые пора опросить."""
+    every = max(1, int(current_app.config.get("MAIL_POLL_EVERY_MINUTES", 20)))
+    now = datetime.utcnow()
+    test_email = (current_app.config.get("MAIL_POLL_TEST_EMAIL") or "").strip().lower()
+    interval = timedelta(minutes=every)
+
+    rows = db.session.scalars(
+        select(PayPalAccount).where(
+            PayPalAccount.email_password.is_not(None),
+            PayPalAccount.email_password != "",
+        ).order_by(PayPalAccount.mail_checked_at.asc().nullsfirst(),
+                   PayPalAccount.id.asc())
+    ).all()
+
+    ready = []
+    for account in rows:
+        if test_email and (account.email or "").strip().lower() != test_email:
+            continue
+        if account.mail_checked_at and now - account.mail_checked_at < interval:
+            continue
+        if _backoff_left(account, now):
+            continue
+        ready.append(account)
+    return ready
+
+
+def poll_paypal_one(account, *, force=False):
+    """Опрашивает один PayPal-ящик. Возвращает список новых писем."""
+    if not (account.email and account.email_password):
+        return []
+
+    try:
+        messages = mailbox.fetch_new(
+            account.email,
+            account.email_password,
+            last_uid=account.mail_uid_last or 0,
+        )
+    except mailbox.MailAuthError as error:
+        account.mail_error = str(error)[:255]
+        account.mail_error_at = datetime.utcnow()
+        account.mail_checked_at = datetime.utcnow()
+        account.mail_error_count = int(account.mail_error_count or 0) + 1
+        db.session.commit()
+        raise
+    except mailbox.MailError as error:
+        account.mail_error = str(error)[:255]
+        account.mail_error_at = datetime.utcnow()
+        account.mail_checked_at = datetime.utcnow()
+        account.mail_error_count = int(account.mail_error_count or 0) + 1
+        db.session.commit()
+        raise
+
+    fresh = []
+    highest = account.mail_uid_last or 0
+    for item in messages:
+        highest = max(highest, item["uid"])
+        exists = db.session.scalar(
+            select(PayPalMail.id).where(
+                PayPalMail.paypal_account_id == account.id,
+                PayPalMail.uid == item["uid"],
+            ).limit(1)
+        )
+        if exists:
+            continue
+
+        record = PayPalMail(
+            paypal_account_id=account.id,
+            uid=item["uid"],
+            sender=item["sender"],
+            subject=item["subject"],
+            received_at=item["received_at"],
+            snippet=item["snippet"],
+            links=json.dumps(item["links"], ensure_ascii=False),
+            kind=item["kind"],
+        )
+        db.session.add(record)
+        fresh.append(record)
+
+    account.mail_uid_last = highest or None
+    account.mail_checked_at = datetime.utcnow()
+    account.mail_error = None
+    account.mail_error_at = None
+    account.mail_error_count = 0
+    db.session.commit()
+    return fresh
+
+
+def run_paypal_cycle(limit=None):
+    """Один проход по PayPal-ящикам (тот же предохранитель от лимитов)."""
+    if not enabled() or paused():
+        return 0, 0, []
+
+    max_per_cycle = limit or int(current_app.config.get("PAYPAL_MAX_PER_CYCLE", 4))
+    checked = 0
+    fresh_count = 0
+    errors = []
+    auth_failed = []
+
+    for account in poll_paypal_accounts()[:max_per_cycle]:
+        checked += 1
+        try:
+            fresh = poll_paypal_one(account)
+        except mailbox.MailAuthError as error:
+            errors.append((account.email, str(error)))
+            auth_failed.append(account)
+            if len(auth_failed) >= AUTH_FAILURE_LIMIT:
+                break
+            continue
+        except mailbox.MailError as error:
+            errors.append((account.email, str(error)))
+            continue
+        fresh_count += len(fresh)
+
+    if len(auth_failed) >= AUTH_FAILURE_LIMIT:
+        for account in auth_failed:
+            account.mail_error = None
+            account.mail_error_at = None
+        db.session.commit()
+        _pause_polling()
+        errors = []
+
+    if fresh_count:
+        db.session.add(Log(
+            user_id=None,
+            username="system",
+            action="mail_polled",
+            target="paypal",
+            details=f"проверено {checked}, новых писем {fresh_count}",
+        ))
+        db.session.commit()
+
+    return checked, fresh_count, errors
+
+
+def pending_paypal_notifications():
+    rows = db.session.scalars(
+        select(PayPalMail)
+        .where(PayPalMail.is_notified.is_(False))
+        .order_by(PayPalMail.id.desc())
+        .limit(NOTIFY_LIMIT)
+    ).all()
+    return list(reversed(rows))
+
+
+def owner_chat_for_paypal(message):
+    account = db.session.get(PayPalAccount, message.paypal_account_id)
+    if account is not None and account.created_by:
+        from app.models import User
+        owner = db.session.get(User, account.created_by)
+        if owner is not None and (owner.telegram_id or "").strip():
+            return owner.telegram_id.strip(), owner.username
+    return None, None
+
+
+def mark_paypal_notified(message):
+    message.is_notified = True
+    db.session.commit()
 
 
 def run_cycle(limit=None):

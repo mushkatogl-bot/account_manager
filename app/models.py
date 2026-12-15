@@ -589,6 +589,77 @@ class MailMessage(db.Model):
 
 
 # ============================================================
+# PAYPAL-АККАУНТЫ
+# ============================================================
+class PayPalAccount(db.Model):
+    """Аккаунт PayPal: почта, пароль от почты, пароль от PayPal, телефон,
+    тег и комментарий. Почта опрашивается так же, как у аккаунтов Кляза."""
+
+    __tablename__ = "paypal_accounts"
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    email = db.Column(db.String(255), nullable=False)
+    email_password = db.Column(db.String(255), nullable=True)
+    paypal_password = db.Column(db.String(255), nullable=True)
+    phone = db.Column(db.String(64), nullable=True)
+    comment = db.Column(db.Text, nullable=True)
+    tag = db.Column(db.String(120), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    # --- Почта (IMAP) ---
+    mail_uid_last = db.Column(db.Integer, nullable=True)
+    mail_checked_at = db.Column(db.DateTime, nullable=True)
+    mail_error = db.Column(db.String(255), nullable=True)
+    mail_error_at = db.Column(db.DateTime, nullable=True)
+    mail_error_count = db.Column(db.Integer, default=0, nullable=True)
+
+    def __repr__(self):
+        return f"<PayPalAccount {self.email}>"
+
+
+class PayPalMail(db.Model):
+    """Письмо из ящика PayPal-аккаунта."""
+
+    __tablename__ = "paypal_mail"
+
+    id = db.Column(db.Integer, primary_key=True)
+    paypal_account_id = db.Column(
+        db.Integer, db.ForeignKey("paypal_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    uid = db.Column(db.Integer, nullable=False)
+    sender = db.Column(db.String(255), nullable=True)
+    subject = db.Column(db.String(255), nullable=True)
+    received_at = db.Column(db.DateTime, nullable=True)
+    snippet = db.Column(db.Text, nullable=True)
+    links = db.Column(db.Text, nullable=True)
+    kind = db.Column(db.String(16), default="other", nullable=False)
+    is_read = db.Column(db.Boolean, default=False, nullable=False)
+    is_notified = db.Column(db.Boolean, default=False, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    account = db.relationship(
+        "PayPalAccount",
+        backref=db.backref("messages", cascade="all, delete-orphan", lazy=True),
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint("paypal_account_id", "uid", name="uq_paypal_mail_uid"),
+    )
+
+    @property
+    def links_list(self):
+        if not self.links:
+            return []
+        try:
+            data = json.loads(self.links)
+        except (TypeError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+
+# ============================================================
 # ОТПИСКИ
 # ============================================================
 class Unsubscribe(db.Model):
