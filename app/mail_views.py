@@ -37,15 +37,32 @@ def mail_list():
     kind = (request.args.get("kind") or "").strip()
     only_new = request.args.get("new") == "1"
 
-    stmt = select(MailMessage).order_by(MailMessage.id.desc()).limit(300)
+    # Чужие ящики — чужие данные. Право видеть чужие письма есть только у
+    # администратора и у того, кому владелец выдал право редактировать чужие.
+    see_all = current_user.role == "admin" or bool(current_user.can_edit_others)
+
+    acc_query = select(Account)
+    if not see_all:
+        acc_query = acc_query.where(Account.created_by == current_user.id)
+    accounts = {a.id: a for a in db.session.scalars(acc_query).all()}
+
+    # Фильтр по владельцу — в SQL, иначе при общем лимите 300 чужие свежие
+    # письма вытеснят свои старые из выборки.
+    stmt = select(MailMessage).order_by(MailMessage.id.desc())
+    if not see_all:
+        stmt = stmt.where(MailMessage.account_id.in_(list(accounts)))
     if kind:
         stmt = stmt.where(MailMessage.kind == kind)
     if only_new:
         stmt = stmt.where(MailMessage.is_read.is_(False))
+    stmt = stmt.limit(300)
     rows = db.session.scalars(stmt).all()
+    visible = [m for m in rows if m.account_id in accounts]
 
-    accounts = {a.id: a for a in db.session.scalars(select(Account)).all()}
-    visible = [m for m in rows if accounts.get(m.account_id) and _can_manage(accounts[m.account_id])]
+    unread = (
+        mailpoll.unread_count()
+        if see_all else mailpoll.unread_count(owner_id=current_user.id)
+    )
 
     return render_template(
         "mail.html",
@@ -53,7 +70,7 @@ def mail_list():
         accounts=accounts,
         kind=kind,
         only_new=only_new,
-        unread=mailpoll.unread_count(),
+        unread=unread,
         labels=KIND_LABELS,
         test_email=current_app.config.get("MAIL_POLL_TEST_EMAIL") or "",
         enabled=mailpoll.enabled(),

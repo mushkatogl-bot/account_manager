@@ -661,7 +661,13 @@ def clean_cookie_text(text, domain="kleinanzeigen.de"):
     return kept or data
 
 
-def unread_count():
-    return db.session.scalar(
-        select(db.func.count(MailMessage.id)).where(MailMessage.is_read.is_(False))
-    ) or 0
+def unread_count(owner_id=None):
+    """Непрочитанные письма. ``owner_id`` — считать только по его аккаунтам."""
+    query = select(db.func.count(MailMessage.id)).where(MailMessage.is_read.is_(False))
+    if owner_id is not None:
+        query = query.where(
+            MailMessage.account_id.in_(
+                select(Account.id).where(Account.created_by == owner_id)
+            )
+        )
+    return db.session.scalar(query) or 0
