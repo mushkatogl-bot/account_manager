@@ -196,8 +196,8 @@ def test_download_file_contains_only_cookies():
     disposition = r.headers.get("Content-Disposition", "")
     for leak in ("MAIL_SECRET", "ACC_SECRET"):
         assert leak not in disposition, "пароль утёк в имя файла"
-    assert "dl_at_test_de" in disposition
-    print("OK: скачивание отдаёт только куки, без логина и пароля")
+    assert 'filename="dl@test.de_2026-01-01.txt"' in disposition, disposition
+    print("OK: скачивание отдаёт только куки, имя файла — email и дата реги")
 
 
 def test_order_file_contains_only_cookies():
@@ -220,7 +220,8 @@ def test_order_file_contains_only_cookies():
             assert leak not in text
         for leak in ("MAIL_SECRET", "ACC_SECRET"):
             assert leak not in filename
-    print("OK: файл покупателю в боте — тоже только куки")
+        assert filename == "buy@test.de_2026-01-01.txt", filename
+    print("OK: файл покупателю — только куки, имя email_дата")
 
 
 if __name__ == "__main__":

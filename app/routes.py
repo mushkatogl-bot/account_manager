@@ -944,9 +944,9 @@ def cookies_download(acc_id):
         flash("У этого аккаунта нет куки", "warning")
         return redirect(url_for("routes.index"))
 
-    safe_email = a.email.replace("@", "_at_").replace(".", "_")
+    email = a.email or "account"
     date_str = a.reg_date.strftime("%Y-%m-%d") if a.reg_date else "no-date"
-    filename = f"{safe_email}_{date_str}.txt"
+    filename = f"{email}_{date_str}.txt"
 
     # В файле только сами cookies: ни логина/пароля почты, ни пароля аккаунта.
     full_text = a.cookies_text
@@ -964,7 +964,7 @@ def cookies_download(acc_id):
     return Response(
         full_text,
         mimetype="text/plain",
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

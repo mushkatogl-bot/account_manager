@@ -328,9 +328,9 @@ def file_for_order(order):
     account = db.session.get(Account, order.account_id)
     if account is None or not account.cookies_text:
         return None
-    safe_email = account.email.replace("@", "_at_").replace(".", "_")
+    email = account.email or "account"
     reg = account.reg_date.strftime("%Y-%m-%d") if account.reg_date else "no-date"
-    filename = f"{safe_email}_{reg}.txt"
+    filename = f"{email}_{reg}.txt"
     return filename, account.cookies_text
 
 
