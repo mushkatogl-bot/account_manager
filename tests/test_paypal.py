@@ -169,6 +169,83 @@ def test_mail_check_and_notification():
     print("OK: письма PayPal забираются и ставятся в уведомления владельцу")
 
 
+def test_only_paypal_letters_notified():
+    """В ящике PayPal лежит вся почта, но уведомляем только письма PayPal."""
+    with app.app_context():
+        admin = _admin()
+        item = PayPalAccount(
+            created_by=admin.id,
+            email="mix@test.de",
+            email_password="secret",
+            paypal_password="pp",
+        )
+        db.session.add(item)
+        db.session.commit()
+        pp_id = item.id
+
+        assert mailbox.is_paypal("service@paypal.de", "")
+        assert mailbox.is_paypal("PayPal <noreply@paypal.com>", "")
+        assert not mailbox.is_paypal(
+            "Kleinanzeigen <noreply@kleinanzeigen.de>",
+            "Neue Anzeigen von Patrick",
+        )
+
+        fake = [
+            {
+                "uid": 101,
+                "sender": "Kleinanzeigen <noreply@kleinanzeigen.de>",
+                "subject": "Neue Anzeigen von Patrick",
+                "received_at": None,
+                "snippet": "Patrick hat 6 neue Anzeigen aufgegeben.",
+                "links": [],
+                "kind": "listing",
+            },
+            {
+                "uid": 102,
+                "sender": "service@paypal.de",
+                "subject": "Zahlung erhalten",
+                "received_at": None,
+                "snippet": "Вы получили платёж",
+                "links": [],
+                "kind": "other",
+            },
+        ]
+
+        with mock.patch.object(mailbox, "fetch_new", return_value=fake):
+            fresh = mailpoll.poll_paypal_one(db.session.get(PayPalAccount, pp_id))
+
+        assert [m.subject for m in fresh] == ["Zahlung erhalten"], (
+            f"в новые письма PayPal попало чужое: {[m.subject for m in fresh]}"
+        )
+        assert db.session.get(PayPalAccount, pp_id).mail_uid_last == 102, (
+            "водяной знак UID не сдвинулся — письма будут приходить снова"
+        )
+
+        stored = db.session.scalars(
+            db.select(PayPalMail).where(PayPalMail.paypal_account_id == pp_id)
+        ).all()
+        assert [m.subject for m in stored] == ["Zahlung erhalten"]
+
+        # Старое письмо от Кляза (появилось до фильтра) не должно попасть в уведомления.
+        db.session.add(PayPalMail(
+            paypal_account_id=pp_id, uid=99,
+            sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+            subject="Neue Anzeigen von Patrick", kind="other",
+            is_notified=False,
+        ))
+        db.session.commit()
+
+        pending = mailpoll.pending_paypal_notifications()
+        assert [m.subject for m in pending] == ["Zahlung erhalten"], (
+            f"в уведомления пролезло чужое: {[m.subject for m in pending]}"
+        )
+        old = db.session.scalar(
+            db.select(PayPalMail).where(PayPalMail.uid == 99)
+        )
+        assert old.is_notified is True, "старое чужое письмо осталось в очереди"
+    print("OK: из ящика PayPal уведомляются только письма самого PayPal")
+
+
 def test_auth_error_recorded():
     with app.app_context():
         admin = _admin()
@@ -254,6 +331,7 @@ if __name__ == "__main__":
     try:
         test_add_edit_delete()
         test_mail_check_and_notification()
+        test_only_paypal_letters_notified()
         test_auth_error_recorded()
         test_paypal_disabled_user()
         test_other_user_isolated()

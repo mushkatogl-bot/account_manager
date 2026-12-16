@@ -14,7 +14,7 @@ import json
 from datetime import datetime, timedelta
 
 from flask import current_app
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app import db, mailbox
 from app.models import (
@@ -303,6 +303,7 @@ def poll_paypal_one(account, *, force=False):
         raise
 
     fresh = []
+    skipped = 0
     highest = account.mail_uid_last or 0
     for item in messages:
         highest = max(highest, item["uid"])
@@ -313,6 +314,12 @@ def poll_paypal_one(account, *, force=False):
             ).limit(1)
         )
         if exists:
+            continue
+
+        # В ящике лежит вся почта: PayPal-письмами считаем только письма
+        # самого PayPal. Остальные не сохраняем и не уведомляем.
+        if not mailbox.is_paypal(item["sender"], item["subject"]):
+            skipped += 1
             continue
 
         record = PayPalMail(
@@ -334,6 +341,11 @@ def poll_paypal_one(account, *, force=False):
     account.mail_error_at = None
     account.mail_error_count = 0
     db.session.commit()
+    if skipped:
+        current_app.logger.info(
+            "PayPal-ящик %s: пропущено писем не от PayPal — %s",
+            account.email, skipped,
+        )
     return fresh
 
 
@@ -385,9 +397,32 @@ def run_paypal_cycle(limit=None):
 
 
 def pending_paypal_notifications():
+    """Письма PayPal к отправке (только письма самого PayPal).
+
+    В ящике PayPal-аккаунта лежит вся почта. Всё, что не от PayPal, сразу
+    помечаем обработанным — иначе такие письма копятся и приходят как
+    «Письмо PayPal».
+    """
+    junk = db.session.scalars(
+        select(PayPalMail).where(
+            PayPalMail.is_notified.is_(False),
+            or_(
+                PayPalMail.sender.is_(None),
+                ~PayPalMail.sender.ilike("%paypal%"),
+            ),
+        )
+    ).all()
+    if junk:
+        for message in junk:
+            message.is_notified = True
+        db.session.commit()
+
     rows = db.session.scalars(
         select(PayPalMail)
-        .where(PayPalMail.is_notified.is_(False))
+        .where(
+            PayPalMail.is_notified.is_(False),
+            PayPalMail.sender.ilike("%paypal%"),
+        )
         .order_by(PayPalMail.id.desc())
         .limit(NOTIFY_LIMIT)
     ).all()

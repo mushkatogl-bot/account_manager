@@ -206,6 +206,19 @@ def _links_in(text):
     return links
 
 
+def is_paypal(sender, subject=""):
+    """Настоящее письмо PayPal, а не просто письмо из его ящика.
+
+    В ящике PayPal-аккаунта лежит вся почта — Kleinanzeigen, рассылки, — и
+    уведомлять о ней как о PayPal нельзя. Смотрим отправителя: у писем PayPal
+    в нём всегда есть «paypal». Тему — только если отправитель пустой.
+    """
+    sender_l = (sender or "").lower()
+    if sender_l:
+        return "paypal" in sender_l
+    return "paypal" in (subject or "").lower()
+
+
 def classify(sender, subject, text):
     """Тип письма.
 
