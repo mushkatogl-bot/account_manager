@@ -10,8 +10,15 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Своя база: иначе второй запуск теста видит аккаунты предыдущего и падает.
+DB_PATH = os.path.join(tempfile.gettempdir(), f"shopbot_wire_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
 
 from datetime import date, datetime, timedelta  # noqa: E402
 from unittest import mock  # noqa: E402
@@ -25,6 +32,8 @@ from app.shopcopy import RULES_FRESH, RULES_RECOVERED, rules_for  # noqa: E402
 app = create_app()
 app.testing = True
 app.config["TELEGRAM_BOT_TOKEN"] = "123:testtoken"
+# Витрина в каталог попадает только с кошельком: без токена счёт не выставить.
+app.config["XROCKET_API_TOKEN"] = "test-token"
 
 REQ = []          # список отправленных запросов
 MSG_SEQ = [1000]  # счётчик id сообщений
@@ -106,7 +115,11 @@ def markup_of(entry):
 
 with app.app_context():
     uid = User.query.filter_by(username="admin").one().id
-    db.session.add(ShopSetting(user_id=uid, enabled=True, contact_username="HeisenbergBr35"))
+    # Повторный запуск теста не должен падать на уже существующей витрине.
+    shop_setting = db.session.get(ShopSetting, uid) or ShopSetting(user_id=uid)
+    shop_setting.enabled = True
+    shop_setting.contact_username = "HeisenbergBr35"
+    db.session.add(shop_setting)
 
     fresh = Account(created_by=uid, reg_date=date(2026, 12, 1), email="schreiber@web.de",
                     email_password="p", account_password="p", nick="schreiber",

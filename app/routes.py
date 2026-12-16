@@ -429,6 +429,16 @@ def index():
     shop_setting = db.session.get(ShopSetting, current_user.id)
     shop_enabled = bool(shop_setting and shop_setting.enabled)
     shop_contact = shop_setting.contact_username if shop_setting else None
+    # Свой кошелёк xRocket: без токена аккаунты в каталог не попадают.
+    from app import shop as shop_module
+
+    own_token = (getattr(current_user, "xrocket_api_token", "") or "").strip()
+    own_secret = (getattr(current_user, "xrocket_webhook_secret", "") or "").strip()
+    shop_pay_token_set = bool(own_token)
+    shop_pay_token_tail = own_token[-4:] if own_token else ""
+    shop_pay_secret_set = bool(own_secret)
+    # Общий кошелёк — только владельцу: остальным без своего токена продавать нечем.
+    shop_pay_fallback = bool(not own_token and shop_module.pay_token(current_user.id))
 
     # --- Активные фильтры ---
     has_active_filters = bool(
@@ -455,6 +465,8 @@ def index():
         stats_total=stats_total, rescued_percent=rescued_percent,
         blocked_percent=blocked_percent,
         shop_enabled=shop_enabled, shop_contact=shop_contact,
+        shop_pay_token_set=shop_pay_token_set, shop_pay_token_tail=shop_pay_token_tail,
+        shop_pay_secret_set=shop_pay_secret_set, shop_pay_fallback=shop_pay_fallback,
     )
 
 

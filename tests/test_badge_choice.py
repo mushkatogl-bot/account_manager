@@ -14,8 +14,15 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Своя база: иначе повторный запуск видит аккаунты предыдущего прогона.
+DB_PATH = os.path.join(tempfile.gettempdir(), f"badge_choice_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
 
 from datetime import date  # noqa: E402
 

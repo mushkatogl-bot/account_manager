@@ -120,6 +120,37 @@
         <button type="submit" class="btn btn-sm {{ 'btn-outline-secondary' if shop_enabled else 'btn-success' }}">{{ 'Выключить бота' if shop_enabled else 'Включить бота' }}</button>
     </form>
 </section>
+
+<section class="am-shop-settings" aria-label="Мой кошелёк xRocket">
+    <div>
+        <strong>Мой кошелёк xRocket</strong>
+        <div class="small text-muted">
+            {% if shop_pay_token_set %}
+                Счёт: <span class="badge bg-success">своя</span> · токен заканчивается на <code>{{ shop_pay_token_tail }}</code>
+                {% if shop_pay_secret_set %}· секрет вебхука задан{% else %}· <span class="text-danger">секрет вебхука не задан</span>{% endif %}
+            {% elif shop_pay_fallback %}
+                Счёт: <span class="badge bg-secondary">общий кошелёк</span> — деньги по вашим аккаунтам идут владельцу. Вставьте свой токен.
+            {% else %}
+                <span class="text-danger">Токен не задан — ваши аккаунты не попадут в каталог.</span>
+            {% endif %}
+        </div>
+    </div>
+    <form method="post" action="{{ url_for('shop.save_pay') }}" class="d-flex gap-2 align-items-end flex-wrap">
+        <div>
+            <input type="password" name="xrocket_api_token" class="form-control form-control-sm"
+                   placeholder="API-токен @xRocket" autocomplete="off" aria-label="Токен xRocket">
+        </div>
+        <div>
+            <input type="password" name="xrocket_webhook_secret" class="form-control form-control-sm"
+                   placeholder="секрет вебхука" autocomplete="off" aria-label="Секрет вебхука xRocket">
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-success">Сохранить</button>
+        {% if shop_pay_token_set %}
+        <button type="submit" name="clear" value="1" class="btn btn-sm btn-outline-danger"
+                onclick="return confirm('Убрать свой кошелёк? Счета снова пойдут в общий.')">Убрать</button>
+        {% endif %}
+    </form>
+</section>
 {% endif %}
 
 <!-- Таблица -->

@@ -25,6 +25,11 @@ class User(UserMixin, db.Model):
     adspower_api_url = db.Column(db.String(255), nullable=True)
     # Свой api-key AdsPower (у новых версий он обязателен). Пусто — общий.
     adspower_api_key = db.Column(db.String(255), nullable=True)
+    # Свой кошелёк xRocket: счёт создаётся его токеном, деньги идут ему.
+    # Пусто — общий токен из окружения (витрина владельца).
+    xrocket_api_token = db.Column(db.String(255), nullable=True)
+    # Секрет вебхука xRocket для этого токена (подпись события).
+    xrocket_webhook_secret = db.Column(db.String(255), nullable=True)
     # Выключено — у пользователя нет Ads вообще: карточка профиля, прокси
     # и все кнопки Ads ему недоступны (бот, почта, аккаунты — работают).
     ads_enabled = db.Column(db.Boolean, default=True, nullable=False)

@@ -46,6 +46,8 @@ MISSING_COLUMNS = [
     ("users", "telegram_id", "VARCHAR(32)"),
     ("users", "adspower_api_url", "VARCHAR(255)"),
     ("users", "adspower_api_key", "VARCHAR(255)"),
+    ("users", "xrocket_api_token", "VARCHAR(255)"),
+    ("users", "xrocket_webhook_secret", "VARCHAR(255)"),
     ("users", "ads_enabled", "BOOLEAN DEFAULT TRUE"),
     ("users", "paypal_enabled", "BOOLEAN DEFAULT TRUE"),
     ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),

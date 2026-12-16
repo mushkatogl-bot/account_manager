@@ -15,6 +15,12 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Своя база: иначе второй запуск теста упирается в данные предыдущего.
+DB_PATH = os.path.join(tempfile.gettempdir(), f"bg_upload_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
+
 from datetime import date  # noqa: E402
 from unittest import mock  # noqa: E402
 

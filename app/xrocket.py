@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import requests
 from flask import current_app
+from sqlalchemy import select
 
 
 DEFAULT_TIMEOUT = 15
@@ -37,15 +38,33 @@ def _base_url():
     return current_app.config["XROCKET_BASE_URL"].rstrip("/")
 
 
-def _token():
-    token = current_app.config.get("XROCKET_API_TOKEN", "")
+def _token(owner_id=None):
+    """Токен кошелька: свой у владельца аккаунта, иначе общий из окружения.
+
+    Так счёт по аккаунту tkach уходит в его кошелёк xRocket, а по аккаунтам
+    владельца — в общий. Общий токен — это кошелёк администратора, поэтому
+    подставлять его другим пользователям нельзя.
+    """
+    token = ""
+    user = None
+    if owner_id is not None:
+        from app import db
+
+        from app.models import User
+
+        user = db.session.get(User, owner_id) if owner_id else None
+        token = (getattr(user, "xrocket_api_token", "") or "").strip()
+    if not token and (user is None or getattr(user, "role", "") == "admin"):
+        token = (current_app.config.get("XROCKET_API_TOKEN") or "").strip()
     if not token:
-        raise XRocketError("XROCKET_API_TOKEN не настроен")
+        raise XRocketError(
+            "У продавца не задан свой токен xRocket — счёт выставить нечем"
+        )
     return token
 
 
 def create_invoice(*, client_invoice_id, amount, currency, description,
-                   expires_in_ms, tg_user_id=None, tg_username=None):
+                   expires_in_ms, tg_user_id=None, tg_username=None, owner_id=None):
     """POST /api/v1/invoices. Возвращает InvoiceResult с telegramBotLink."""
     payload = {
         "clientInvoiceId": client_invoice_id,
@@ -61,7 +80,7 @@ def create_invoice(*, client_invoice_id, amount, currency, description,
     response = requests.post(
         f"{_base_url()}/api/v1/invoices",
         json=payload,
-        headers={"Authorization": f"Bearer {_token()}", "Accept": "application/json"},
+        headers={"Authorization": f"Bearer {_token(owner_id)}", "Accept": "application/json"},
         timeout=DEFAULT_TIMEOUT,
     )
     if response.status_code // 100 != 2:
@@ -75,12 +94,12 @@ def create_invoice(*, client_invoice_id, amount, currency, description,
     )
 
 
-def get_invoice(*, client_invoice_id):
+def get_invoice(*, client_invoice_id, owner_id=None):
     """GET /api/v1/invoice?clientInvoiceId=... — для сверки пропущенных событий."""
     response = requests.get(
         f"{_base_url()}/api/v1/invoice",
         params={"clientInvoiceId": client_invoice_id},
-        headers={"Authorization": f"Bearer {_token()}", "Accept": "application/json"},
+        headers={"Authorization": f"Bearer {_token(owner_id)}", "Accept": "application/json"},
         timeout=DEFAULT_TIMEOUT,
     )
     if response.status_code == 404:
@@ -96,7 +115,7 @@ def get_invoice(*, client_invoice_id):
     )
 
 
-def cancel_invoice(*, client_invoice_id):
+def cancel_invoice(*, client_invoice_id, owner_id=None):
     """DELETE /api/v1/invoice — отмена счёта (active -> cancelled).
 
     404 считаем успехом: счёта уже нет, отменять нечего.
@@ -104,7 +123,7 @@ def cancel_invoice(*, client_invoice_id):
     response = requests.delete(
         f"{_base_url()}/api/v1/invoice",
         params={"clientInvoiceId": client_invoice_id},
-        headers={"Authorization": f"Bearer {_token()}", "Accept": "application/json"},
+        headers={"Authorization": f"Bearer {_token(owner_id)}", "Accept": "application/json"},
         timeout=DEFAULT_TIMEOUT,
     )
     if response.status_code == 404:
@@ -114,14 +133,39 @@ def cancel_invoice(*, client_invoice_id):
     return True
 
 
+def webhook_secrets():
+    """Все секреты вебхука: общий из окружения и личные секреты продавцов.
+
+    Вебхук один на приложение, но токен у каждого свой, поэтому подпись
+    проверяется по всем известным секретам.
+    """
+    secrets = []
+    common = (current_app.config.get("XROCKET_WEBHOOK_SECRET") or "").strip()
+    if common:
+        secrets.append(common)
+
+    from app import db
+
+    from app.models import User
+
+    rows = db.session.scalars(
+        select(User.xrocket_webhook_secret).where(User.xrocket_webhook_secret.is_not(None))
+    ).all()
+    for raw in rows:
+        secret = (raw or "").strip()
+        if secret and secret not in secrets:
+            secrets.append(secret)
+    return secrets
+
+
 def verify_signature(*, headers, raw_body):
     """Проверяет HMAC-SHA256 подпись xRocket (Signature-Version v1).
 
     raw_body — байты запроса как получены, до парсинга. Возвращает dict события
     только если подпись и свежесть корректны, иначе None.
     """
-    secret = current_app.config.get("XROCKET_WEBHOOK_SECRET", "")
-    if not secret:
+    secrets = webhook_secrets()
+    if not secrets:
         return None
     signature = headers.get("Signature")
     version = headers.get("Signature-Version")
@@ -137,13 +181,14 @@ def verify_signature(*, headers, raw_body):
     if abs(int(time.time() * 1000) - ts_ms) > 5 * 60 * 1000:
         return None
     signed = f"{timestamp}.".encode() + raw_body
-    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, signature):
-        return None
-    try:
-        return json.loads(raw_body.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
+    for secret in secrets:
+        expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, signature):
+            try:
+                return json.loads(raw_body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return None
+    return None
 
 
 def _raise_problem(response):

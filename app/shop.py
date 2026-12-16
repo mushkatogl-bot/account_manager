@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import db
 from app import xrocket
-from app.models import Account, Log, ShopOrder, ShopSetting, ShopWebhookEvent
+from app.models import Account, Log, ShopOrder, ShopSetting, ShopWebhookEvent, User
 
 # Как глубоко в прошлое заглядывать при сверке заказов с xRocket.
 RECONCILE_WINDOW_DAYS = 14
@@ -21,21 +21,62 @@ def reserve_seconds():
     return current_app.config["SHOP_RESERVE_MINUTES"] * 60
 
 
+def pay_token(user_id):
+    """Токен кошелька продавца.
+
+    Свой токен — у продавца. Общий из окружения — только у администратора
+    (это его кошелёк); остальным без своего токена счета выставлять нечем.
+    """
+    from app.models import User
+
+    user = db.session.get(User, user_id) if user_id else None
+    token = (getattr(user, "xrocket_api_token", "") or "").strip()
+    if token:
+        return token
+    if user is None or getattr(user, "role", "") == "admin":
+        return (current_app.config.get("XROCKET_API_TOKEN") or "").strip()
+    return ""
+
+
 def is_enabled(user_id):
+    """Витрина продавца включена и ей есть куда принимать деньги.
+
+    Без своего токена у продавца счета ушли бы в общий кошелёк, поэтому его
+    аккаунты в каталог не попадают: лучше пусто, чем чужие деньги.
+    """
     setting = db.session.get(ShopSetting, user_id)
-    return bool(setting and setting.enabled and current_app.config.get("TELEGRAM_BOT_TOKEN"))
+    return bool(
+        setting
+        and setting.enabled
+        and current_app.config.get("TELEGRAM_BOT_TOKEN")
+        and pay_token(user_id)
+    )
+
+
+def order_owner_id(order):
+    """Владелец аккаунта в заказе — чей кошелёк выставил счёт."""
+    account = db.session.get(Account, order.account_id)
+    return account.created_by if account is not None else None
 
 
 def showcase(owner_ids=None):
-    """Аккаунты, готовые к продаже: витрина включена, есть цена и куки, не продан."""
+    """Аккаунты, готовые к продаже: витрина включена, есть цена и куки, не продан.
+
+    Продавец попадает в каталог только если ему есть куда принять деньги:
+    витрина включена и задан свой токен xRocket. Иначе покупатель увидел бы
+    аккаунт, а счёт выставить было бы нечем.
+    """
+    allowed = {u.id for u in db.session.scalars(select(User)).all() if is_enabled(u.id)}
+    if owner_ids is not None:
+        allowed &= set(owner_ids)
+
     stmt = select(Account).where(
         Account.for_sale.is_(True),
         Account.sold.is_(False),
         Account.sold_price.is_not(None),
         Account.cookies_text.is_not(None),
+        Account.created_by.in_(allowed),
     )
-    if owner_ids is not None:
-        stmt = stmt.where(Account.created_by.in_(owner_ids))
     accounts = db.session.scalars(
         stmt.order_by(Account.sold_price.asc(), Account.reg_date.desc())
     ).all()
@@ -100,6 +141,7 @@ def create_order(account_id, *, tg_user_id, tg_username):
             expires_in_ms=seconds * 1000,
             tg_user_id=tg_user_id,
             tg_username=tg_username,
+            owner_id=account.created_by,
         )
     except xrocket.XRocketError as error:
         db.session.rollback()
@@ -133,6 +175,7 @@ def ensure_invoice(order):
             expires_in_ms=seconds * 1000,
             tg_user_id=order.tg_user_id,
             tg_username=order.tg_username,
+            owner_id=order_owner_id(order),
         )
     except xrocket.XRocketError as error:
         current_app.logger.warning(
@@ -205,7 +248,9 @@ def cancel_reservation(order):
 def _remote_status(order):
     """Статус счёта в xRocket ('paid', 'active', ...) либо None при сбое/404."""
     try:
-        invoice = xrocket.get_invoice(client_invoice_id=order.client_order_id)
+        invoice = xrocket.get_invoice(
+            client_invoice_id=order.client_order_id, owner_id=order_owner_id(order)
+        )
     except Exception as error:  # noqa: BLE001 — сеть/токен/лимиты: сверка не должна ронять воркер
         current_app.logger.warning("xRocket get_invoice %s failed: %s", order.client_order_id, error)
         return None
@@ -215,7 +260,9 @@ def _remote_status(order):
 def _cancel_remote(order):
     """Закрывает счёт в xRocket, чтобы его нельзя было оплатить после резерва."""
     try:
-        xrocket.cancel_invoice(client_invoice_id=order.client_order_id)
+        xrocket.cancel_invoice(
+            client_invoice_id=order.client_order_id, owner_id=order_owner_id(order)
+        )
     except Exception as error:  # noqa: BLE001 — бронь уже снята в БД, отмена счёта вторична
         current_app.logger.warning("xRocket cancel %s failed: %s", order.client_order_id, error)
 

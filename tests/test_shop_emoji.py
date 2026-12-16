@@ -89,7 +89,10 @@ def caption_of(entry):
 
 with app.app_context():
     uid = User.query.filter_by(username="admin").one().id
-    db.session.add(ShopSetting(user_id=uid, enabled=True, contact_username="HeisenbergBr35"))
+    shop_setting = db.session.get(ShopSetting, uid) or ShopSetting(user_id=uid)
+    shop_setting.enabled = True
+    shop_setting.contact_username = "HeisenbergBr35"
+    db.session.add(shop_setting)
     db.session.add(Account(created_by=uid, reg_date=date(2026, 12, 1), email="a@x.test",
                            email_password="p", account_password="p", nick="a", status="online",
                            sold_price=20, cookies_text="ck", for_sale=True))

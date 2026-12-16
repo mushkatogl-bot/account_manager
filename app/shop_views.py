@@ -71,6 +71,33 @@ def disable():
     return redirect(request.referrer or url_for("routes.index"))
 
 
+@bp.post("/shop/pay")
+@login_required
+def save_pay():
+    """Свой кошелёк xRocket: токен и секрет вебхука.
+
+    Токен вводит сам продавец — деньги по его аккаунтам идут сразу ему,
+    владелец чужие ключи не держит.
+    """
+    from app.models import User
+
+    user = db.session.get(User, current_user.id)
+
+    if request.form.get("clear"):
+        user.xrocket_api_token = None
+        user.xrocket_webhook_secret = None
+    else:
+        token = (request.form.get("xrocket_api_token") or "").strip()
+        secret = (request.form.get("xrocket_webhook_secret") or "").strip()
+        if token:
+            user.xrocket_api_token = token[:255]
+        if secret:
+            user.xrocket_webhook_secret = secret[:255]
+
+    db.session.commit()
+    return redirect(request.referrer or url_for("routes.index"))
+
+
 def _setting():
     setting = db.session.get(ShopSetting, current_user.id)
     if setting is None:
