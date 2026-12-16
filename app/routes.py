@@ -1332,10 +1332,16 @@ def unsubs_edit(unsub_id):
 @bp.route("/logs")
 @login_required
 def logs():
+    """Журнал действий. Обычный пользователь видит только свои записи."""
     user_filter = request.args.get("user", "").strip()
     action_filter = request.args.get("action", "").strip()
 
     query = Log.query
+
+    # Чужие логи — это чужие почты и аккаунты: не показываем их никому,
+    # кроме администратора.
+    if current_user.role != "admin":
+        query = query.filter(Log.user_id == current_user.id)
 
     if user_filter:
         query = query.filter(Log.username.ilike(f"%{user_filter}%"))
@@ -1343,7 +1349,11 @@ def logs():
         query = query.filter(Log.action == action_filter)
 
     logs_list = query.order_by(Log.created_at.desc()).limit(500).all()
-    all_actions = [r[0] for r in db.session.query(Log.action).distinct().all()]
+    if current_user.role == "admin":
+        all_actions = [r[0] for r in db.session.query(Log.action).distinct().all()]
+    else:
+        all_actions = [r[0] for r in db.session.query(Log.action)
+                       .filter(Log.user_id == current_user.id).distinct().all()]
 
     return render_template(
         "logs.html",
