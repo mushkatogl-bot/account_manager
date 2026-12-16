@@ -1,4 +1,5 @@
 from flask import Blueprint, render_template, request, redirect, url_for, flash, Response, session, abort, current_app, jsonify
+import json
 from io import BytesIO
 from secrets import compare_digest, token_urlsafe
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -1026,6 +1027,86 @@ def cookies_from_adspower(acc_id):
         total=pulled.total,
         profile_id=pulled.profile_id,
         synced_at=a.adspower_cookies_at.strftime("%d.%m.%Y %H:%M"),
+    )
+
+
+# ============================================================
+# КУКИ: РУЧНАЯ ВСТАВКА
+# ============================================================
+def _parse_cookies_text(text):
+    """Разбирает вставленный текст cookies.
+
+    Возвращает (текст для сохранения, сколько cookies) либо (None, 0), если
+    это не похоже на cookies. Понимает JSON-массив, JSON вида {"cookies": [...]}
+    (экспорт расширений) и Netscape-текст (строки через табуляцию).
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("cookies"), list):
+        parsed = parsed["cookies"]
+    if isinstance(parsed, list):
+        if not parsed:
+            return None, 0
+        return json.dumps(parsed, ensure_ascii=False, indent=2), len(parsed)
+
+    rows = [
+        line for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    tabbed = [line for line in rows if len(line.split("\t")) >= 6]
+    if tabbed and len(tabbed) >= max(1, len(rows) - 1):
+        return text, len(tabbed)
+
+    return None, 0
+
+
+@bp.route("/account/<int:acc_id>/cookies/save", methods=["POST"])
+@login_required
+def cookies_save(acc_id):
+    """Ручная вставка cookies: вставил текст — сохранили.
+
+    Куки — единственное, без чего аккаунт не попадает в витрину, а из
+    AdsPower они есть не у всех, поэтому путь руками должен работать.
+    """
+    a = Account.query.get_or_404(acc_id)
+
+    is_admin = (current_user.role == "admin")
+    can_edit_others = is_admin or current_user.can_edit_others
+    if a.created_by != current_user.id and not can_edit_others:
+        return jsonify(ok=False, error="Нет прав менять куки этого аккаунта"), 403
+
+    payload = request.get_json(silent=True) or request.form
+    raw = (payload.get("cookies_text") or "").strip()
+    if not raw:
+        return jsonify(ok=False, error="Вставьте текст cookies"), 400
+
+    text, count = _parse_cookies_text(raw)
+    if text is None:
+        return jsonify(
+            ok=False,
+            error="Не похоже на cookies: нужен JSON из расширения или "
+                  "Netscape-текст (строки через табуляцию)",
+        ), 400
+
+    a.cookies_text = text
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="cookies_paste",
+        target=a.email,
+        details=f"ручная вставка: {count} cookies",
+    ))
+    db.session.commit()
+
+    current_app.logger.info("cookies вставлены руками: %s (%s)", a.email, count)
+    return jsonify(
+        ok=True,
+        count=count,
+        cookies=text,
+        synced_at=datetime.utcnow().strftime("%d.%m.%Y %H:%M"),
     )
 
 
