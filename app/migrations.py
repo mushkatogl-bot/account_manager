@@ -47,6 +47,7 @@ MISSING_COLUMNS = [
     ("users", "adspower_api_url", "VARCHAR(255)"),
     ("users", "adspower_api_key", "VARCHAR(255)"),
     ("users", "ads_enabled", "BOOLEAN DEFAULT TRUE"),
+    ("users", "paypal_enabled", "BOOLEAN DEFAULT TRUE"),
     ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
     ("proxies", "owner_id", "INTEGER"),
 ]

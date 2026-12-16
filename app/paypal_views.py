@@ -19,6 +19,22 @@ from app.models import Log, PayPalAccount, PayPalMail
 bp = Blueprint("paypal_views", __name__)
 
 
+@bp.before_request
+def _paypal_enabled_guard():
+    """Пользователю без PayPal раздел закрыт (как Ads у КРИКа)."""
+    if not current_user.is_authenticated:
+        return None
+    if current_user.paypal_available or current_user.role == "admin":
+        return None
+    if request.path == "/paypal" and request.method == "GET":
+        return "Раздел PayPal отключён для вашей учётной записи.", 403
+    return jsonify(
+        ok=False,
+        error="PayPal отключён для вашей учётной записи.",
+        paypal_disabled=True,
+    ), 403
+
+
 def _can_manage(item):
     if item.created_by == current_user.id:
         return True

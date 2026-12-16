@@ -18,6 +18,7 @@
                 <th style="width:170px;">Telegram ID</th>
                 <th style="width:200px;">AdsPower</th>
                 <th style="width:110px;">Ads</th>
+                <th style="width:110px;">PayPal</th>
                 <th style="width:120px;">Роль</th>
                 <th style="width:180px;">Создан</th>
                 <th style="width:240px;">Права</th>
@@ -74,6 +75,22 @@
                                    onchange="this.form.submit()">
                             <label class="form-check-label small" for="ads_{{ u.id }}">
                                 {% if u.ads_available %}вкл{% else %}выкл{% endif %}
+                            </label>
+                        </div>
+                    </form>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if u.role == 'admin' %}
+                        <span class="badge bg-danger">вкл</span>
+                    {% else %}
+                    <form method="post" action="{{ url_for('admin.user_paypal_toggle', user_id=u.id) }}">
+                        <div class="form-check form-switch m-0">
+                            <input class="form-check-input" type="checkbox" name="paypal_enabled"
+                                   id="pp_{{ u.id }}" {% if u.paypal_available %}checked{% endif %}
+                                   onchange="this.form.submit()">
+                            <label class="form-check-label small" for="pp_{{ u.id }}">
+                                {% if u.paypal_available %}вкл{% else %}выкл{% endif %}
                             </label>
                         </div>
                     </form>
@@ -167,6 +184,10 @@
           <div class="mb-3 form-check">
             <input class="form-check-input" type="checkbox" name="ads_enabled" id="add_ads" checked>
             <label class="form-check-label" for="add_ads">Доступ к Ads (AdsPower, прокси)</label>
+          </div>
+          <div class="mb-3 form-check">
+            <input class="form-check-input" type="checkbox" name="paypal_enabled" id="add_paypal" checked>
+            <label class="form-check-label" for="add_paypal">Доступ к разделу PayPal</label>
           </div>
           <div class="mb-3 form-check">
             <input class="form-check-input" type="checkbox" name="must_change_password" id="add_must_change" checked>

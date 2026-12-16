@@ -42,6 +42,7 @@ def user_add():
     password = request.form.get("password", "").strip()
     role = request.form.get("role", "user")
     ads_enabled = request.form.get("ads_enabled", "on") == "on"
+    paypal_enabled = request.form.get("paypal_enabled", "on") == "on"
     must_change = request.form.get("must_change_password") == "on"
 
     if not username or not password:
@@ -58,6 +59,7 @@ def user_add():
         role=role,
         telegram_id=(request.form.get("telegram_id") or "").strip() or None,
         ads_enabled=ads_enabled,
+        paypal_enabled=paypal_enabled,
         must_change_password=must_change,
     )
     db.session.add(u)
@@ -69,6 +71,7 @@ def user_add():
         action="admin_create_user",
         target=username,
         details=f"Роль: {role}; Ads: {'да' if ads_enabled else 'нет'}; "
+                f"PayPal: {'да' if paypal_enabled else 'нет'}; "
                 f"смена пароля при входе: {'да' if must_change else 'нет'}",
     )
     db.session.add(log)
@@ -101,6 +104,36 @@ def user_ads_toggle(user_id):
     db.session.commit()
 
     flash(f"Ads для {u.username}: {'включён' if u.ads_enabled else 'выключен'}", "success")
+    return redirect(url_for("admin.index"))
+
+
+@bp.route("/users/<int:user_id>/paypal", methods=["POST"])
+@admin_required
+def user_paypal_toggle(user_id):
+    """Включить/выключить раздел PayPal у пользователя."""
+    u = User.query.get_or_404(user_id)
+
+    if u.role == "admin":
+        flash("У админа PayPal всегда включён", "warning")
+        return redirect(url_for("admin.index"))
+
+    u.paypal_enabled = request.form.get("paypal_enabled") == "on"
+    db.session.commit()
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="admin_set_paypal",
+        target=u.username,
+        details=f"paypal_enabled={u.paypal_enabled}",
+    ))
+    db.session.commit()
+
+    flash(
+        f"PayPal для {u.username}: "
+        f"{'включён' if u.paypal_enabled else 'выключен'}",
+        "success",
+    )
     return redirect(url_for("admin.index"))
 
 

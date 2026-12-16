@@ -196,6 +196,30 @@ def test_auth_error_recorded():
     print("OK: ошибка входа PayPal-ящика записывается")
 
 
+def test_paypal_disabled_user():
+    """Пользователю с выключенным PayPal раздел закрыт и скрыт из меню."""
+    from werkzeug.security import generate_password_hash
+    with app.app_context():
+        user = User(
+            username="no_paypal", password_hash=generate_password_hash("pass"),
+            role="user", ads_enabled=True, paypal_enabled=False,
+        )
+        db.session.add(user)
+        db.session.commit()
+        uid = user.id
+
+    client = _client(uid)
+    r = client.get("/paypal")
+    assert r.status_code == 403, r.status_code
+    r = client.post("/paypal/add", data={"email": "x@test.de"})
+    assert r.status_code == 403
+    assert (r.get_json() or {}).get("paypal_disabled") is True
+
+    home = client.get("/").data.decode("utf-8", "replace")
+    assert ">PayPal<" not in home, "PayPal виден в меню выключенному пользователю"
+    print("OK: выключенный PayPal закрыт и скрыт из меню")
+
+
 def test_other_user_isolated():
     with app.app_context():
         user = User(
@@ -231,6 +255,7 @@ if __name__ == "__main__":
         test_add_edit_delete()
         test_mail_check_and_notification()
         test_auth_error_recorded()
+        test_paypal_disabled_user()
         test_other_user_isolated()
         print("Все тесты PayPal прошли")
     finally:

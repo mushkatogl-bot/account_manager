@@ -28,8 +28,19 @@ class User(UserMixin, db.Model):
     # Выключено — у пользователя нет Ads вообще: карточка профиля, прокси
     # и все кнопки Ads ему недоступны (бот, почта, аккаунты — работают).
     ads_enabled = db.Column(db.Boolean, default=True, nullable=False)
+    # Выключено — раздел PayPal скрыт (сам аккаунт при этом могут видеть
+    # администраторы, но пользователь его не открывает).
+    paypal_enabled = db.Column(db.Boolean, default=True, nullable=False)
     # Первый вход: заставляем задать свой пароль.
     must_change_password = db.Column(db.Boolean, default=False, nullable=False)
+
+    @property
+    def paypal_available(self):
+        """Показывать ли раздел PayPal. None в старой базе считаем «да»."""
+        if self.paypal_enabled is None:
+            return True
+        return bool(self.paypal_enabled)
+
     avatar = db.relationship('UserAvatar', uselist=False, cascade='all, delete-orphan')
 
     @property
