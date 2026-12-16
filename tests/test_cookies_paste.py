@@ -174,6 +174,55 @@ def test_edit_form_also_saves_cookies():
     print("OK: поле cookies отправляется с формой, кнопка на месте")
 
 
+def test_download_file_contains_only_cookies():
+    with app.app_context():
+        owner = _user("admin_dl", role="admin")
+        acc_id = _account(owner, "dl@test.de")
+        account = db.session.get(Account, acc_id)
+        account.email_password = "MAIL_SECRET"
+        account.account_password = "ACC_SECRET"
+        account.cookies_text = json.dumps(JSON_COOKIES)
+        db.session.commit()
+
+    client = app.test_client()
+    _login(client, owner)
+
+    r = client.get(f"/account/{acc_id}/cookies/download")
+    assert r.status_code == 200, r.status_code
+    text = r.data.decode("utf-8")
+    assert text == json.dumps(JSON_COOKIES), "в файле не только куки"
+    for leak in ("log:pass", "MAIL_SECRET", "ACC_SECRET", "dl@test.de"):
+        assert leak not in text, f"в файле лишнее: {leak}"
+    disposition = r.headers.get("Content-Disposition", "")
+    for leak in ("MAIL_SECRET", "ACC_SECRET"):
+        assert leak not in disposition, "пароль утёк в имя файла"
+    assert "dl_at_test_de" in disposition
+    print("OK: скачивание отдаёт только куки, без логина и пароля")
+
+
+def test_order_file_contains_only_cookies():
+    from types import SimpleNamespace
+
+    with app.app_context():
+        owner = _user("admin_order_file", role="admin")
+        acc_id = _account(owner, "buy@test.de")
+        account = db.session.get(Account, acc_id)
+        account.email_password = "MAIL_SECRET"
+        account.account_password = "ACC_SECRET"
+        account.cookies_text = json.dumps(JSON_COOKIES)
+        db.session.commit()
+
+        result = shop.file_for_order(SimpleNamespace(account_id=acc_id))
+        assert result is not None
+        filename, text = result
+        assert text == json.dumps(JSON_COOKIES), "покупателю ушло не только куки"
+        for leak in ("log:pass", "MAIL_SECRET", "ACC_SECRET", "buy@test.de"):
+            assert leak not in text
+        for leak in ("MAIL_SECRET", "ACC_SECRET"):
+            assert leak not in filename
+    print("OK: файл покупателю в боте — тоже только куки")
+
+
 if __name__ == "__main__":
     try:
         test_paste_json_and_shop_ready()
@@ -181,6 +230,8 @@ if __name__ == "__main__":
         test_rejects_garbage_and_empty()
         test_foreign_account_forbidden()
         test_edit_form_also_saves_cookies()
+        test_download_file_contains_only_cookies()
+        test_order_file_contains_only_cookies()
         print("Все тесты ручной вставки cookies прошли")
     finally:
         with app.app_context():

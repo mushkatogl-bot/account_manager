@@ -324,16 +324,14 @@ def _mark_paid(order):
 
 
 def file_for_order(order):
-    """(filename, text) — тот же формат, что и ручная выгрузка куки."""
+    """(filename, text) — только cookies, без логина и пароля."""
     account = db.session.get(Account, order.account_id)
     if account is None or not account.cookies_text:
         return None
     safe_email = account.email.replace("@", "_at_").replace(".", "_")
-    safe_pass = (account.email_password or "").replace("/", "_").replace("\\", "_")
     reg = account.reg_date.strftime("%Y-%m-%d") if account.reg_date else "no-date"
-    filename = f"{safe_email}_{safe_pass}_{reg}.txt"
-    header = f"log:pass\n\n{account.email}:{account.account_password}\n\n"
-    return filename, header + account.cookies_text
+    filename = f"{safe_email}_{reg}.txt"
+    return filename, account.cookies_text
 
 
 def mark_delivered(order):

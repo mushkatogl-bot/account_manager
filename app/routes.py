@@ -945,19 +945,11 @@ def cookies_download(acc_id):
         return redirect(url_for("routes.index"))
 
     safe_email = a.email.replace("@", "_at_").replace(".", "_")
-    safe_pass = a.email_password.replace("/", "_").replace("\\", "_")
     date_str = a.reg_date.strftime("%Y-%m-%d") if a.reg_date else "no-date"
-    filename = f"{safe_email}_{safe_pass}_{date_str}.txt"
+    filename = f"{safe_email}_{date_str}.txt"
 
-    # Шапка: логин:пароль (от аккаунта) + куки
-    header = (
-        "log:pass\n"
-        "\n"
-        f"{a.email}:{a.account_password}\n"
-        "\n"
-    )
-
-    full_text = header + a.cookies_text
+    # В файле только сами cookies: ни логина/пароля почты, ни пароля аккаунта.
+    full_text = a.cookies_text
 
     log = Log(
         user_id=current_user.id,
