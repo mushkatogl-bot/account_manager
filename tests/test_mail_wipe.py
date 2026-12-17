@@ -119,6 +119,24 @@ def test_schedule_two_minutes_after_payment():
     print("OK: после оплаты стирание ставится разово через 2 минуты")
 
 
+def test_payment_schedules_even_if_already_sold():
+    """Оплата после ручной отметки «продан» тоже должна ставить стирание."""
+    with app.app_context():
+        owner = User.query.filter_by(username="wipe_admin").one().id
+        acc_id = _account(owner, "manual-sold@test.de")
+        account = db.session.get(Account, acc_id)
+        account.sold = True
+        account.for_sale = False
+        db.session.commit()
+
+        _paid_order(acc_id, "ord_wipe_manual")
+        account = db.session.get(Account, acc_id)
+        assert account.mail_wipe_due_at is not None, (
+            "аккаунт уже был продан вручную — стирание не поставлено"
+        )
+    print("OK: стирание ставится и при оплате уже помеченного проданным")
+
+
 def test_wipe_runs_once_and_resets_polling():
     with app.app_context():
         # Закрываем задачу из предыдущей проверки: в выборку должен попасть
@@ -253,6 +271,7 @@ def test_wipe_function_touches_inbox_and_sent_only():
 if __name__ == "__main__":
     try:
         test_schedule_two_minutes_after_payment()
+        test_payment_schedules_even_if_already_sold()
         test_wipe_runs_once_and_resets_polling()
         test_auth_failure_retries_then_stops()
         test_wipe_function_touches_inbox_and_sent_only()

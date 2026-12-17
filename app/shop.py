@@ -411,18 +411,20 @@ def _mark_paid(order):
     order.paid_at = datetime.utcnow()
 
     account = db.session.get(Account, order.account_id)
-    if account is not None and not account.sold:
-        account.sold = True
-        account.for_sale = False
-        # Статус не меняем: продажа — это флаг sold, а статус описывает
-        # реальное состояние аккаунта (он может быть и ALL gesperrt).
-        account.sold_date = order.paid_at or datetime.utcnow()
-        # Прокси после продажи больше не нужна — списываем навсегда.
-        from app import proxies
-        proxies.release_for_sale(account)
+    if account is not None:
+        if not account.sold:
+            account.sold = True
+            account.for_sale = False
+            # Статус не меняем: продажа — это флаг sold, а статус описывает
+            # реальное состояние аккаунта (он может быть и ALL gesperrt).
+            account.sold_date = order.paid_at or datetime.utcnow()
+            # Прокси после продажи больше не нужна — списываем навсегда.
+            from app import proxies
+            proxies.release_for_sale(account)
         # Через пару минут стираем входящие и отправленные: покупателю они
         # не нужны, а аккаунт продолжает опрашиваться на «товар выставлен»
-        # и блокировки.
+        # и блокировки. Ставим на любую оплату, даже если аккаунт уже был
+        # помечен проданным вручную.
         schedule_mail_wipe(account, when=order.paid_at)
 
 
