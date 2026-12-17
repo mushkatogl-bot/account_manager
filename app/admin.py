@@ -308,6 +308,9 @@ def user_permissions(user_id):
 
     u.can_view_others = request.form.get("can_view_others") == "on"
     u.can_edit_others = request.form.get("can_edit_others") == "on"
+    u.adspower_group_name = (
+        (request.form.get("adspower_group_name") or "").strip() or None
+    )
     db.session.commit()
 
     log = Log(
@@ -315,7 +318,8 @@ def user_permissions(user_id):
         username=current_user.username,
         action="admin_change_permissions",
         target=u.username,
-        details=f"view={u.can_view_others}, edit={u.can_edit_others}",
+        details=(f"view={u.can_view_others}, edit={u.can_edit_others}, "
+                 f"группа Ads={u.adspower_group_name or '—'}"),
     )
     db.session.add(log)
     db.session.commit()

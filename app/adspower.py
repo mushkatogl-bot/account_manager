@@ -339,6 +339,26 @@ def group_id_by_name(name, owner_id=None):
     return None
 
 
+def group_exists(group_id, owner_id=None):
+    """Есть ли группа с таким id в AdsPower (её могли удалить)."""
+    gid = str(group_id or "").strip()
+    if not gid:
+        return False
+    try:
+        data = _request(
+            "GET",
+            "/api/v1/group/list",
+            params={"page": 1, "page_size": 200},
+            owner_id=owner_id,
+        )
+    except AdsPowerError:
+        return False
+    return any(
+        str(item.get("group_id") or "").strip() == gid
+        for item in data.get("list") or []
+    )
+
+
 def build_fingerprint():
     """Новый отпечаток: Берлин, немецкий язык, WebRTC выключен.
 
@@ -453,7 +473,6 @@ def create_profile(
 
     payload = {
         "name": profile_name,
-        "group_id": str(group_id or 0),
         "platform": platform,
         "username": username or "",
         "password": password or "",
@@ -463,6 +482,10 @@ def create_profile(
         "fingerprint_config": fingerprint or build_fingerprint(),
         "ignore_cookie_error": "1",
     }
+    # Без группы профиль создаётся в общей; «0» AdsPower принимает за
+    # удалённую группу и отвечает «группа удалена».
+    if group_id:
+        payload["group_id"] = str(group_id)
     if cookies:
         payload["cookie"] = (
             cookies if isinstance(cookies, str)

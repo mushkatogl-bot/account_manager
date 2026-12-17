@@ -24,7 +24,19 @@ def _platform():
 
 
 def _group(owner_id=None):
-    name = (current_app.config.get("ADSPOWER_GROUP_NAME") or "").strip()
+    """id группы для новых профилей: личная настройка, иначе общая.
+
+    Пусто или группы нет — None: профиль создаётся без группы. Иначе
+    AdsPower отвечает «группа удалена» и профиль не создаётся.
+    """
+    from app.models import User
+
+    name = ""
+    if owner_id:
+        user = db.session.get(User, owner_id)
+        name = (getattr(user, "adspower_group_name", "") or "").strip()
+    if not name:
+        name = (current_app.config.get("ADSPOWER_GROUP_NAME") or "").strip()
     if not name:
         return None
     return adspower.group_id_by_name(name, owner_id)
@@ -120,6 +132,7 @@ def create_for_account(account, actor=None):
         )
 
     fingerprint = adspower.build_fingerprint()
+    group_id = _group(owner_id)
     try:
         profile_id = adspower.create_profile(
             name=account.email,
@@ -127,7 +140,7 @@ def create_for_account(account, actor=None):
             username=account.email,
             password=account.account_password,
             fingerprint=fingerprint,
-            group_id=_group(owner_id),
+            group_id=group_id,
             platform=_platform(),
             owner_id=owner_id,
         )
@@ -142,7 +155,7 @@ def create_for_account(account, actor=None):
     account.adspower_profile_id = profile_id
     account.adspower_created_at = datetime.utcnow()
     account.adspower_deleted_at = None
-    account.adspower_group_id = _group(owner_id) or ""
+    account.adspower_group_id = group_id or ""
     account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
     account.is_on_pc = True
 
@@ -503,6 +516,14 @@ def recreate_for_account(account, actor=None):
 
     fingerprint = snapshot.get("fingerprint") or adspower.build_fingerprint()
 
+    # Группу из снапшота берём, только если она ещё существует: иначе
+    # AdsPower отвечает «группа удалена» и профиль не создаётся.
+    group_id = _group(owner_id)
+    snapshot_group = str(snapshot.get("group_id") or "").strip()
+    if not group_id and snapshot_group \
+            and adspower.group_exists(snapshot_group, owner_id):
+        group_id = snapshot_group
+
     profile_id = adspower.create_profile(
         name=account.email,
         proxy_config=config,
@@ -511,7 +532,7 @@ def recreate_for_account(account, actor=None):
         fakey=snapshot.get("fakey") or "",
         fingerprint=fingerprint,
         cookies=snapshot.get("cookies") or None,
-        group_id=snapshot.get("group_id") or _group(owner_id),
+        group_id=group_id,
         platform=snapshot.get("platform") or _platform(),
         owner_id=owner_id,
     )

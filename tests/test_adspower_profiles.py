@@ -743,6 +743,112 @@ def test_proxy_search_finds_by_account():
     print("OK: поиск по почте находит прокси, видна метка сессии")
 
 
+def test_group_per_user_and_missing():
+    """Группа у пользователя своя; удалённая группа = профиль без группы."""
+    with app.app_context():
+        admin = _admin()
+        admin_id = admin.id
+        old_group = admin.adspower_group_name
+        admin.adspower_group_name = "кляз"
+        db.session.commit()
+        try:
+            with mock.patch.object(
+                adspower, "group_id_by_name", return_value=None
+            ) as lookup:
+                assert adspower_profiles._group(admin_id) is None
+                lookup.assert_called_once_with("кляз", admin_id)
+
+            with mock.patch.object(
+                adspower, "group_id_by_name", return_value="777"
+            ) as lookup:
+                assert adspower_profiles._group(admin_id) == "777"
+                lookup.assert_called_once_with("кляз", admin_id)
+        finally:
+            admin = db.session.get(User, admin_id)
+            admin.adspower_group_name = old_group
+            db.session.commit()
+    print("OK: группа берётся из настроек пользователя, удалённая — без группы")
+
+
+def test_create_without_group_when_group_deleted():
+    """Группа удалена — профиль создаётся без group_id, а не «группа удалена»."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        admin = _admin()
+        admin_id = admin.id
+        admin.adspower_group_name = "кляз"
+        account = _add_account("deletedgroup@test.de")
+        _add_proxy(host="5.5.5.5", port="5555")
+        db.session.commit()
+        account_id = account.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ), mock.patch.object(adspower, "group_id_by_name", return_value=None):
+        profile_id = adspower_profiles.create_for_account(
+            db.session.get(Account, account_id)
+        )
+        assert profile_id == "new1"
+        payload = STATE["created"][0]
+        assert "group_id" not in payload, (
+            f"профиль уйдёт в удалённую группу: {payload.get('group_id')}"
+        )
+
+    with app.app_context():
+        admin = db.session.get(User, admin_id)
+        admin.adspower_group_name = None
+        db.session.commit()
+    print("OK: при удалённой группе профиль создаётся без group_id")
+
+
+def test_recreate_ignores_deleted_group():
+    """Снапшот помнит удалённую группу — не передаём её в AdsPower."""
+    with app.app_context():
+        admin = _admin()
+        account = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="oldgroup@example.com", email_password="p",
+            account_password="acc-pass", status="online",
+            adspower_snapshot=json.dumps({
+                "username": "oldgroup@example.com",
+                "password": "acc-pass",
+                "group_id": "999",
+                "cookies": [{"name": "ka_session", "value": "1",
+                             "domain": ".kleinanzeigen.de"}],
+                "proxy": {"proxy_host": "6.6.6.6", "proxy_port": "6666"},
+                "fingerprint": {"webrtc": "disabled"},
+            }),
+        )
+        db.session.add(account)
+        db.session.flush()
+        proxy = _add_proxy(host="6.6.6.6", port="6666")
+        proxy.status = "busy"
+        proxy.account_id = account.id
+        db.session.commit()
+        account_id = account.id
+
+    old_group_name = app.config["ADSPOWER_GROUP_NAME"]
+    app.config["ADSPOWER_GROUP_NAME"] = ""
+    try:
+        reset_state()
+        with app.app_context(), mock.patch.object(
+            adspower.requests, "request", side_effect=fake_request
+        ):
+            profile_id = adspower_profiles.recreate_for_account(
+                db.session.get(Account, account_id)
+            )
+            assert profile_id == "new1"
+            payload = STATE["created"][0]
+            assert "group_id" not in payload, (
+                f"воссоздание ушло в удалённую группу: {payload.get('group_id')}"
+            )
+    finally:
+        app.config["ADSPOWER_GROUP_NAME"] = old_group_name
+    print("OK: воссоздание не использует id удалённой группы")
+
+
 def test_all_routes_exist():
     """Все кнопки карточки должны иметь живой маршрут.
 
@@ -790,6 +896,9 @@ if __name__ == "__main__":
         test_replace_proxy()
         test_replace_proxy_without_free()
         test_proxy_search_finds_by_account()
+        test_group_per_user_and_missing()
+        test_create_without_group_when_group_deleted()
+        test_recreate_ignores_deleted_group()
         test_all_routes_exist()
         test_pages_render()
         print("Все тесты профилей AdsPower прошли")

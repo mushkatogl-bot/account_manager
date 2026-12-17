@@ -25,6 +25,10 @@ class User(UserMixin, db.Model):
     adspower_api_url = db.Column(db.String(255), nullable=True)
     # Свой api-key AdsPower (у новых версий он обязателен). Пусто — общий.
     adspower_api_key = db.Column(db.String(255), nullable=True)
+    # Группа для новых профилей AdsPower. Пусто — общая из env. Если такой
+    # группы нет, профиль создаётся без группы (иначе AdsPower отвечает
+    # «группа удалена»).
+    adspower_group_name = db.Column(db.String(120), nullable=True)
     # Свой кошелёк xRocket: счёт создаётся его токеном, деньги идут ему.
     # Пусто — общий токен из окружения (витрина владельца).
     xrocket_api_token = db.Column(db.String(255), nullable=True)
