@@ -26,8 +26,9 @@ def _platform():
 def _group(owner_id=None):
     """id группы для новых профилей: личная настройка, иначе общая.
 
-    Пусто или группы нет — None: профиль создаётся без группы. Иначе
-    AdsPower отвечает «группа удалена» и профиль не создаётся.
+    Если группы нет (например, у нового пользователя вообще нет групп или
+    её удалили), создаём её: AdsPower без group_id отвечает
+    «group_id is required», а с «0» — «группа удалена».
     """
     from app.models import User
 
@@ -39,7 +40,10 @@ def _group(owner_id=None):
         name = (current_app.config.get("ADSPOWER_GROUP_NAME") or "").strip()
     if not name:
         return None
-    return adspower.group_id_by_name(name, owner_id)
+    gid = adspower.group_id_by_name(name, owner_id)
+    if gid:
+        return gid
+    return adspower.create_group(name, owner_id)
 
 
 def _owner(account):

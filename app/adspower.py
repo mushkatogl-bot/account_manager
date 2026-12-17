@@ -339,6 +339,27 @@ def group_id_by_name(name, owner_id=None):
     return None
 
 
+def create_group(name, owner_id=None):
+    """Создаёт группу в AdsPower. Возвращает её id или None."""
+    wanted = (name or "").strip()
+    if not wanted:
+        return None
+    try:
+        data = _request(
+            "POST",
+            "/api/v1/group/create",
+            payload={"group_name": wanted},
+            owner_id=owner_id,
+        )
+    except AdsPowerError:
+        return None
+    gid = str(data.get("group_id") or "").strip()
+    if gid:
+        return gid
+    # Некоторые версии не возвращают id сразу — перечитываем список.
+    return group_id_by_name(wanted, owner_id)
+
+
 def group_exists(group_id, owner_id=None):
     """Есть ли группа с таким id в AdsPower (её могли удалить)."""
     gid = str(group_id or "").strip()

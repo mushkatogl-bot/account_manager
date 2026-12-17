@@ -43,6 +43,7 @@ STATE = {
     "created": [],
     "deleted": [],
     "updated": [],
+    "created_groups": [],
 }
 
 
@@ -66,6 +67,13 @@ def fake_request(method, url, params=None, json=None, headers=None, timeout=None
                 {"group_id": "109", "group_name": "Online"},
                 {"group_id": "110", "group_name": "Other"},
             ]},
+        })
+
+    if path == "/api/v1/group/create":
+        STATE["created_groups"].append(payload.get("group_name"))
+        return FakeResponse({
+            "code": 0, "msg": "Success",
+            "data": {"group_id": "222"},
         })
 
     if path == "/api/v2/browser-profile/list":
@@ -109,6 +117,7 @@ def reset_state(profiles=None):
     STATE["created"] = []
     STATE["deleted"] = []
     STATE["updated"] = []
+    STATE["created_groups"] = []
 
 
 def _admin():
@@ -744,7 +753,7 @@ def test_proxy_search_finds_by_account():
 
 
 def test_group_per_user_and_missing():
-    """Группа у пользователя своя; удалённая группа = профиль без группы."""
+    """Группа у пользователя своя; если её нет — пытаемся создать."""
     with app.app_context():
         admin = _admin()
         admin_id = admin.id
@@ -754,7 +763,9 @@ def test_group_per_user_and_missing():
         try:
             with mock.patch.object(
                 adspower, "group_id_by_name", return_value=None
-            ) as lookup:
+            ) as lookup, mock.patch.object(
+                adspower, "create_group", return_value=None
+            ):
                 assert adspower_profiles._group(admin_id) is None
                 lookup.assert_called_once_with("кляз", admin_id)
 
@@ -767,11 +778,34 @@ def test_group_per_user_and_missing():
             admin = db.session.get(User, admin_id)
             admin.adspower_group_name = old_group
             db.session.commit()
-    print("OK: группа берётся из настроек пользователя, удалённая — без группы")
+    print("OK: группа берётся из настроек пользователя")
+
+
+def test_group_created_when_missing():
+    """Группы нет — создаём её, иначе AdsPower требует group_id."""
+    with app.app_context():
+        admin = _admin()
+        admin_id = admin.id
+        old_group = admin.adspower_group_name
+        admin.adspower_group_name = "Общая"
+        db.session.commit()
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ), mock.patch.object(adspower, "group_id_by_name", return_value=None):
+        assert adspower_profiles._group(admin_id) == "222"
+        assert STATE["created_groups"] == ["Общая"]
+
+    with app.app_context():
+        admin = db.session.get(User, admin_id)
+        admin.adspower_group_name = old_group
+        db.session.commit()
+    print("OK: удалённая группа автоматически создаётся в AdsPower")
 
 
 def test_create_without_group_when_group_deleted():
-    """Группа удалена — профиль создаётся без group_id, а не «группа удалена»."""
+    """Группу создать не удалось — профиль уходит без group_id."""
     with app.app_context():
         Proxy.query.delete()
         db.session.commit()
@@ -786,7 +820,8 @@ def test_create_without_group_when_group_deleted():
     reset_state()
     with app.app_context(), mock.patch.object(
         adspower.requests, "request", side_effect=fake_request
-    ), mock.patch.object(adspower, "group_id_by_name", return_value=None):
+    ), mock.patch.object(adspower, "group_id_by_name", return_value=None), \
+            mock.patch.object(adspower, "create_group", return_value=None):
         profile_id = adspower_profiles.create_for_account(
             db.session.get(Account, account_id)
         )
@@ -800,7 +835,7 @@ def test_create_without_group_when_group_deleted():
         admin = db.session.get(User, admin_id)
         admin.adspower_group_name = None
         db.session.commit()
-    print("OK: при удалённой группе профиль создаётся без group_id")
+    print("OK: если группу не удалось создать — профиль без group_id")
 
 
 def test_recreate_ignores_deleted_group():
@@ -897,6 +932,7 @@ if __name__ == "__main__":
         test_replace_proxy_without_free()
         test_proxy_search_finds_by_account()
         test_group_per_user_and_missing()
+        test_group_created_when_missing()
         test_create_without_group_when_group_deleted()
         test_recreate_ignores_deleted_group()
         test_all_routes_exist()
