@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import time
 from dataclasses import dataclass, field
 
 import requests
@@ -99,45 +100,59 @@ def _headers(owner_id=None):
     return {"Authorization": f"Bearer {key}"} if key else {}
 
 
-def _request(method, path, *, params=None, payload=None, owner_id=None):
-    """Один запрос к AdsPower с понятной ошибкой вместо голого исключения."""
+def _request(method, path, *, params=None, payload=None, owner_id=None, attempts=3):
+    """Запрос к AdsPower с понятной ошибкой вместо голого исключения.
+
+    AdsPower отвечает «Too many request per second», если два запроса
+    пришли подряд (например, карточка только что тянула список профилей).
+    Это не поломка: делаем паузу и повторяем.
+    """
     url = base_url(owner_id)
     if not url:
         raise AdsPowerNotConfigured(
             "Ads Browser не настроен: задайте ADSPOWER_API_URL в окружении сервера"
         )
 
-    try:
-        response = requests.request(
-            method,
-            url + path,
-            params=params,
-            json=payload,
-            headers=_headers(owner_id),
-            timeout=REQUEST_TIMEOUT,
-        )
-    except requests.RequestException as error:
-        raise AdsPowerError(
-            f"Ads Browser недоступен по адресу {url}: {error}. "
-            "Проверьте, что приложение запущено и API доступен с сервера."
-        ) from error
+    attempt = 0
+    while True:
+        try:
+            response = requests.request(
+                method,
+                url + path,
+                params=params,
+                json=payload,
+                headers=_headers(owner_id),
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as error:
+            raise AdsPowerError(
+                f"Ads Browser недоступен по адресу {url}: {error}. "
+                "Проверьте, что приложение запущено и API доступен с сервера."
+            ) from error
 
-    if response.status_code >= 400:
-        raise AdsPowerError(f"Ads Browser вернул HTTP {response.status_code}")
+        if response.status_code >= 400:
+            raise AdsPowerError(f"Ads Browser вернул HTTP {response.status_code}")
 
-    try:
-        data = response.json()
-    except ValueError as error:
-        raise AdsPowerError(
-            "Ads Browser вернул не JSON — проверьте адрес API в ADSPOWER_API_URL"
-        ) from error
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise AdsPowerError(
+                "Ads Browser вернул не JSON — проверьте адрес API в ADSPOWER_API_URL"
+            ) from error
 
-    if not isinstance(data, dict) or data.get("code") != 0:
-        message = data.get("msg") if isinstance(data, dict) else None
-        raise AdsPowerError(f"Ads Browser: {message or 'неизвестная ошибка'}")
+        if not isinstance(data, dict) or data.get("code") != 0:
+            message = data.get("msg") if isinstance(data, dict) else None
+            text = str(message or "неизвестная ошибка")
+            low = text.lower()
+            if ("too many request" in low or "too many requests" in low) \
+                    and attempt + 1 < attempts:
+                attempt += 1
+                time.sleep(1.2 * attempt)
+                continue
+            raise AdsPowerError(f"Ads Browser: {text}")
 
-    body = data.get("data")
-    return body if isinstance(body, dict) else {}
+        body = data.get("data")
+        return body if isinstance(body, dict) else {}
 
 
 def check_connection(owner_id=None):
@@ -193,19 +208,40 @@ def find_profile(email, owner_id=None):
     return matches[0]
 
 
-def pull_cookies(email, owner_id=None):
-    """Cookies профиля, имя которого равно email.
+def pull_cookies(email, owner_id=None, profile_id=None):
+    """Cookies профиля: по текущему profile_id, иначе по имени-email.
 
     Возвращает только cookies домена из ``ADSPOWER_COOKIE_DOMAIN`` (по
     умолчанию kleinanzeigen.de): в профиле могут лежать посторонние сайты,
     покупателю они не нужны.
-    """
-    profile = find_profile(email, owner_id)
-    profile_id = str(profile.get("profile_id") or "").strip()
-    if not profile_id:
-        raise AdsPowerError(f"У профиля {email} нет profile_id")
 
-    cookies = cookies_of(profile_id, owner_id)
+    Если сохранённый profile_id уже удалён (профиль пересоздали вручную),
+    ищем актуальный профиль по имени — так на сайт попадают куки из того
+    профиля, который сейчас в AdsPower.
+    """
+    pid = str(profile_id or "").strip()
+    profile = None
+
+    if pid:
+        try:
+            cookies = cookies_of(pid, owner_id)
+        except AdsPowerError:
+            cookies = []
+        if not cookies:
+            profile = find_profile(email, owner_id)
+            found = str(profile.get("profile_id") or "").strip()
+            if found and found != pid:
+                pid = found
+                cookies = cookies_of(pid, owner_id)
+    else:
+        profile = find_profile(email, owner_id)
+        pid = str(profile.get("profile_id") or "").strip()
+        if not pid:
+            raise AdsPowerError(f"У профиля {email} нет profile_id")
+        cookies = cookies_of(pid, owner_id)
+
+    if not pid:
+        raise AdsPowerError(f"У профиля {email} нет profile_id")
     if not cookies:
         raise AdsPowerError(f"Профиль {email} вернул пустые cookies")
 
@@ -222,8 +258,8 @@ def pull_cookies(email, owner_id=None):
         str(item.get("domain") or "") for item in selected if item.get("domain")
     })
     return PulledCookies(
-        profile_id=profile_id,
-        profile_name=str(profile.get("name") or email),
+        profile_id=pid,
+        profile_name=str((profile or {}).get("name") or email),
         text=text,
         count=len(selected),
         total=len(cookies),

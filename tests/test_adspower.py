@@ -63,6 +63,13 @@ def fake_request(method, url, params=None, json=None, headers=None, timeout=None
             "data": {"list": PROFILES, "page": 1, "limit": 100},
         })
     if path == "/api/v2/browser-profile/cookies":
+        pid = (params or {}).get("profile_id")
+        if pid == "p_deleted":
+            return FakeResponse({
+                "code": -1,
+                "msg": "profile not found",
+                "data": None,
+            })
         return FakeResponse({
             "code": 0,
             "msg": "success",
@@ -94,6 +101,54 @@ def test_pull_cookies():
             raise AssertionError("ожидали ProfileNotFound")
 
     print("OK: cookies профиля фильтруются по домену Kleinanzeigen")
+
+
+def test_pull_by_current_profile_id_and_fallback():
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        # Текущий профиль тянем сразу по id, без поиска по имени.
+        same = adspower.pull_cookies("buyer@mail.de", profile_id="p_buyer")
+        assert same.profile_id == "p_buyer"
+        assert same.count == 2
+
+        # Старый id удалён (профиль пересоздали вручную) — берём актуальный
+        # профиль по имени, иначе свежие куки не доедут до сайта.
+        fresh = adspower.pull_cookies("buyer@mail.de", profile_id="p_deleted")
+        assert fresh.profile_id == "p_buyer", fresh.profile_id
+        assert fresh.count == 2
+
+        # Профиля нет вообще — ошибка по имени, а не пустые куки.
+        try:
+            adspower.pull_cookies("no-such@mail.de", profile_id="p_deleted")
+        except adspower.ProfileNotFound:
+            pass
+        else:
+            raise AssertionError("ожидали ProfileNotFound")
+    print("OK: куки из текущего profile_id, при удалении — по имени")
+
+
+def test_rate_limit_retried():
+    calls = {"n": 0}
+
+    def flaky(method, url, params=None, json=None, headers=None, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return FakeResponse({
+                "code": 1,
+                "msg": "Too many request per second, please check",
+                "data": None,
+            })
+        return FakeResponse({"code": 0, "msg": "Success", "data": {"ok": True}})
+
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=flaky
+    ), mock.patch.object(adspower.time, "sleep"):
+        data = adspower._request("GET", "/status")
+
+    assert calls["n"] == 3, calls["n"]
+    assert data == {"ok": True}
+    print("OK: лимит AdsPower «too many request» повторяется, а не падает")
 
 
 def test_cookie_domain_missing():
@@ -301,6 +356,8 @@ def test_disabled_without_url():
 if __name__ == "__main__":
     try:
         test_pull_cookies()
+        test_pull_by_current_profile_id_and_fallback()
+        test_rate_limit_retried()
         test_cookie_domain_missing()
         test_cleanup_after_sale()
         test_cleanup_retries_when_ads_offline()

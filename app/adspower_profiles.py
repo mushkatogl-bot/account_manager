@@ -530,9 +530,10 @@ def recreate_for_account(account, actor=None):
 
 def pull_cookies(account, actor=None):
     """Обновляет cookies аккаунта из живого профиля."""
-    if not account.adspower_profile_id:
-        raise ProfileError("Профиля нет — сначала создайте его")
-    pulled = adspower.pull_cookies(account.email, _owner(account))
+    pulled = adspower.pull_cookies(
+        account.email, _owner(account),
+        profile_id=account.adspower_profile_id,
+    )
     account.cookies_text = pulled.text
     account.adspower_profile_id = pulled.profile_id
     account.adspower_cookies_at = datetime.utcnow()
