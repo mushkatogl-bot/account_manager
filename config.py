@@ -87,6 +87,11 @@ class Config:
     # частые входы подряд и начинает отбивать таймаутом.
     MAIL_CHECK_DELAY = float(os.environ.get("MAIL_CHECK_DELAY", "2.5"))
 
+    # Стирание входящих и отправленных у проданного аккаунта: разово, через
+    # N минут после оплаты. Ошибки входа повторяем с паузой, но не бесконечно.
+    MAIL_WIPE_DELAY_MINUTES = int(os.environ.get("MAIL_WIPE_DELAY_MINUTES", "2"))
+    MAIL_WIPE_RETRY_MINUTES = int(os.environ.get("MAIL_WIPE_RETRY_MINUTES", "30"))
+
     # --- Отдельный бот для почтовых оповещений ---
     # Токен нового бота от @BotFather. Пусто — шлём через основного бота.
     MAIL_BOT_TOKEN = os.environ.get("MAIL_BOT_TOKEN", "").strip()

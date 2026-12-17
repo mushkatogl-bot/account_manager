@@ -671,6 +671,105 @@ def fetch_new(address, password, last_uid=0, limit=None):
             pass
 
 
+# Папка «Отправленные» помечается флагом \Sent или называется по-разному.
+_SENT_NAMES = (
+    "sent", "sent items", "sent messages", "gesendet", "gesendete objekte",
+    "отправленные",
+)
+_LIST_LINE_RE = re.compile(
+    rb'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$'
+)
+
+
+def _folder_name(raw):
+    name = (raw or b"").strip()
+    if name.startswith(b'"') and name.endswith(b'"'):
+        name = name[1:-1].replace(b'\\"', b'"').replace(b"\\\\", b"\\")
+    return name.decode("utf-8", "replace")
+
+
+def _sent_folder(imap):
+    """Имя папки «Отправленные» или None."""
+    try:
+        status, data = imap.list()
+    except imaplib.IMAP4.error:
+        return None
+    if status != "OK":
+        return None
+    for line in data or []:
+        if not isinstance(line, bytes):
+            continue
+        match = _LIST_LINE_RE.match(line)
+        if not match:
+            continue
+        flags = match.group("flags")
+        name = _folder_name(match.group("name"))
+        if b"\\Sent" in flags or name.lower() in _SENT_NAMES:
+            return name
+    return None
+
+
+def _expunge_all(imap):
+    """Удаляет все письма в открытой папке. Возвращает их количество."""
+    status, data = imap.search(None, "ALL")
+    ids = data[0].split() if status == "OK" and data and data[0] else []
+    for start in range(0, len(ids), 400):
+        imap.store(b",".join(ids[start:start + 400]), "+FLAGS", "\\Deleted")
+    if ids:
+        imap.expunge()
+    return len(ids)
+
+
+def wipe_inbox_and_sent(address, password):
+    """Стирает все письма из «Входящих» и «Отправленных».
+
+    Возвращает {папка: сколько писем удалено}. Спам, корзину и прочие папки
+    не трогаем — только входящие и отправленные.
+    """
+    host = host_for(address)
+    if not host:
+        raise MailError("Не удалось определить почтовый сервер для этого адреса")
+
+    try:
+        imap = imaplib.IMAP4_SSL(host, 993, timeout=30)
+    except Exception as error:  # noqa: BLE001
+        raise MailError(f"{host} недоступен: {error}") from error
+
+    try:
+        try:
+            imap.login(address, password)
+        except imaplib.IMAP4.error as error:
+            text = str(error)
+            low = text.lower()
+            if "too many" in low or "limit" in low or "block" in low:
+                raise MailAuthError(
+                    f"GMX ограничил вход в {address}: {text}"
+                ) from error
+            raise MailAuthError(f"Неверный пароль почты для {address}") from error
+
+        # Входящие обязательны: если не открылись — это ошибка, а не «0 писем».
+        status, _ = imap.select("INBOX", readonly=False)
+        if status != "OK":
+            raise MailError(f"Не удалось открыть INBOX у {address}")
+        removed = {"INBOX": _expunge_all(imap)}
+
+        sent = _sent_folder(imap)
+        if sent and sent.upper() != "INBOX":
+            try:
+                status, _ = imap.select(f'"{sent}"', readonly=False)
+                if status == "OK":
+                    removed[sent] = _expunge_all(imap)
+            except imaplib.IMAP4.error:
+                # Папка «Отправленные» недоступна — входящие уже стёрты.
+                pass
+        return removed
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def check_login(address, password):
     """Быстрая проверка: пускает ли ящик по IMAP.
 

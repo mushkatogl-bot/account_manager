@@ -49,6 +49,7 @@ from app.shop import (
     pending_deliveries,
     reconcile_orders,
     showcase,
+    wipe_sold_mailboxes,
 )
 from app import shopcard
 from app.shopcard import data_from_account, font_report, mask_nick, render_card
@@ -1308,6 +1309,10 @@ def run(poll_seconds=3, idle_sleep=15):
                 delete_sold_adspower_profiles()
             except Exception:  # noqa: BLE001 — уборка профилей не должна ронять бота
                 current_app.logger.exception("AdsPower cleanup failed")
+            try:
+                wipe_sold_mailboxes()
+            except Exception:  # noqa: BLE001 — стирание почты не должно ронять бота
+                current_app.logger.exception("Mail wipe failed")
             try:
                 poll_mail(now)
             except Exception:  # noqa: BLE001 — почта не должна ронять бота

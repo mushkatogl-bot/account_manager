@@ -304,6 +304,105 @@ def handle_event(event):
     return ("paid" if status == "paid" else "ignored"), order
 
 
+def schedule_mail_wipe(account, *, when=None):
+    """Разово стирает входящие и отправленные через N минут после оплаты."""
+    minutes = int(current_app.config.get("MAIL_WIPE_DELAY_MINUTES", 2) or 0)
+    account.mail_wipe_due_at = (when or datetime.utcnow()) + timedelta(
+        minutes=max(0, minutes)
+    )
+    account.mail_wipe_done_at = None
+    account.mail_wipe_error = None
+    account.mail_wipe_attempts = 0
+
+
+def _wipe_failed(account, message, now, *, permanent_after):
+    """Записывает неудачу и переносит повтор (или сдаётся после N попыток)."""
+    account.mail_wipe_attempts = int(account.mail_wipe_attempts or 0) + 1
+    account.mail_wipe_error = (message or "")[:255]
+    if account.mail_wipe_attempts >= permanent_after:
+        account.mail_wipe_done_at = now
+        account.mail_wipe_due_at = None
+        details = f"сдались после {account.mail_wipe_attempts} попыток: {message}"
+    else:
+        retry = int(current_app.config.get("MAIL_WIPE_RETRY_MINUTES", 30) or 30)
+        account.mail_wipe_due_at = now + timedelta(minutes=max(1, retry))
+        details = f"попытка {account.mail_wipe_attempts}: {message}"
+    db.session.add(Log(
+        user_id=None, username="system", action="mail_wipe",
+        target=account.email, details=details[:500],
+    ))
+    db.session.commit()
+    current_app.logger.warning(
+        "стирание почты %s не удалось (попытка %s): %s",
+        account.email, account.mail_wipe_attempts, message,
+    )
+
+
+def wipe_sold_mailboxes(now=None, limit=3):
+    """Стирает входящие и отправленные у проданных аккаунтов.
+
+    Задача ставится при оплате (``schedule_mail_wipe``) и выполняется один
+    раз. После стирания UID сбрасывается: опрос продолжается с чистого листа,
+    чтобы новые письма «товар выставлен» и «блокировка» дошли как обычно.
+    """
+    from app import mailbox
+    from app.models import MailMessage
+
+    current = now or datetime.utcnow()
+    rows = db.session.scalars(
+        select(Account).where(
+            Account.mail_wipe_due_at.is_not(None),
+            Account.mail_wipe_due_at <= current,
+            Account.mail_wipe_done_at.is_(None),
+            Account.sold.is_(True),
+        ).order_by(Account.mail_wipe_due_at.asc()).limit(limit)
+    ).all()
+    if not rows:
+        return 0
+
+    done = 0
+    for index, account in enumerate(rows):
+        if index:
+            # GMX не любит частые входы — не долбим несколько ящиков подряд.
+            time.sleep(2.5)
+        try:
+            removed = mailbox.wipe_inbox_and_sent(
+                account.email, account.email_password
+            )
+        except mailbox.MailAuthError as error:
+            _wipe_failed(account, str(error), current, permanent_after=3)
+            continue
+        except mailbox.MailError as error:
+            _wipe_failed(account, str(error), current, permanent_after=99)
+            continue
+
+        # Писем в ящике больше нет: локальную копию тоже убираем, а опрос
+        # начинаем заново — новые письма о товаре и блокировках дойдут.
+        MailMessage.query.filter_by(account_id=account.id).delete(
+            synchronize_session=False
+        )
+        account.mail_uid_last = 0
+        account.mail_checked_at = None
+        account.mail_error = None
+        account.mail_error_at = None
+        account.mail_error_count = 0
+        account.mail_wipe_done_at = current
+        account.mail_wipe_due_at = None
+        account.mail_wipe_error = None
+        account.mail_wipe_attempts = 0
+        removed_text = ", ".join(f"{folder}: {count}" for folder, count in removed.items())
+        db.session.add(Log(
+            user_id=None, username="system", action="mail_wipe",
+            target=account.email, details=f"удалено ({removed_text or 'пусто'})",
+        ))
+        db.session.commit()
+        done += 1
+        current_app.logger.info(
+            "почта %s стёрта после продажи (%s)", account.email, removed_text
+        )
+    return done
+
+
 def _mark_paid(order):
     """Переход PENDING -> PAID ровно один раз (защита от повторов webhook)."""
     if order.status in (ShopOrder.PAID, ShopOrder.DELIVERED):
@@ -321,6 +420,10 @@ def _mark_paid(order):
         # Прокси после продажи больше не нужна — списываем навсегда.
         from app import proxies
         proxies.release_for_sale(account)
+        # Через пару минут стираем входящие и отправленные: покупателю они
+        # не нужны, а аккаунт продолжает опрашиваться на «товар выставлен»
+        # и блокировки.
+        schedule_mail_wipe(account, when=order.paid_at)
 
 
 def file_for_order(order):

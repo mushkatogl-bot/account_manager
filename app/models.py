@@ -119,6 +119,13 @@ class Account(db.Model):
     # чтобы исправленный пароль не ждал шесть часов впустую.
     mail_error_count = db.Column(db.Integer, default=0, nullable=True)
 
+    # --- Стирание почты после продажи (входящие + отправленные) ---
+    # Ставится при оплате; разово выполняется воркером через несколько минут.
+    mail_wipe_due_at = db.Column(db.DateTime, nullable=True)
+    mail_wipe_done_at = db.Column(db.DateTime, nullable=True)
+    mail_wipe_error = db.Column(db.String(255), nullable=True)
+    mail_wipe_attempts = db.Column(db.Integer, default=0, nullable=True)
+
     # --- Support ---
     support_date = db.Column(db.Date, nullable=True)            # дата отправки письма
     support_text = db.Column(db.Text, nullable=True)            # текст письма
