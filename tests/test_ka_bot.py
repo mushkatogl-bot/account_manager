@@ -83,9 +83,11 @@ def test_parse_url_errors():
 class CallLog:
     def __init__(self):
         self.calls = []
+        self.files = []
 
-    def __call__(self, method, payload=None, timeout=40):
+    def __call__(self, method, payload=None, timeout=40, files=None):
         self.calls.append((method, payload))
+        self.files.append(files)
         if method == "sendMediaGroup":
             return [{"message_id": 100 + i} for i, _ in enumerate(payload.get("media") or [])]
         if method == "sendMessage":
@@ -109,25 +111,29 @@ def _sample(**kw):
 def test_short_description_in_caption_as_quote():
     call = CallLog()
     data = _sample(images=["https://img/1", "https://img/2"], description="Коротко и ясно.")
-    first = ka_bot.post_listing(call, "-1001", data)
+    with mock.patch.object(ka_bot, "download_image", return_value=b"jpeg-bytes"):
+        first = ka_bot.post_listing(call, "-1001", data)
     assert first == 100
     method, payload = call.calls[0]
     assert method == "sendMediaGroup"
     assert len(payload["media"]) == 2
+    assert payload["media"][0]["media"].startswith("attach://")
+    assert set(call.files[0]) == {"photo0", "photo1"}, call.files[0]
     caption = payload["media"][0]["caption"]
     assert "<b>Шкаф &lt;б/у&gt;</b>" in caption
     assert "<b>50 €</b>" in caption
     assert "18.12.2026" in caption and "12345" in caption
     assert "<blockquote>Коротко и ясно.</blockquote>" in caption
     assert len(call.calls) == 1, "описание уже в подписи — лишних сообщений нет"
-    print("OK: короткое описание идёт цитатой прямо в подписи")
+    print("OK: короткое описание идёт цитатой в подписи, фото грузятся файлами")
 
 
 def test_long_description_quote_after_photos():
     call = CallLog()
     long_desc = "Длинное описание. " * 200  # ~3600 символов
     data = _sample(description=long_desc)
-    first = ka_bot.post_listing(call, "-1001", data)
+    with mock.patch.object(ka_bot, "download_image", return_value=b"jpeg-bytes"):
+        first = ka_bot.post_listing(call, "-1001", data)
     assert first == 100
     methods = [m for m, _ in call.calls]
     assert methods[0] == "sendMediaGroup" and methods[1] == "sendMediaGroup"
@@ -141,6 +147,18 @@ def test_long_description_quote_after_photos():
     print("OK: 12 фото -> два альбома, длинное описание — цитатой следом")
 
 
+def test_broken_photos_fall_back_to_text():
+    call = CallLog()
+    data = _sample(images=["https://img/bad"], description="Текст остался.")
+    with mock.patch.object(ka_bot, "download_image", return_value=None):
+        first = ka_bot.post_listing(call, "-1001", data)
+    assert first == 200
+    method, payload = call.calls[0]
+    assert method == "sendMessage", "при битых фото объявление должно уйти текстом"
+    assert "<b>Шкаф &lt;б/у&gt;</b>" in payload["text"]
+    print("OK: если фото не скачались — пост уходит текстом, не теряется")
+
+
 def test_split_text():
     parts = ka_bot.split_text("абзац\n" * 1000, limit=3500)
     assert len(parts) > 1
@@ -152,7 +170,8 @@ def test_handle_update_flow():
     call = CallLog()
     data = _sample(images=["https://img/1"], description="Ок")
 
-    with mock.patch.object(ka_parser, "parse_url", return_value=data) as parse:
+    with mock.patch.object(ka_parser, "parse_url", return_value=data) as parse, \
+            mock.patch.object(ka_bot, "download_image", return_value=b"jpeg"):
         result = ka_bot.handle_update({
             "message": {
                 "chat": {"id": 777, "type": "private"},
@@ -209,6 +228,7 @@ if __name__ == "__main__":
     test_parse_url_errors()
     test_short_description_in_caption_as_quote()
     test_long_description_quote_after_photos()
+    test_broken_photos_fall_back_to_text()
     test_split_text()
     test_handle_update_flow()
     print("Все тесты бота Kleinanzeigen прошли")

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import time
@@ -23,14 +24,24 @@ TEXT_LIMIT = 4096
 PHOTOS_PER_GROUP = 10
 
 
-def api_call(token, method, payload=None, timeout=40):
+def api_call(token, method, payload=None, timeout=40, files=None):
     """Вызов Bot API. Возвращает result или None (ошибка пишется в лог)."""
     if not token:
         log.warning("KA_BOT_TOKEN не задан")
         return None
     url = API_URL.format(token=token, method=method)
     try:
-        response = requests.post(url, json=payload or {}, timeout=timeout)
+        if files:
+            # multipart: поля из payload передаём как обычные поля формы.
+            data = {}
+            for key, value in (payload or {}).items():
+                if isinstance(value, (dict, list)):
+                    data[key] = json.dumps(value, ensure_ascii=False)
+                else:
+                    data[key] = value
+            response = requests.post(url, data=data, files=files, timeout=timeout)
+        else:
+            response = requests.post(url, json=payload or {}, timeout=timeout)
     except requests.RequestException as error:
         log.warning("Telegram %s: сеть недоступна: %s", method, error)
         return None
@@ -99,6 +110,35 @@ def _plain_len(html_text):
     return len(html.unescape(re.sub(r"<[^>]+>", "", html_text)))
 
 
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+
+
+def download_image(url, timeout=25):
+    """Скачивает фото объявления к себе (Telegram сам картинки не берёт)."""
+    try:
+        response = requests.get(url, headers=ka_parser.HEADERS, timeout=timeout)
+    except requests.RequestException as error:
+        log.warning("фото не скачалось %s: %s", (url or "")[:120], error)
+        return None
+    if response.status_code != 200 or not response.content:
+        log.warning("фото %s: HTTP %s", (url or "")[:120], response.status_code)
+        return None
+    if len(response.content) > MAX_PHOTO_BYTES:
+        log.warning("фото %s слишком большое: %s байт",
+                    (url or "")[:120], len(response.content))
+        return None
+    return response.content
+
+
+def _send_text(call, channel_id, text, disable_preview=True):
+    return call("sendMessage", {
+        "chat_id": channel_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": disable_preview,
+    })
+
+
 def post_listing(call, channel_id, data):
     """Публикует объявление в канал. Возвращает id первого сообщения или None."""
     caption = build_caption(data)
@@ -110,44 +150,45 @@ def post_listing(call, channel_id, data):
         _plain_len(caption) + 2 + len(description) + 40 <= 1000
     )
     first_caption = caption + ("\n" + quote if desc_in_caption else "")
+    caption_used = False
 
     first_id = None
 
-    if images:
-        for start in range(0, len(images), PHOTOS_PER_GROUP):
-            chunk = images[start:start + PHOTOS_PER_GROUP]
-            media = []
-            for index, url in enumerate(chunk):
-                item = {"type": "photo", "media": url}
-                if start == 0 and index == 0:
-                    item["caption"] = first_caption
-                    item["parse_mode"] = "HTML"
-                media.append(item)
-            result = call("sendMediaGroup", {"chat_id": channel_id, "media": media})
-            if not result:
-                return None
-            if first_id is None and isinstance(result, list) and result:
-                first_id = result[0].get("message_id")
-    else:
+    for start in range(0, len(images), PHOTOS_PER_GROUP):
+        chunk = images[start:start + PHOTOS_PER_GROUP]
+        media, files = [], {}
+        for index, url in enumerate(chunk):
+            content = download_image(url)
+            if not content:
+                continue
+            key = f"photo{start + index}"
+            files[key] = (f"{key}.jpg", content, "image/jpeg")
+            item = {"type": "photo", "media": f"attach://{key}"}
+            if not caption_used:
+                item["caption"] = first_caption
+                item["parse_mode"] = "HTML"
+                caption_used = True
+            media.append(item)
+        if not media:
+            continue
+        result = call("sendMediaGroup", {"chat_id": channel_id, "media": media},
+                      files=files)
+        if not result:
+            continue
+        if first_id is None and isinstance(result, list) and result:
+            first_id = result[0].get("message_id")
+
+    if first_id is None:
+        # Фото не ушли (или их нет) — публикуем хотя бы текст, не теряем объявление.
         text = caption + ("\n" + quote if desc_in_caption else "")
-        result = call("sendMessage", {
-            "chat_id": channel_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        })
+        result = _send_text(call, channel_id, text)
         if not result:
             return None
         first_id = result.get("message_id")
 
     if description and not desc_in_caption:
         for part in split_text(description, limit=3500):
-            sent = call("sendMessage", {
-                "chat_id": channel_id,
-                "text": build_quote(part, expandable=True),
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            })
+            sent = _send_text(call, channel_id, build_quote(part, expandable=True))
             if sent and first_id is None:
                 first_id = sent.get("message_id")
 
@@ -256,8 +297,8 @@ def run():
         log.error("KA_CHANNEL_ID не задан — бот Kleinanzeigen не запущен")
         return
 
-    def call(method, payload=None, timeout=40):
-        return api_call(token, method, payload, timeout=timeout)
+    def call(method, payload=None, timeout=40, files=None):
+        return api_call(token, method, payload, timeout=timeout, files=files)
 
     me = call("getMe")
     if me:
