@@ -110,7 +110,8 @@ def _sample(**kw):
 
 def test_short_description_in_caption_as_quote():
     call = CallLog()
-    data = _sample(images=["https://img/1", "https://img/2"], description="Коротко и ясно.")
+    data = _sample(images=["https://img/1", "https://img/2"], description="Коротко и ясно.",
+                   source_email="acc@web.de")
     with mock.patch.object(ka_bot, "download_image", return_value=b"jpeg-bytes"):
         first = ka_bot.post_listing(call, "-1001", data)
     assert first == 100
@@ -124,6 +125,7 @@ def test_short_description_in_caption_as_quote():
     assert "<b>Шкаф &lt;б/у&gt;</b>" in caption
     assert "<b>50 €</b>" in caption
     assert "18.12.2026" in caption and "12345" in caption
+    assert "📧" in caption and "acc@web.de" in caption
     assert "<blockquote>Коротко и ясно.</blockquote>" in caption
     assert len(call.calls) == 1, "описание уже в подписи — лишних сообщений нет"
     print("OK: короткое описание идёт цитатой в подписи, фото грузятся файлами")

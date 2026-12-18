@@ -77,6 +77,9 @@ def build_caption(data):
         parts.append(f"📍 {esc(date)}")
     elif seller_id:
         parts.append(f"📍 ID продавца: <code>{esc(seller_id)}</code>")
+    source_email = (data.get("source_email") or "").strip()
+    if source_email:
+        parts.append(f"📧 <code>{esc(source_email)}</code>")
     return "\n\n".join(parts)
 
 

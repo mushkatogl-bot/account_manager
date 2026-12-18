@@ -1093,6 +1093,33 @@ def _mail_time(message):
     return message.received_at.strftime("%d.%m.%Y %H:%M")
 
 
+def _post_listing_card(message, email, channel):
+    """Объявление из письма как карточка бота KL: фото, описание, почта."""
+    from app import ka_bot, ka_parser
+
+    token = (current_app.config.get("KA_BOT_TOKEN") or "").strip()
+    ad_id = (message.ad_id or "").strip()
+    if not token or not channel or not ad_id:
+        return False
+
+    url = f"https://www.kleinanzeigen.de/s-anzeige/{ad_id}"
+    try:
+        data = ka_parser.parse_url(url)
+    except ka_parser.KaParseError as error:
+        current_app.logger.warning(
+            "письмо %s: не разобрать объявление %s: %s", message.id, ad_id, error
+        )
+        return False
+
+    data["source_email"] = email
+
+    def call(method, payload=None, timeout=40, files=None):
+        return ka_bot.api_call(token, method, payload, timeout=timeout, files=files)
+
+    first_id = ka_bot.post_listing(call, channel, data)
+    return first_id is not None
+
+
 def notify_mail():
     """Новые письма — владельцу аккаунта (или общий чат), через почтовый бот."""
     if not current_app.config.get("MAIL_NOTIFY_TELEGRAM", True):
@@ -1118,6 +1145,15 @@ def notify_mail():
 
         if message.kind == "listing":
             channel = (current_app.config.get("MAIL_LISTING_CHANNEL") or "").strip()
+            # Сначала пробуем богатую карточку: фото + описание + почта.
+            if channel and _post_listing_card(message, email, channel):
+                _mail_send_failures.pop(message.id, None)
+                current_app.logger.info(
+                    "письмо %s (listing) опубликовано карточкой в канал %s",
+                    message.id, channel,
+                )
+                mailpoll.mark_notified(message)
+                continue
             if channel:
                 chat = channel
             titles = message.listing_titles_list
