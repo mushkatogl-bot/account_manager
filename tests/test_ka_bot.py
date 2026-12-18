@@ -142,6 +142,8 @@ def test_long_description_quote_after_photos():
     quote_calls = [p for m, p in call.calls if m == "sendMessage"]
     assert quote_calls, "описание не отправлено отдельным сообщением"
     assert "<blockquote expandable>" in quote_calls[0]["text"]
+    assert "</blockquote>" in quote_calls[0]["text"]
+    assert "</blockquote expandable>" not in quote_calls[0]["text"], "битый закрывающий тег"
     full = "".join(p["text"] for p in quote_calls)
     assert "Длинное описание." in full
     print("OK: 12 фото -> два альбома, длинное описание — цитатой следом")

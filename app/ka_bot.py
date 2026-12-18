@@ -80,8 +80,8 @@ def build_caption(data):
 
 
 def build_quote(text, *, expandable=False):
-    tag = "blockquote expandable" if expandable else "blockquote"
-    return f"<{tag}>{esc(text)}</{tag}>"
+    open_tag = "<blockquote expandable>" if expandable else "<blockquote>"
+    return f"{open_tag}{esc(text)}</blockquote>"
 
 
 def split_text(text, limit=3500):
