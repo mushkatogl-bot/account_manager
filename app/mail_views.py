@@ -4,15 +4,21 @@ from __future__ import annotations
 import random
 import time
 from datetime import datetime
+from email.utils import parseaddr
 
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import select
 
 from app import db, mailbox, mailpoll
-from app.models import Account, Log, MailMessage
+from app.models import Account, Log, MailMessage, User
 
 bp = Blueprint("mail_views", __name__)
+
+# Полный текст письма тянем из IMAP по требованию и держим 5 минут в памяти,
+# чтобы открытие и ответ не логинились в ящик дважды.
+_FULL_CACHE = {}
+FULL_CACHE_SECONDS = 300
 
 KIND_LABELS = {
     "registration": "Регистрация",
@@ -29,6 +35,70 @@ def _can_manage(account):
     if account.created_by == current_user.id:
         return True
     return current_user.role == "admin" or bool(current_user.can_edit_others)
+
+
+def _fetch_full(account, message):
+    """Полное письмо из IMAP с коротким кэшем в памяти."""
+    key = (account.id, message.uid)
+    now = time.time()
+    cached = _FULL_CACHE.get(key)
+    if cached and now - cached[0] < FULL_CACHE_SECONDS:
+        return cached[1]
+
+    data = mailbox.fetch_message(account.email, account.email_password, message.uid)
+    _FULL_CACHE[key] = (now, data)
+    if len(_FULL_CACHE) > 200:
+        cutoff = now - FULL_CACHE_SECONDS
+        for item_key, (stamp, _value) in list(_FULL_CACHE.items()):
+            if stamp < cutoff:
+                _FULL_CACHE.pop(item_key, None)
+    return data
+
+
+def _probe_login(account):
+    """Проверяет вход в ящик и обновляет поля аккаунта."""
+    password = account.email_password or ""
+    temporary = False
+    short = False
+
+    if not password:
+        ok, message = False, "Нет пароля почты"
+    elif len(password) < 6:
+        ok, message = False, (
+            f"Пароль слишком короткий ({len(password)} симв.) — похоже, обрезан"
+        )
+        short = True
+    else:
+        try:
+            ok, message = mailbox.check_login(account.email, password)
+        except Exception as error:  # noqa: BLE001
+            ok, message = False, f"сбой: {error}"
+
+        low = (message or "").lower()
+        if not ok and ("timed out" in low or "недоступен" in low
+                       or "ограничил" in low or "connection" in low):
+            temporary = True
+            message = "GMX временно не пускает (лимит входов) — повторите позже"
+
+    account.mail_checked_at = datetime.utcnow()
+    if ok:
+        account.mail_error = None
+        account.mail_error_at = None
+        account.mail_error_count = 0
+    elif not temporary:
+        account.mail_error = message[:255]
+        account.mail_error_at = datetime.utcnow()
+        account.mail_error_count = int(account.mail_error_count or 0) + 1
+
+    return {
+        "id": account.id,
+        "email": account.email,
+        "ok": ok,
+        "temporary": temporary,
+        "message": message,
+        "password_len": len(password),
+        "short": short,
+    }
 
 
 @bp.route("/mail")
@@ -74,6 +144,302 @@ def mail_list():
         labels=KIND_LABELS,
         test_email=current_app.config.get("MAIL_POLL_TEST_EMAIL") or "",
         enabled=mailpoll.enabled(),
+    )
+
+
+@bp.route("/mail/boxes")
+@login_required
+def mail_boxes():
+    """Список ящиков: поиск, фильтры, проверка и очистка."""
+    q_text = (request.args.get("q") or "").strip()
+    problem = (request.args.get("problem") or "").strip()
+    sort = (request.args.get("sort") or "").strip()
+    user_filter = (request.args.get("user_filter") or "mine").strip()
+    is_admin = current_user.role == "admin"
+
+    query = select(Account).where(
+        Account.email.isnot(None), Account.email != ""
+    )
+    if is_admin:
+        if user_filter == "all":
+            pass
+        elif user_filter in ("", "mine"):
+            query = query.where(Account.created_by == current_user.id)
+        else:
+            try:
+                query = query.where(Account.created_by == int(user_filter))
+            except ValueError:
+                query = query.where(Account.created_by == current_user.id)
+    else:
+        query = query.where(Account.created_by == current_user.id)
+
+    if q_text:
+        query = query.where(Account.email.ilike(f"%{q_text}%"))
+    if problem == "error":
+        query = query.where(Account.mail_error.isnot(None))
+    elif problem == "nopass":
+        query = query.where(db.or_(
+            Account.email_password.is_(None), Account.email_password == ""
+        ))
+    elif problem == "never":
+        query = query.where(Account.mail_checked_at.is_(None))
+
+    if sort == "error":
+        query = query.order_by(
+            Account.mail_error_at.is_(None).asc(),
+            Account.mail_error_at.desc(),
+            Account.email.asc(),
+        )
+    elif sort == "email":
+        query = query.order_by(Account.email.asc())
+    elif sort == "old":
+        query = query.order_by(Account.reg_date.asc())
+    else:
+        query = query.order_by(Account.reg_date.desc(), Account.email.asc())
+
+    rows = db.session.scalars(query.limit(1000)).all()
+    ids = [a.id for a in rows]
+    unread = {}
+    if ids:
+        for account_id, count in db.session.execute(
+            select(MailMessage.account_id, db.func.count(MailMessage.id))
+            .where(
+                MailMessage.account_id.in_(ids),
+                MailMessage.is_read.is_(False),
+            )
+            .group_by(MailMessage.account_id)
+        ).all():
+            unread[account_id] = count
+
+    users_for_filter = []
+    if is_admin:
+        users_for_filter = User.query.order_by(User.username.asc()).all()
+
+    return render_template(
+        "mail_boxes.html",
+        rows=rows,
+        unread=unread,
+        q=q_text,
+        problem=problem,
+        sort=sort,
+        user_filter=user_filter,
+        is_admin=is_admin,
+        users_for_filter=users_for_filter,
+        error_count=sum(1 for a in rows if a.mail_error),
+    )
+
+
+@bp.route("/mail/boxes/check", methods=["POST"])
+@login_required
+def check_boxes():
+    """Проверка входа в выбранные ящики маленькими порциями."""
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get("ids") or []
+    chunk = min(6, max(1, int(current_app.config.get("MAIL_CHECK_CHUNK", 3))))
+
+    ids = []
+    for value in raw_ids:
+        try:
+            ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    ids = ids[:chunk]
+    if not ids:
+        return jsonify(ok=False, error="Не выбраны ящики"), 400
+
+    delay = float(current_app.config.get("MAIL_CHECK_DELAY", 2.5))
+    checked, suspect = [], []
+    stopped = ""
+
+    for index, account_id in enumerate(ids):
+        account = db.session.get(Account, account_id)
+        if account is None or not _can_manage(account):
+            checked.append({
+                "id": account_id, "email": "", "ok": False,
+                "temporary": False, "message": "Нет доступа", "password_len": 0,
+            })
+            continue
+
+        if index and delay > 0:
+            time.sleep(random.uniform(delay * 0.8, delay * 1.4))
+
+        item = _probe_login(account)
+        checked.append(item)
+
+        if item["temporary"]:
+            stopped = "limit"
+            break
+
+        if not item["ok"] and not item["short"]:
+            suspect.append(account)
+            if len(suspect) >= 3:
+                for failed in suspect:
+                    failed.mail_error = None
+                    failed.mail_error_at = None
+                    failed.mail_error_count = 0
+                stopped = "limit"
+                break
+
+    db.session.commit()
+    return jsonify(
+        ok=True,
+        checked=checked,
+        stopped=stopped,
+        message=("GMX отбивает входы подряд — похоже на лимит. "
+                 "Подождите 15–20 минут и продолжите." if stopped else ""),
+    )
+
+
+@bp.route("/account/<int:acc_id>/mail/wipe", methods=["POST"])
+@login_required
+def wipe_mailbox(acc_id):
+    """Ручная очистка ящика: входящие и отправленные."""
+    account = db.session.get(Account, acc_id)
+    if account is None:
+        return jsonify(ok=False, error="Аккаунт не найден"), 404
+    if not _can_manage(account):
+        return jsonify(ok=False, error="Нет прав"), 403
+    if not (account.email and account.email_password):
+        return jsonify(ok=False, error="У аккаунта нет пароля почты"), 400
+
+    try:
+        removed = mailbox.wipe_inbox_and_sent(
+            account.email, account.email_password
+        )
+    except mailbox.MailAuthError as error:
+        return jsonify(ok=False, error=str(error), auth_failed=True), 200
+    except mailbox.MailError as error:
+        return jsonify(ok=False, error=str(error)), 502
+
+    local = MailMessage.query.filter_by(account_id=account.id).delete(
+        synchronize_session=False
+    )
+    account.mail_uid_last = 0
+    account.mail_checked_at = None
+    account.mail_error = None
+    account.mail_error_at = None
+    account.mail_error_count = 0
+    account.mail_wipe_due_at = None
+    removed_text = ", ".join(f"{folder}: {count}" for folder, count in removed.items())
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username,
+        action="mail_wipe_manual", target=account.email,
+        details=f"удалено ({removed_text}); локальных писем: {local}",
+    ))
+    db.session.commit()
+    return jsonify(
+        ok=True, removed=removed, deleted_local=local,
+        message="Почта очищена: входящие и отправленные",
+    )
+
+
+@bp.route("/mail/<int:message_id>/full")
+@login_required
+def mail_full(message_id):
+    """Полный текст письма из ящика (в базе только сниппет)."""
+    message = db.session.get(MailMessage, message_id)
+    if message is None:
+        return jsonify(ok=False, error="Письмо не найдено"), 404
+    account = db.session.get(Account, message.account_id)
+    if account is None or not _can_manage(account):
+        return jsonify(ok=False, error="Нет прав"), 403
+    if not account.email_password:
+        return jsonify(ok=False, error="У аккаунта нет пароля почты"), 400
+
+    try:
+        full = _fetch_full(account, message)
+    except mailbox.MailAuthError as error:
+        return jsonify(ok=False, error=str(error), auth_failed=True), 200
+    except mailbox.MailError as error:
+        return jsonify(ok=False, error=str(error)), 502
+
+    if not message.is_read:
+        message.is_read = True
+        db.session.commit()
+
+    received = full.get("received_at")
+    return jsonify(
+        ok=True,
+        subject=full.get("subject") or message.subject or "",
+        sender=full.get("sender") or message.sender or "",
+        reply_to=full.get("reply_to") or "",
+        text=full.get("text") or message.snippet or "",
+        links=full.get("links") or [],
+        received_at=received.strftime("%d.%m.%Y %H:%M") if received else "",
+    )
+
+
+@bp.route("/mail/<int:message_id>/reply", methods=["POST"])
+@login_required
+def mail_reply(message_id):
+    """Ответ на письмо прямо с сайта (SMTP ящика)."""
+    message = db.session.get(MailMessage, message_id)
+    if message is None:
+        return jsonify(ok=False, error="Письмо не найдено"), 404
+    account = db.session.get(Account, message.account_id)
+    if account is None or not _can_manage(account):
+        return jsonify(ok=False, error="Нет прав"), 403
+    if not account.email_password:
+        return jsonify(ok=False, error="У аккаунта нет пароля почты"), 400
+
+    payload = request.get_json(silent=True) or request.form
+    body = (payload.get("text") or "").strip()
+    if not body:
+        return jsonify(ok=False, error="Пустой ответ"), 400
+    if len(body) > 20000:
+        return jsonify(ok=False, error="Слишком длинный текст"), 400
+
+    limit = int(current_app.config.get("MAIL_REPLY_MAX_PER_DAY", 2))
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    sent_today = db.session.scalar(
+        select(db.func.count(Log.id)).where(
+            Log.user_id == current_user.id,
+            Log.action == "mail_reply",
+            Log.created_at >= today,
+        )
+    ) or 0
+    if sent_today >= limit:
+        return jsonify(
+            ok=False,
+            error=f"Лимит ответов: {limit} в день. Попробуйте завтра.",
+        ), 429
+
+    try:
+        full = _fetch_full(account, message)
+    except mailbox.MailAuthError as error:
+        return jsonify(ok=False, error=str(error), auth_failed=True), 200
+    except mailbox.MailError as error:
+        return jsonify(ok=False, error=str(error)), 502
+
+    to_addr = parseaddr(full.get("reply_to") or full.get("sender") or "")[1]
+    if not to_addr:
+        return jsonify(ok=False, error="Не нашёл адрес получателя"), 400
+
+    subject = full.get("subject") or message.subject or ""
+    if not subject.lower().startswith("re:"):
+        subject = "Re: " + subject
+
+    try:
+        mailbox.send_reply(
+            account.email, account.email_password,
+            to=to_addr, subject=subject, body=body,
+            in_reply_to=full.get("message_id") or "",
+            references=full.get("references") or full.get("message_id") or "",
+        )
+    except mailbox.MailAuthError as error:
+        return jsonify(ok=False, error=str(error), auth_failed=True), 200
+    except mailbox.MailError as error:
+        return jsonify(ok=False, error=str(error)), 502
+
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username,
+        action="mail_reply", target=account.email,
+        details=f"to {to_addr}: {body[:120]}",
+    ))
+    db.session.commit()
+    return jsonify(
+        ok=True, to=to_addr, subject=subject,
+        left=max(0, limit - sent_today - 1),
     )
 
 

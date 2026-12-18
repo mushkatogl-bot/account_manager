@@ -4,6 +4,7 @@
     <h1 class="h4 m-0">Почта</h1>
     <div class="d-flex gap-2 flex-wrap align-items-center">
         <span class="badge bg-primary">непрочитанных: {{ unread }}</span>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('mail_views.mail_boxes') }}">Ящики</a>
         <a class="btn btn-sm btn-outline-secondary {% if not kind and not only_new %}active{% endif %}" href="{{ url_for('mail_views.mail_list') }}">Все</a>
         <a class="btn btn-sm btn-outline-success {% if kind == 'registration' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='registration') }}">Регистрация</a>
         <a class="btn btn-sm btn-outline-warning {% if kind == 'support' %}active{% endif %}" href="{{ url_for('mail_views.mail_list', kind='support') }}">ТП</a>
@@ -104,6 +105,7 @@
             </td>
             <td class="text-end">
                 <div class="d-flex flex-column gap-1 align-items-end">
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="openMail({{ m.id }})">Открыть</button>
                     {% for link in m.registration_links_list %}
                     <a class="btn btn-sm btn-outline-success" href="{{ link }}" target="_blank" rel="noopener">
                         Ссылка {{ loop.index }}{% if m.registration_links_list|length > 1 %} из {{ m.registration_links_list|length }}{% endif %}
@@ -120,6 +122,32 @@
         {% endfor %}
         </tbody>
     </table>
+</div>
+
+<div class="modal fade" id="mailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h6 class="modal-title" id="mm-subject">Письмо</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body">
+                <div class="small text-muted mb-2" id="mm-meta"></div>
+                <pre id="mm-text" class="mb-2"
+                     style="white-space:pre-wrap;word-break:break-word;font-family:inherit;max-height:42vh;overflow:auto;"></pre>
+                <div id="mm-links" class="small mb-2"></div>
+                <hr>
+                <label class="form-label small" for="mm-body">Ответ</label>
+                <textarea id="mm-body" class="form-control" rows="5"
+                          placeholder="Текст ответа..."></textarea>
+                <div class="d-flex gap-2 align-items-center mt-2">
+                    <button type="button" class="btn btn-sm btn-success" id="mm-send"
+                            onclick="sendReply()">Отправить</button>
+                    <span class="small text-muted" id="mm-hint"></span>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 
 <script>
@@ -206,6 +234,84 @@ async function checkAllMailboxes() {
     }
 }
 
+let mmId = null;
+
+async function openMail(id) {
+    mmId = id;
+    const res = await fetch(`/mail/${id}/full`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        alert(data.error || "Не удалось открыть письмо");
+        return;
+    }
+    document.getElementById("mm-subject").textContent = data.subject || "Письмо";
+    document.getElementById("mm-meta").textContent =
+        [data.sender, data.received_at].filter(Boolean).join(" · ");
+    document.getElementById("mm-text").textContent = data.text || "";
+
+    const links = document.getElementById("mm-links");
+    links.innerHTML = "";
+    const urls = (data.links || []).slice(0, 10);
+    if (urls.length) {
+        const label = document.createElement("span");
+        label.className = "text-muted me-1";
+        label.textContent = "Ссылки:";
+        links.appendChild(label);
+        for (const url of urls) {
+            const a = document.createElement("a");
+            a.href = url;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.className = "me-2";
+            a.textContent = "открыть";
+            links.appendChild(a);
+        }
+    }
+
+    document.getElementById("mm-body").value = "";
+    const hint = document.getElementById("mm-hint");
+    hint.textContent = "";
+    hint.className = "small text-muted";
+    document.getElementById("mm-send").disabled = false;
+
+    new bootstrap.Modal(document.getElementById("mailModal")).show();
+}
+
+async function sendReply() {
+    if (!mmId) return;
+    const area = document.getElementById("mm-body");
+    const text = (area.value || "").trim();
+    const hint = document.getElementById("mm-hint");
+    if (!text) {
+        hint.textContent = "Сначала напишите текст ответа.";
+        area.focus();
+        return;
+    }
+    if (!confirm("Отправить ответ отправителю этого письма?")) return;
+
+    const button = document.getElementById("mm-send");
+    button.disabled = true;
+    hint.textContent = "Отправляю…";
+    try {
+        const res = await fetch(`/mail/${mmId}/reply`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({text}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            hint.textContent = data.error || "Не удалось отправить";
+            button.disabled = false;
+            return;
+        }
+        hint.textContent = `Отправлено на ${data.to}. Осталось сегодня: ${data.left}.`;
+        area.value = "";
+    } catch (e) {
+        hint.textContent = "Сеть недоступна, попробуйте ещё раз";
+        button.disabled = false;
+    }
+}
+
 async function markRead(id) {
     const res = await fetch(`/mail/${id}/read`, {method: "POST"});
     if (res.ok) location.reload();
@@ -220,6 +326,8 @@ async function testBot() {
     }
     alert(`Сообщение отправлено${data.bot ? " через @" + data.bot : ""}.` +
         (data.separate ? "" : "\n\nВнимание: используется основной бот витрины."));
+}
+
 async function testChannel() {
     const res = await fetch("/mail/test-notify?target=channel", {method: "POST"});
     const data = await res.json().catch(() => ({}));

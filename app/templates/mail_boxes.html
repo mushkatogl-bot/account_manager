@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+    <div class="d-flex align-items-center gap-2">
+        <h1 class="h4 m-0">Почта</h1>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('mail_views.mail_list') }}">Письма</a>
+        <span class="btn btn-sm btn-primary disabled">Ящики</span>
+    </div>
+    <div class="d-flex gap-2 flex-wrap align-items-center">
+        <span class="badge bg-secondary">ящиков: {{ rows|length }}</span>
+        {% if error_count %}
+        <a class="badge bg-danger text-decoration-none"
+           href="{{ url_for('mail_views.mail_boxes', problem='error', q=q, user_filter=user_filter) }}">
+            с ошибкой входа: {{ error_count }}
+        </a>
+        {% endif %}
+    </div>
+</div>
+
+<form class="row g-2 align-items-end mb-3" method="get">
+    <div class="col-md-4">
+        <input type="text" name="q" value="{{ q }}" class="form-control"
+               placeholder="Поиск по части почты...">
+    </div>
+    <div class="col-md-3">
+        <select name="problem" class="form-select" onchange="this.form.submit()">
+            <option value="" {% if not problem %}selected{% endif %}>Все ящики</option>
+            <option value="error" {% if problem == 'error' %}selected{% endif %}>С ошибкой входа</option>
+            <option value="nopass" {% if problem == 'nopass' %}selected{% endif %}>Без пароля</option>
+            <option value="never" {% if problem == 'never' %}selected{% endif %}>Не проверялись</option>
+        </select>
+    </div>
+    <div class="col-md-3">
+        <select name="sort" class="form-select" onchange="this.form.submit()">
+            <option value="" {% if not sort %}selected{% endif %}>Сначала новые (регистрация)</option>
+            <option value="old" {% if sort == 'old' %}selected{% endif %}>Сначала старые (регистрация)</option>
+            <option value="error" {% if sort == 'error' %}selected{% endif %}>По дате ошибки</option>
+            <option value="email" {% if sort == 'email' %}selected{% endif %}>По почте</option>
+        </select>
+    </div>
+    {% if is_admin %}
+    <div class="col-md-2">
+        <select name="user_filter" class="form-select" onchange="this.form.submit()">
+            <option value="mine" {% if user_filter == 'mine' %}selected{% endif %}>Мои ящики</option>
+            <option value="all" {% if user_filter == 'all' %}selected{% endif %}>Все пользователи</option>
+            {% for u in users_for_filter %}
+            <option value="{{ u.id }}" {% if user_filter == u.id|string %}selected{% endif %}>{{ u.username }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% endif %}
+    <div class="col-auto">
+        <button class="btn btn-primary">Найти</button>
+    </div>
+</form>
+
+<div class="d-flex gap-2 flex-wrap align-items-center mb-2">
+    <button type="button" class="btn btn-sm btn-outline-success" onclick="checkSelected()" id="check-selected">
+        Проверить выделенные
+    </button>
+    <span class="small text-muted" id="check-hint"></span>
+    <span class="small text-muted ms-auto" id="check-progress"></span>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+        <tr>
+            <th style="width:32px;">
+                <input class="form-check-input" type="checkbox" id="check-all"
+                       aria-label="Выбрать все" onchange="toggleAll(this.checked)">
+            </th>
+            <th>Почта</th>
+            {% if is_admin %}<th style="width:110px;">Владелец</th>{% endif %}
+            <th style="width:110px;">Дата реги</th>
+            <th style="width:130px;">Статус</th>
+            <th style="width:130px;">Проверен</th>
+            <th>Ошибка входа</th>
+            <th style="width:90px;">Новых</th>
+            <th style="width:170px;"></th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for a in rows %}
+        <tr data-acc-id="{{ a.id }}" data-email="{{ a.email }}">
+            <td>
+                <input class="form-check-input box-check" type="checkbox" value="{{ a.id }}"
+                       aria-label="Выбрать {{ a.email }}" onchange="updateCount()">
+            </td>
+            <td class="small">
+                <span class="fw-semibold">{{ a.email }}</span>
+                {% if not a.email_password %}
+                <span class="badge bg-danger">нет пароля</span>
+                {% endif %}
+            </td>
+            {% if is_admin %}<td class="small text-muted">{{ a.creator_username or '—' }}</td>{% endif %}
+            <td class="small">{{ a.reg_date.strftime('%d.%m.%Y') if a.reg_date else '—' }}</td>
+            <td class="small">{{ a.status }}</td>
+            <td class="small text-muted cell-checked">
+                {{ a.mail_checked_at.strftime('%d.%m %H:%M') if a.mail_checked_at else '—' }}
+            </td>
+            <td class="small cell-error">
+                {% if a.mail_error %}
+                <span class="text-danger" title="{{ a.mail_error }}">{{ a.mail_error|truncate(70) }}</span>
+                {% else %}—{% endif %}
+            </td>
+            <td class="cell-unread">
+                {% if unread.get(a.id) %}<span class="badge bg-primary">{{ unread[a.id] }}</span>{% else %}—{% endif %}
+            </td>
+            <td class="text-end">
+                <div class="d-flex gap-1 justify-content-end">
+                    <button type="button" class="btn btn-sm btn-outline-success"
+                            onclick="checkOne(this, {{ a.id }})">Проверить</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger"
+                            onclick="wipeBox({{ a.id }}, '{{ a.email|e }}')">Очистить</button>
+                </div>
+            </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="{{ 9 if is_admin else 8 }}" class="text-center text-muted py-4">
+            Ящиков не найдено.
+        </td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<script>
+const CHECK_CHUNK = 3;
+let checking = false;
+
+function boxes() {
+    return [...document.querySelectorAll(".box-check")];
+}
+
+function selectedIds() {
+    return boxes().filter(b => b.checked).map(b => Number(b.value));
+}
+
+function updateCount() {
+    const n = selectedIds().length;
+    const btn = document.getElementById("check-selected");
+    if (btn) btn.textContent = n ? `Проверить выделенные (${n})` : "Проверить выделенные";
+}
+
+function toggleAll(on) {
+    boxes().forEach(b => { b.checked = on; });
+    updateCount();
+}
+
+function rowOf(id) {
+    return document.querySelector(`tr[data-acc-id="${id}"]`);
+}
+
+function updateRow(item) {
+    const row = rowOf(item.id);
+    if (!row) return;
+    const errorCell = row.querySelector(".cell-error");
+    const checkedCell = row.querySelector(".cell-checked");
+    if (item.ok) {
+        if (errorCell) errorCell.innerHTML = "—";
+        if (checkedCell) checkedCell.textContent = "только что";
+    } else {
+        const text = item.message || "нет входа";
+        if (errorCell) {
+            errorCell.innerHTML = `<span class="text-danger" title="${escapeHtml(text)}">${escapeHtml(text).slice(0, 70)}</span>`;
+        }
+        if (checkedCell) checkedCell.textContent = item.temporary ? "лимит" : "только что";
+    }
+}
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, ch => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[ch]));
+}
+
+async function checkIds(ids) {
+    let ok = 0, bad = 0;
+    const progress = document.getElementById("check-progress");
+    for (let i = 0; i < ids.length; i += CHECK_CHUNK) {
+        const part = ids.slice(i, i + CHECK_CHUNK);
+        if (progress) progress.textContent = `проверено ${i} из ${ids.length}...`;
+        let data = {};
+        try {
+            const res = await fetch("/mail/boxes/check", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({ids: part}),
+            });
+            data = await res.json();
+        } catch (e) {
+            data = {ok: false, error: "Сеть недоступна"};
+        }
+        if (!data.ok) {
+            alert(data.error || "Не удалось проверить");
+            return;
+        }
+        for (const item of data.checked || []) {
+            if (item.ok) ok++; else bad++;
+            updateRow(item);
+        }
+        if (data.stopped === "limit") {
+            if (progress) progress.textContent =
+                `остановлено: проверено ${i + part.length} из ${ids.length}`;
+            alert(data.message || "GMX включил лимит. Подождите 15–20 минут.");
+            return;
+        }
+    }
+    if (progress) progress.textContent = `готово: работает ${ok}, не пускает ${bad}`;
+}
+
+async function checkSelected() {
+    if (checking) return;
+    const ids = selectedIds();
+    if (!ids.length) {
+        alert("Поставьте галочки у нужных ящиков.");
+        return;
+    }
+    if (!confirm(`Проверить ${ids.length} ящиков? Запросы пойдут с паузами.`)) return;
+    checking = true;
+    const btn = document.getElementById("check-selected");
+    if (btn) btn.disabled = true;
+    const hint = document.getElementById("check-hint");
+    if (hint) hint.textContent = "идёт проверка, не закрывайте страницу";
+    try {
+        await checkIds(ids);
+    } finally {
+        checking = false;
+        if (btn) btn.disabled = false;
+        if (hint) hint.textContent = "";
+    }
+}
+
+async function checkOne(button, id) {
+    if (checking) return;
+    checking = true;
+    button.disabled = true;
+    try {
+        await checkIds([id]);
+    } finally {
+        checking = false;
+        button.disabled = false;
+    }
+}
+
+async function wipeBox(id, email) {
+    if (!confirm(
+        `Удалить ВСЕ письма из ${email}?\n\n` +
+        "Будут удалены «Входящие» и «Отправленные» в ящике и их копии на сайте.\n" +
+        "Это действие нельзя отменить."
+    )) return;
+
+    const res = await fetch(`/account/${id}/mail/wipe`, {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        alert(data.error || "Не удалось очистить ящик");
+        return;
+    }
+    const row = rowOf(id);
+    if (row) {
+        const unread = row.querySelector(".cell-unread");
+        const errorCell = row.querySelector(".cell-error");
+        const checkedCell = row.querySelector(".cell-checked");
+        if (unread) unread.innerHTML = "—";
+        if (errorCell) errorCell.innerHTML = "—";
+        if (checkedCell) checkedCell.textContent = "—";
+    }
+    const removed = data.removed || {};
+    const parts = Object.entries(removed).map(([k, v]) => `${k}: ${v}`).join(", ");
+    alert(`Готово. Удалено писем: ${parts || "0"}. Локальных копий: ${data.deleted_local || 0}.`);
+}
+
+updateCount();
+</script>
+{% endblock %}

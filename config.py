@@ -87,6 +87,11 @@ class Config:
     # частые входы подряд и начинает отбивать таймаутом.
     MAIL_CHECK_DELAY = float(os.environ.get("MAIL_CHECK_DELAY", "2.5"))
 
+    # Ответы с сайта: редко и с жёстким дневным лимитом на пользователя.
+    MAIL_REPLY_MAX_PER_DAY = int(os.environ.get("MAIL_REPLY_MAX_PER_DAY", "2"))
+    # Сколько ящиков проверять за один запрос массовой проверки.
+    MAIL_CHECK_CHUNK = int(os.environ.get("MAIL_CHECK_CHUNK", "3"))
+
     # Стирание входящих и отправленных у проданного аккаунта: разово, через
     # N минут после оплаты. Ошибки входа повторяем с паузой, но не бесконечно.
     MAIL_WIPE_DELAY_MINUTES = int(os.environ.get("MAIL_WIPE_DELAY_MINUTES", "2"))

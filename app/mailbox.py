@@ -14,9 +14,12 @@ import html as html_lib
 import imaplib
 import json
 import re
+import smtplib
+import ssl
 from datetime import datetime
 from email.header import decode_header, make_header
-from email.utils import parsedate_to_datetime
+from email.message import EmailMessage
+from email.utils import formatdate, parsedate_to_datetime
 
 # Сколько писем забирать при первом знакомстве с ящиком (чтобы не тянуть
 # всю историю, но понять контекст).
@@ -29,6 +32,16 @@ HOSTS = {
     "gmx.ch": "imap.gmx.net",
     "web.de": "imap.web.de",
 }
+
+# SMTP для ответов с сайта. Порт 587 + STARTTLS поддерживают оба сервиса.
+SMTP_HOSTS = {
+    "gmx.de": "smtp.gmx.net",
+    "gmx.net": "smtp.gmx.net",
+    "gmx.at": "smtp.gmx.net",
+    "gmx.ch": "smtp.gmx.net",
+    "web.de": "smtp.web.de",
+}
+SMTP_PORT = 587
 
 _LINK_RE = re.compile(r"https?://[^\s<>\"')]+", re.IGNORECASE)
 _HREF_RE = re.compile(r"""href=["']([^"']+)["']""", re.IGNORECASE)
@@ -768,6 +781,122 @@ def wipe_inbox_and_sent(address, password):
             imap.logout()
         except Exception:  # noqa: BLE001
             pass
+
+
+def fetch_message(address, password, uid):
+    """Полное письмо по UID: заголовки, текст и ссылки.
+
+    В базе хранится только сниппет, а полный текст тянем из ящика по
+    требованию — так не держим в базе все письма.
+    """
+    host = host_for(address)
+    if not host:
+        raise MailError("Не удалось определить почтовый сервер для этого адреса")
+
+    try:
+        imap = imaplib.IMAP4_SSL(host, 993, timeout=25)
+    except Exception as error:  # noqa: BLE001
+        raise MailError(f"{host} недоступен: {error}") from error
+
+    try:
+        try:
+            imap.login(address, password)
+        except imaplib.IMAP4.error as error:
+            text = str(error)
+            low = text.lower()
+            if "too many" in low or "limit" in low or "block" in low:
+                raise MailAuthError(
+                    f"GMX ограничил вход в {address}: {text}"
+                ) from error
+            raise MailAuthError(f"Неверный пароль почты для {address}") from error
+
+        status, _ = imap.select("INBOX", readonly=True)
+        if status != "OK":
+            raise MailError(f"Не удалось открыть INBOX у {address}")
+
+        status, data = imap.uid("FETCH", str(int(uid)), "(BODY.PEEK[])")
+        raw = None
+        for item in data or []:
+            if isinstance(item, tuple) and len(item) > 1:
+                raw = item[1]
+                break
+        if not raw:
+            raise MailError("Письмо уже удалено из ящика или недоступно")
+
+        message = email.message_from_bytes(raw)
+        sender = _decode(message.get("From"))
+        subject = _decode(message.get("Subject"))
+        date_header = message.get("Date")
+        received = None
+        if date_header:
+            try:
+                received = parsedate_to_datetime(date_header)
+                if received.tzinfo is not None:
+                    received = received.astimezone().replace(tzinfo=None)
+            except (TypeError, ValueError):
+                received = None
+
+        plain, html = _text_and_html(message)
+        text = plain.strip() or _strip_html(html)
+        links = _links_in(text)
+        if html:
+            for href in _HREF_RE.findall(html):
+                href = href.strip()
+                if not href.lower().startswith(("http://", "https://")):
+                    continue
+                if href.lower() not in {item.lower() for item in links}:
+                    links.append(href)
+
+        return {
+            "uid": int(uid),
+            "sender": sender,
+            "reply_to": _decode(message.get("Reply-To")) or sender,
+            "message_id": (message.get("Message-ID") or "").strip(),
+            "references": (message.get("References") or "").strip(),
+            "subject": subject,
+            "received_at": received,
+            "text": text,
+            "html": html,
+            "links": links,
+        }
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def send_reply(address, password, *, to, subject, body,
+               in_reply_to="", references=""):
+    """Отправляет ответ через SMTP ящика (GMX/WEB.DE)."""
+    host = SMTP_HOSTS.get((address or "").rsplit("@", 1)[-1].lower())
+    if not host:
+        raise MailError(f"Не знаю SMTP для {address}")
+
+    message = EmailMessage()
+    message["From"] = address
+    message["To"] = to
+    message["Subject"] = subject
+    message["Date"] = formatdate(localtime=True)
+    if in_reply_to:
+        message["In-Reply-To"] = in_reply_to
+    if references:
+        message["References"] = references
+    message.set_content(body)
+
+    try:
+        with smtplib.SMTP(host, SMTP_PORT, timeout=25) as smtp:
+            smtp.ehlo()
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+            smtp.login(address, password)
+            smtp.send_message(message)
+    except smtplib.SMTPAuthenticationError as error:
+        raise MailAuthError(
+            f"SMTP не принял пароль почты для {address}"
+        ) from error
+    except (smtplib.SMTPException, OSError) as error:
+        raise MailError(f"Не удалось отправить через {host}: {error}") from error
 
 
 def check_login(address, password):
