@@ -190,6 +190,29 @@ def account_shop_listing(acc_id):
     enable = request.form.get('enabled') == '1'
     if enable and account.sold:
         return {'error': 'already_sold'}, 409
+
+    # В каталог — только со свежими куками: иначе покупатель получит старые.
+    if enable:
+        from app import adspower, adspower_profiles
+
+        if adspower.configured(account.created_by):
+            try:
+                adspower_profiles.pull_cookies(account)
+            except adspower.ProfileNotFound:
+                return {
+                    'error': 'В AdsPower нет профиля с именем этой почты. '
+                             'Создайте профиль или выгрузите куки вручную.',
+                }, 404
+            except adspower.AdsPowerError as error:
+                return {
+                    'error': f'Не удалось выгрузить свежие куки: {error}',
+                }, 502
+            except Exception as error:  # noqa: BLE001 — не включаем без куки
+                current_app.logger.exception(
+                    'shop listing: не удалось выгрузить куки %s', account.email
+                )
+                return {'error': f'Не удалось выгрузить куки: {error}'}, 502
+
     account.for_sale = enable
     db.session.add(Log(
         user_id=current_user.id, username=current_user.username, action='edit_account',

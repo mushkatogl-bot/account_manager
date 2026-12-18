@@ -10,7 +10,12 @@
             body: new URLSearchParams(data),
             redirect: 'error',
         });
-        if (!response.ok) throw new Error(response.status);
+        let payload = {};
+        try { payload = await response.json(); } catch (e) { payload = {}; }
+        if (!response.ok) {
+            throw new Error(payload.error || `HTTP ${response.status}`);
+        }
+        return payload;
     }
 
     // Чекбокс «показывать в боте» — отдельный признак, статус не трогает.
@@ -21,9 +26,9 @@
             box.disabled = true;
             try {
                 await post(box.dataset.listingUrl, {enabled: checked ? '1' : '0'});
-            } catch {
+            } catch (error) {
                 box.checked = !checked;
-                alert('Не удалось обновить витрину. Обнови страницу и попробуй снова.');
+                alert(error.message || 'Не удалось обновить витрину. Обнови страницу и попробуй снова.');
             } finally {
                 box.disabled = false;
             }
@@ -40,9 +45,9 @@
             try {
                 await post(button.dataset.soldUrl, {price: price.trim()});
                 window.location.reload();
-            } catch {
+            } catch (error) {
                 button.disabled = false;
-                alert('Не удалось отметить продажу. Обнови страницу и попробуй снова.');
+                alert(error.message || 'Не удалось отметить продажу. Обнови страницу и попробуй снова.');
             }
         });
     }
