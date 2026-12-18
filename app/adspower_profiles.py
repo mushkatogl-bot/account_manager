@@ -412,6 +412,80 @@ def link_account(account):
     return profile
 
 
+def forget_profile(account, *, actor=None):
+    """Забывает профиль: его удалили руками в AdsPower.
+
+    Аккаунт перестаёт считать себя «на ПК», кнопка «Создать профиль» снова
+    становится доступна. Куки и снапшот не трогаем.
+    """
+    old_id = account.adspower_profile_id
+    account.adspower_profile_id = None
+    account.is_on_pc = False
+    account.adspower_deleted_at = datetime.utcnow()
+    _log("adspower_profile_forgotten", account,
+         f"профиль {old_id} удалён в Ads Browser, запись очищена")
+    db.session.commit()
+    return old_id
+
+
+def reconcile_profiles(owner_id=None):
+    """Сверяет записи сайта с реальным списком профилей AdsPower.
+
+    Для каждого аккаунта с profile_id:
+      * профиль жив — ничего не делаем;
+      * id сменился (пересоздали руками) — привязываем новый;
+      * профиля нет — забываем, чтобы можно было создать заново.
+
+    ``owner_id`` — ограничить аккаунтами одного владельца.
+    Возвращает (обновлено id, забыто, проверено).
+    """
+    query = Account.query.filter(Account.adspower_profile_id.isnot(None))
+    if owner_id is not None:
+        query = query.filter(Account.created_by == owner_id)
+    accounts = query.all()
+
+    by_owner = {}
+    for account in accounts:
+        by_owner.setdefault(_owner(account), []).append(account)
+
+    relinked, forgotten, checked = 0, 0, 0
+    for owner_id, owner_accounts in by_owner.items():
+        if not adspower.configured(owner_id):
+            continue
+        try:
+            profiles = adspower.list_profiles(owner_id)
+        except adspower.AdsPowerError:
+            # Ads недоступен: лучше оставить записи как есть, чем потерять их.
+            continue
+
+        live_ids = {str(p.get("profile_id") or "").strip() for p in profiles}
+        by_name = {}
+        for profile in profiles:
+            name = str(profile.get("name") or "").strip().casefold()
+            if name:
+                by_name.setdefault(name, []).append(profile)
+
+        for account in owner_accounts:
+            checked += 1
+            pid = str(account.adspower_profile_id or "").strip()
+            if pid in live_ids:
+                continue
+
+            matches = by_name.get((account.email or "").strip().casefold(), [])
+            if len(matches) == 1:
+                _apply_link(account, matches[0])
+                _log("adspower_profile_relinked", account,
+                     f"профиль {pid} заменён на {account.adspower_profile_id}")
+                relinked += 1
+            elif not matches:
+                forget_profile(account)
+                forgotten += 1
+            # Несколько профилей с одним именем — не угадываем, оставим как есть.
+        db.session.commit()
+
+    return relinked, forgotten, checked
+
+
 def sync_links(owner_id=None):
     """Связывает аккаунты без профиля с профилями AdsPower по email.
 

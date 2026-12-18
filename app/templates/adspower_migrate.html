@@ -18,6 +18,7 @@
     <span class="text-muted small" id="migrate-status"></span>
     <div class="ms-auto d-flex gap-2">
         <button type="button" class="btn btn-sm btn-outline-primary" onclick="syncAds()">Синхронизировать с Ads</button>
+        <button type="button" class="btn btn-sm btn-outline-dark" onclick="reconcileAds()">Сверить: удалить мёртвые id</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(true)">Выбрать все</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(false)">Снять все</button>
         <button type="button" class="btn btn-sm btn-danger" onclick="runMigrate()">Собрать и удалить выбранные</button>
@@ -45,7 +46,13 @@
                 {{ row.account.email }}
                 {% if row.account.is_on_pc %}<span class="badge bg-info text-dark">на ПК</span>{% endif %}
             </td>
-            <td><code class="small">{{ row.profile_id or '—' }}</code></td>
+            <td><code class="small">{{ row.profile_id or '—' }}</code>
+                {% if row.profile_id and not row.found %}
+                <button type="button" class="btn btn-sm btn-outline-dark py-0 px-1 ms-1"
+                        onclick="forgetProfile({{ row.account.id }}, '{{ row.profile_id }}')"
+                        title="Профиля нет в Ads Browser — забыть его на сайте">забыть</button>
+                {% endif %}
+            </td>
             <td>{% if row.found %}<span class="text-success">да</span>{% else %}<span class="text-danger">нет</span>{% endif %}</td>
             <td class="small">
                 {% if row.proxy_host %}{{ row.proxy_host }}:{{ row.proxy_port }}{% else %}—{% endif %}
@@ -71,6 +78,33 @@ async function syncAds() {
         text += `\nНеоднозначных (несколько профилей с одним email): ${data.ambiguous.length}`;
     }
     alert(text);
+    location.reload();
+}
+
+
+async function reconcileAds() {
+    if (!confirm("Сверить записи с Ads Browser?\n\n" +
+                 "Сайт проверит каждый сохранённый профиль: если его удалили — запись снимется " +
+                 "(кнопка «Создать профиль» станет доступна), если id сменился — привяжется новый.")) return;
+    const status = document.getElementById("migrate-status");
+    status.textContent = "Сверяю…";
+    const res = await fetch("/adspower/reconcile", {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        status.textContent = data.error || "Не удалось сверить";
+        return;
+    }
+    alert(`Проверено: ${data.checked}\nПривязано заново: ${data.relinked}\nЗабыто: ${data.forgotten}`);
+    location.reload();
+}
+
+
+async function forgetProfile(id, profileId) {
+    if (!confirm(`Забыть профиль ${profileId} у этого аккаунта?\n\n` +
+                 "Куки и снапшот останутся, станет доступна кнопка «Создать профиль».")) return;
+    const res = await fetch(`/account/${id}/adspower/forget`, {method: "POST"});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось"); return; }
     location.reload();
 }
 

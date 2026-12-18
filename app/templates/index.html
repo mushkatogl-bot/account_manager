@@ -656,6 +656,11 @@
                         title="Вернуть в аккаунт cookies, сохранённые в снапшоте">
                   {{ account_icon('cookie') }} Куки из снапшота
                 </button>
+                <button type="button" class="btn btn-sm btn-outline-danger d-none" id="e_ads_forget"
+                        onclick="adsForget()"
+                        title="Профиль удалён прямо в Ads Browser: забыть его на сайте и дать создать заново">
+                  {{ account_icon('trash') }} Забыть профиль
+                </button>
               </div>
               <div class="form-text" id="e_ads_hint"></div>
             </div>
@@ -1411,12 +1416,19 @@ function renderAdsProfile(data) {
 
     const parts = [];
     if (data.profile_id) {
-        state.className = "badge bg-success";
-        state.textContent = "создан";
-        parts.push(`ID: ${data.profile_id}`);
-        if (data.proxy && data.proxy.address) parts.push(`прокси: ${data.proxy.address}`);
-        if (data.created_at) parts.push(`от ${data.created_at}`);
-        if (data.cookies_at) parts.push(`куки от ${data.cookies_at}`);
+        if (data.profile_missing) {
+            state.className = "badge bg-warning text-dark";
+            state.textContent = "нет в Ads";
+            parts.push(`профиль ${data.profile_id} удалён в Ads Browser`);
+            parts.push("нажми «Забыть профиль», затем «Создать профиль»");
+        } else {
+            state.className = "badge bg-success";
+            state.textContent = "создан";
+            parts.push(`ID: ${data.profile_id}`);
+        }
+        if (!data.profile_missing && data.proxy && data.proxy.address) parts.push(`прокси: ${data.proxy.address}`);
+        if (!data.profile_missing && data.created_at) parts.push(`от ${data.created_at}`);
+        if (!data.profile_missing && data.cookies_at) parts.push(`куки от ${data.cookies_at}`);
     } else if (data.deleted_at) {
         state.className = "badge bg-warning text-dark";
         state.textContent = "удалён";
@@ -1447,9 +1459,14 @@ function renderAdsProfile(data) {
     }
 
     btnCreate.classList.toggle("d-none", !!data.profile_id);
-    btnPull.classList.toggle("d-none", !data.profile_id);
-    btnDelete.classList.toggle("d-none", !data.profile_id);
+    btnPull.classList.toggle("d-none", !data.profile_id || data.profile_missing);
+    btnDelete.classList.toggle("d-none", !data.profile_id || data.profile_missing);
     btnRecreate.classList.toggle("d-none", !data.can_recreate);
+
+    // Профиль удалили прямо в Ads Browser — даём забыть его и создать заново.
+    const btnForget = document.getElementById("e_ads_forget");
+    if (btnForget) btnForget.classList.toggle("d-none", !data.profile_missing);
+    if (btnCreate && data.profile_missing) btnCreate.classList.remove("d-none");
 
     const btnSnapshotCookies = document.getElementById("e_ads_cookies_snapshot");
     if (btnSnapshotCookies) {
@@ -1496,12 +1513,24 @@ async function adsCreate() {
     const id = document.getElementById("editForm").dataset.accId;
     if (!id) return;
     if (!confirm("Создать профиль в Ads Browser?\n\nПрокси возьмётся из пула, отпечаток будет новым, WebRTC выключен.")) return;
-
     const data = await adsPost(id, "create");
     if (!data) return;
     document.getElementById("e_is_on_pc").checked = true;
     await loadAdsProfile(id);
     alert(`Профиль создан: ${data.profile_id}`);
+}
+
+
+async function adsForget() {
+    const id = document.getElementById("editForm").dataset.accId;
+    if (!id) return;
+    if (!confirm("Забыть этот профиль на сайте?\n\nПрофиль уже удалён в Ads Browser. " +
+                 "Куки и снапшот останутся, станет доступна кнопка «Создать профиль».")) return;
+
+    const data = await adsPost(id, "forget");
+    if (!data) return;
+    await loadAdsProfile(id);
+    alert("Профиль забыт. Теперь можно создать заново.");
 }
 
 

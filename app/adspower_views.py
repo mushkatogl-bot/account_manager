@@ -102,10 +102,21 @@ def info(acc_id):
     snapshot = account.adspower_snapshot_data or {}
     proxy = account.proxy_record
 
+    # Профиль могли удалить руками в AdsPower: проверяем, жив ли сохранённый id.
+    profile_missing = False
+    if account.adspower_profile_id and adspower.configured(account.created_by):
+        try:
+            profile_missing = adspower.profile_by_id(
+                account.adspower_profile_id, account.created_by
+            ) is None
+        except adspower.AdsPowerError:
+            profile_missing = False  # Ads недоступен — не пугаем зря
+
     return jsonify(
         ok=True,
         configured=adspower.configured(account.created_by),
         profile_id=account.adspower_profile_id,
+        profile_missing=profile_missing,
         is_on_pc=bool(account.is_on_pc),
         created_at=_fmt(account.adspower_created_at),
         deleted_at=_fmt(account.adspower_deleted_at),
@@ -198,6 +209,26 @@ def snapshot_delete(acc_id):
         cookies=len(snapshot.get("cookies") or []),
         cookies_text=account.cookies_text or "",
         proxy=(snapshot.get("proxy") or {}).get("proxy_host") or "",
+        can_recreate=account.can_recreate_profile,
+    )
+
+
+# ============================================================
+# ЗАБЫТЬ ПРОФИЛЬ (его удалили руками в AdsPower)
+# ============================================================
+@bp.route("/account/<int:acc_id>/adspower/forget", methods=["POST"])
+@login_required
+def forget(acc_id):
+    account, error = _get_account(acc_id)
+    if error:
+        return error
+
+    old_id = adspower_profiles.forget_profile(account)
+    return jsonify(
+        ok=True,
+        forgotten=old_id or "",
+        profile_id=None,
+        is_on_pc=False,
         can_recreate=account.can_recreate_profile,
     )
 
@@ -543,6 +574,29 @@ def sync():
         ambiguous=ambiguous[:20],
         emails=linked[:20],
     )
+
+
+@bp.route("/adspower/reconcile", methods=["POST"])
+@login_required
+def reconcile():
+    """Сверяет записи сайта со списком профилей AdsPower.
+
+    Нужно, когда профили удаляют или пересоздают прямо в Ads Browser:
+    сайт забывает мёртвые id и привязывает новые, чтобы кнопка «Создать
+    профиль» снова работала.
+    """
+    owner_id = None if current_user.role == "admin" else current_user.id
+    relinked, forgotten, checked = adspower_profiles.reconcile_profiles(owner_id)
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="adspower_reconcile",
+        target="profiles",
+        details=f"проверено {checked}, привязано заново {relinked}, "
+                f"забыто {forgotten}",
+    ))
+    db.session.commit()
+    return jsonify(ok=True, relinked=relinked, forgotten=forgotten, checked=checked)
 
 
 # ============================================================
