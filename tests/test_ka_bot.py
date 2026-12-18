@@ -188,7 +188,19 @@ def test_handle_update_flow():
         }
     }, call3, "-1005674602667", owner_ids={1})
     assert "Пришли ссылку" in call3.calls[0][1]["text"]
-    print("OK: бот отвечает на ссылку, /start и закрыт для чужих")
+
+    # Пересланный из канала пост — бот показывает id канала.
+    call4 = CallLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 1},
+            "text": "пост",
+            "forward_from_chat": {"id": -100999, "type": "channel", "title": "Канал"},
+        }
+    }, call4, "-1005674602667", owner_ids={1})
+    assert "-100999" in call4.calls[0][1]["text"]
+    print("OK: бот отвечает на ссылку, /start, пересланный пост и закрыт для чужих")
 
 
 if __name__ == "__main__":

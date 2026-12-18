@@ -181,6 +181,14 @@ def handle_update(update, call, channel_id, owner_ids=None):
             "disable_web_page_preview": disable_preview,
         })
 
+    forwarded = message.get("forward_from_chat") or {}
+    if forwarded.get("type") == "channel":
+        reply(
+            f"Канал: {esc(forwarded.get('title') or '—')}\n"
+            f"ID: <code>{esc(forwarded.get('id'))}</code>"
+        )
+        return None
+
     if text.strip().startswith("/start") or text.strip().startswith("/help"):
         reply(
             "Пришли ссылку на объявление Kleinanzeigen — соберу название, цену, "
