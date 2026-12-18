@@ -918,3 +918,18 @@ class KaChannel(db.Model):
     chat_id = db.Column(db.String(64), primary_key=True)
     title = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class KaUserChannel(db.Model):
+    """Личный канал пользователя для бота @KL_toVaro4ka_bot.
+
+    Основной канал (KA_CHANNEL_ID) общий и в ответе показывается только
+    владельцу; остальным в ответе виден только их личный канал.
+    """
+
+    __tablename__ = "ka_user_channels"
+
+    owner_telegram_id = db.Column(db.String(32), primary_key=True)
+    chat_id = db.Column(db.String(64), primary_key=True)
+    title = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)

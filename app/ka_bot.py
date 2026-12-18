@@ -212,7 +212,8 @@ def _channel_list(channel_id):
     return [str(item).strip() for item in raw if str(item).strip()]
 
 
-def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=None):
+def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=None,
+                  extra_channels_provider=None, admin_id=None):
     """Обрабатывает одно обновление. Возвращает распарсенное объявление или None."""
     message = (update or {}).get("message")
     if not message:
@@ -241,8 +242,8 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         channel_chat_id = forwarded.get("id")
         suffix = ""
         if on_channel_forward:
-            added = on_channel_forward(channel_title, channel_chat_id)
-            suffix = ("\nДобавлен в список публикаций." if added
+            added = on_channel_forward(channel_title, channel_chat_id, user_id)
+            suffix = ("\nДобавлен в твои публикации." if added
                       else "\nУже в списке публикаций.")
         reply(
             f"Канал: {esc(channel_title or '—')}\n"
@@ -270,7 +271,19 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         reply(f"Не получилось: {esc(str(error))}")
         return None
 
-    channels = _channel_list(channel_id)
+    base_channels = _channel_list(channel_id)
+    extras = []
+    if extra_channels_provider:
+        try:
+            extras = [str(item).strip() for item in
+                      (extra_channels_provider(user_id) or []) if str(item).strip()]
+        except Exception:  # noqa: BLE001
+            log.exception("не удалось получить личные каналы")
+    channels = list(base_channels)
+    for extra in extras:
+        if extra not in channels:
+            channels.append(extra)
+
     posted = []
     for channel in channels:
         first_id = post_listing(call, channel, data)
@@ -280,15 +293,22 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         reply("Не удалось опубликовать в канал. Проверь, что бот админ в канале.")
         return data
 
+    # Не владельцу показываем ссылку только на его личный канал: основной
+    # канал для него «невидим».
+    show_all = admin_id is None or user_id == admin_id
+    visible = posted if show_all else [
+        (channel, msg_id) for channel, msg_id in posted if channel in extras
+    ]
+
     photos = len(data.get("images") or [])
     msg = f"✅ Опубликовано: <b>{esc(data.get('title') or '')}</b>"
     if photos:
         msg += f"\nФото: {photos}"
-    for index, (channel, first_id) in enumerate(posted, 1):
+    for index, (channel, first_id) in enumerate(visible, 1):
         link_post = _message_link(channel, first_id)
         if not link_post:
             continue
-        label = "Открыть пост" if len(posted) == 1 else f"Канал {index}"
+        label = "Открыть пост" if len(visible) == 1 else f"Канал {index}"
         msg += f'\n<a href="{link_post}">{label}</a>'
     reply(msg, disable_preview=False)
     return data
@@ -306,28 +326,39 @@ def _owner_ids(config):
     return ids
 
 
-def _db_channels():
+def _extra_channels(user_id):
+    """Личные каналы пользователя (добавленные пересылкой поста)."""
+    if not user_id:
+        return []
     try:
         from app import db
-        from app.models import KaChannel
-        rows = db.session.scalars(db.select(KaChannel).order_by(KaChannel.chat_id)).all()
-        return [str(row.chat_id).strip() for row in rows if str(row.chat_id or "").strip()]
+        from app.models import KaUserChannel
+        rows = db.session.scalars(
+            db.select(KaUserChannel).where(
+                KaUserChannel.owner_telegram_id == str(user_id)
+            ).order_by(KaUserChannel.chat_id)
+        ).all()
+        return [str(row.chat_id).strip() for row in rows
+                if str(row.chat_id or "").strip()]
     except Exception:  # noqa: BLE001
-        log.exception("не удалось прочитать каналы из базы")
+        log.exception("не удалось прочитать личные каналы")
         return []
 
 
-def _remember_channel(title, chat_id):
-    """Запоминает канал, из которого владелец переслал пост. True — новый."""
+def _remember_channel(title, chat_id, user_id):
+    """Запоминает личный канал отправителя. True — новый."""
     cid = str(chat_id or "").strip()
-    if not cid:
+    uid = str(user_id or "").strip()
+    if not cid or not uid:
         return False
     try:
         from app import db
-        from app.models import KaChannel
-        row = db.session.get(KaChannel, cid)
+        from app.models import KaUserChannel
+        row = db.session.get(KaUserChannel, (uid, cid))
         if row is None:
-            db.session.add(KaChannel(chat_id=cid, title=(title or "")[:255]))
+            db.session.add(KaUserChannel(
+                owner_telegram_id=uid, chat_id=cid, title=(title or "")[:255]
+            ))
             db.session.commit()
             return True
         if title and row.title != title:
@@ -340,7 +371,7 @@ def _remember_channel(title, chat_id):
             db.session.rollback()
         except Exception:  # noqa: BLE001
             pass
-        log.exception("не удалось запомнить канал %s", cid)
+        log.exception("не удалось запомнить канал %s для %s", cid, uid)
         return False
 
 
@@ -349,17 +380,15 @@ def run():
     from flask import current_app
 
     token = (current_app.config.get("KA_BOT_TOKEN") or "").strip()
-    env_channels = _channel_list(current_app.config.get("KA_CHANNEL_ID"))
-    channels = list(env_channels)
-    for extra in _db_channels():
-        if extra not in channels:
-            channels.append(extra)
+    base_channels = _channel_list(current_app.config.get("KA_CHANNEL_ID"))
     owner_ids = _owner_ids(current_app.config)
+    owner_raw = str(current_app.config.get("TELEGRAM_OWNER_ID") or "").strip()
+    admin_id = int(owner_raw) if owner_raw.lstrip("-").isdigit() else None
 
     if not token:
         log.error("KA_BOT_TOKEN не задан — бот Kleinanzeigen не запущен")
         return
-    if not channels:
+    if not base_channels:
         log.error("KA_CHANNEL_ID не задан — бот Kleinanzeigen не запущен")
         return
 
@@ -372,15 +401,12 @@ def run():
     else:
         log.warning("Kleinanzeigen-бот: getMe не ответил, проверь токен")
 
-    def check_channel(channel_id):
-        chat = call("getChat", {"chat_id": channel_id})
+    for channel in base_channels:
+        chat = call("getChat", {"chat_id": channel})
         if chat:
-            log.info("Канал для публикаций: %s (%s)", chat.get("title"), channel_id)
+            log.info("Общий канал для публикаций: %s (%s)", chat.get("title"), channel)
         else:
-            log.warning("Канал %s недоступен: добавь бота админом", channel_id)
-
-    for channel in channels:
-        check_channel(channel)
+            log.warning("Канал %s недоступен: добавь бота админом", channel)
 
     offset = 0
     while True:
@@ -395,11 +421,11 @@ def run():
         for update in updates:
             offset = max(offset, int(update.get("update_id") or 0) + 1)
             try:
-                handle_update(update, call, channels, owner_ids,
-                              on_channel_forward=_remember_channel)
-                for extra in _db_channels():
-                    if extra not in channels:
-                        channels.append(extra)
-                        check_channel(extra)
+                handle_update(
+                    update, call, base_channels, owner_ids,
+                    on_channel_forward=_remember_channel,
+                    extra_channels_provider=_extra_channels,
+                    admin_id=admin_id,
+                )
             except Exception:  # noqa: BLE001 — одно сообщение не должно ронять бота
                 log.exception("Ошибка обработки сообщения")

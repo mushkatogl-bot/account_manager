@@ -244,8 +244,8 @@ def test_multiple_channels_and_forward_callback():
     # Пересланный из канала пост добавляет канал в публикации.
     seen = []
 
-    def remember(title, cid):
-        seen.append((title, cid))
+    def remember(title, cid, user_id):
+        seen.append((title, cid, user_id))
         return True
 
     call2 = CallLog()
@@ -254,12 +254,64 @@ def test_multiple_channels_and_forward_callback():
             "chat": {"id": 777, "type": "private"},
             "from": {"id": 1},
             "text": "пост",
-            "forward_from_chat": {"id": -100555, "type": "channel", "title": "Товарка"},
+            "forward_from_chat": {"id": -1005555555555, "type": "channel", "title": "Товарка"},
         }
-    }, call2, ["-1001"], owner_ids={1}, on_channel_forward=remember)
-    assert seen == [("Товарка", -100555)]
+    }, call2, ["-1001111111111"], owner_ids={1}, on_channel_forward=remember)
+    assert seen == [("Товарка", -1005555555555, 1)]
     assert "Добавлен" in call2.calls[0][1]["text"]
     print("OK: пост уходит во все каналы, новый канал добавляется пересылкой")
+
+
+def test_personal_channel_routing():
+    base = ["-1009999999999"]          # общий (KL), для MAX скрыт
+    personal = ["-1005555555555"]      # личный канал
+
+    def extras(user_id):
+        if str(user_id) == "2":
+            return personal                       # канал MAX
+        if str(user_id) == "1":
+            return ["-1007777777777"]             # «наш общий» у владельца
+        return []
+
+    data = _sample(images=[], description="Ок")
+
+    # MAX: пост уходит в оба, но в ответе — только ссылка на его канал.
+    call = CallLog()
+    with mock.patch.object(ka_parser, "parse_url", return_value=data):
+        ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 2},
+                "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+            }
+        }, call, base, owner_ids={1, 2},
+            extra_channels_provider=extras, admin_id=1)
+    posted_ids = [str(p.get("chat_id")) for m, p in call.calls
+                  if m == "sendMessage"
+                  and str(p.get("chat_id")) in (base[0], personal[0])]
+    assert posted_ids == [base[0], personal[0]], posted_ids
+    replies = [p["text"] for m, p in call.calls
+               if m == "sendMessage" and p.get("chat_id") == 777]
+    final = [t for t in replies if "Опубликовано" in t][-1]
+    assert "t.me/c/5555555555/" in final, final
+    assert "t.me/c/9999999999" not in final, "MAX не должен видеть общий канал"
+
+    # Владелец: пост туда же + видит обе ссылки.
+    call2 = CallLog()
+    with mock.patch.object(ka_parser, "parse_url", return_value=data):
+        ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 1},
+                "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+            }
+        }, call2, base, owner_ids={1, 2},
+            extra_channels_provider=extras, admin_id=1)
+    replies2 = [p["text"] for m, p in call2.calls
+                if m == "sendMessage" and p.get("chat_id") == 777]
+    final2 = [t for t in replies2 if "Опубликовано" in t][-1]
+    assert "t.me/c/7777777777/" in final2 and "t.me/c/9999999999/" in final2
+    print("OK: MAX видит только свой канал, а пост уходит и в общий; владелец видит оба")
 
 
 if __name__ == "__main__":
@@ -272,4 +324,5 @@ if __name__ == "__main__":
     test_split_text()
     test_handle_update_flow()
     test_multiple_channels_and_forward_callback()
+    test_personal_channel_routing()
     print("Все тесты бота Kleinanzeigen прошли")
