@@ -61,22 +61,23 @@ def esc(value):
 
 
 def build_caption(data):
-    """Название, цена, дата и ID продавца в HTML."""
+    """Название, цена, дата и ID продавца в HTML (с эмодзи)."""
     parts = []
     title = (data.get("title") or "").strip()
     if title:
-        parts.append(f"<b>{esc(title)}</b>")
+        parts.append(f"🪧<b>{esc(title)}</b>")
     price = (data.get("price") or "").strip()
     if price:
-        parts.append(f"<b>{esc(price)}</b>")
-    meta = []
-    if data.get("date"):
-        meta.append(f"📅 {esc(data['date'])}")
-    if data.get("seller_id"):
-        meta.append(f"ID продавца: <code>{esc(data['seller_id'])}</code>")
-    if meta:
-        parts.append(" · ".join(meta))
-    return "\n".join(parts)
+        parts.append(f"💶<b>{esc(price)}</b>")
+    date = (data.get("date") or "").strip()
+    seller_id = str(data.get("seller_id") or "").strip()
+    if date and seller_id:
+        parts.append(f"📍 {esc(date)} · ID продавца: <code>{esc(seller_id)}</code>")
+    elif date:
+        parts.append(f"📍 {esc(date)}")
+    elif seller_id:
+        parts.append(f"📍 ID продавца: <code>{esc(seller_id)}</code>")
+    return "\n\n".join(parts)
 
 
 def build_quote(text, *, expandable=False):
@@ -147,7 +148,7 @@ def post_listing(call, channel_id, data):
 
     quote = build_quote(description) if description else ""
     desc_in_caption = bool(description) and (
-        _plain_len(caption) + 2 + len(description) + 40 <= 1000
+        _plain_len(caption) + 2 + len(description) <= 1020
     )
     first_caption = caption + ("\n" + quote if desc_in_caption else "")
     caption_used = False
@@ -203,7 +204,15 @@ def _message_link(channel_id, message_id):
     return f"https://t.me/c/{internal}/{message_id}"
 
 
-def handle_update(update, call, channel_id, owner_ids=None):
+def _channel_list(channel_id):
+    if isinstance(channel_id, (list, tuple, set)):
+        raw = list(channel_id)
+    else:
+        raw = str(channel_id or "").split(",")
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=None):
     """Обрабатывает одно обновление. Возвращает распарсенное объявление или None."""
     message = (update or {}).get("message")
     if not message:
@@ -222,11 +231,22 @@ def handle_update(update, call, channel_id, owner_ids=None):
             "disable_web_page_preview": disable_preview,
         })
 
+    if owner_ids and user_id not in owner_ids:
+        reply("Этот бот только для владельца канала.")
+        return None
+
     forwarded = message.get("forward_from_chat") or {}
     if forwarded.get("type") == "channel":
+        channel_title = forwarded.get("title") or ""
+        channel_chat_id = forwarded.get("id")
+        suffix = ""
+        if on_channel_forward:
+            added = on_channel_forward(channel_title, channel_chat_id)
+            suffix = ("\nДобавлен в список публикаций." if added
+                      else "\nУже в списке публикаций.")
         reply(
-            f"Канал: {esc(forwarded.get('title') or '—')}\n"
-            f"ID: <code>{esc(forwarded.get('id'))}</code>"
+            f"Канал: {esc(channel_title or '—')}\n"
+            f"ID: <code>{esc(channel_chat_id)}</code>{suffix}"
         )
         return None
 
@@ -235,10 +255,6 @@ def handle_update(update, call, channel_id, owner_ids=None):
             "Пришли ссылку на объявление Kleinanzeigen — соберу название, цену, "
             "описание и все фото и опубликую в канал."
         )
-        return None
-
-    if owner_ids and user_id not in owner_ids:
-        reply("Этот бот только для владельца канала.")
         return None
 
     link = ka_parser.extract_link(text)
@@ -254,18 +270,26 @@ def handle_update(update, call, channel_id, owner_ids=None):
         reply(f"Не получилось: {esc(str(error))}")
         return None
 
-    first_id = post_listing(call, channel_id, data)
-    if first_id is None:
+    channels = _channel_list(channel_id)
+    posted = []
+    for channel in channels:
+        first_id = post_listing(call, channel, data)
+        if first_id is not None:
+            posted.append((channel, first_id))
+    if not posted:
         reply("Не удалось опубликовать в канал. Проверь, что бот админ в канале.")
         return data
 
-    link_post = _message_link(channel_id, first_id)
     photos = len(data.get("images") or [])
     msg = f"✅ Опубликовано: <b>{esc(data.get('title') or '')}</b>"
     if photos:
         msg += f"\nФото: {photos}"
-    if link_post:
-        msg += f'\n<a href="{link_post}">Открыть пост</a>'
+    for index, (channel, first_id) in enumerate(posted, 1):
+        link_post = _message_link(channel, first_id)
+        if not link_post:
+            continue
+        label = "Открыть пост" if len(posted) == 1 else f"Канал {index}"
+        msg += f'\n<a href="{link_post}">{label}</a>'
     reply(msg, disable_preview=False)
     return data
 
@@ -282,18 +306,60 @@ def _owner_ids(config):
     return ids
 
 
+def _db_channels():
+    try:
+        from app import db
+        from app.models import KaChannel
+        rows = db.session.scalars(db.select(KaChannel).order_by(KaChannel.chat_id)).all()
+        return [str(row.chat_id).strip() for row in rows if str(row.chat_id or "").strip()]
+    except Exception:  # noqa: BLE001
+        log.exception("не удалось прочитать каналы из базы")
+        return []
+
+
+def _remember_channel(title, chat_id):
+    """Запоминает канал, из которого владелец переслал пост. True — новый."""
+    cid = str(chat_id or "").strip()
+    if not cid:
+        return False
+    try:
+        from app import db
+        from app.models import KaChannel
+        row = db.session.get(KaChannel, cid)
+        if row is None:
+            db.session.add(KaChannel(chat_id=cid, title=(title or "")[:255]))
+            db.session.commit()
+            return True
+        if title and row.title != title:
+            row.title = title[:255]
+            db.session.commit()
+        return False
+    except Exception:  # noqa: BLE001
+        try:
+            from app import db
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        log.exception("не удалось запомнить канал %s", cid)
+        return False
+
+
 def run():
     """Цикл long polling. Вызывается из ka_worker.py внутри app_context."""
     from flask import current_app
 
     token = (current_app.config.get("KA_BOT_TOKEN") or "").strip()
-    channel_id = (current_app.config.get("KA_CHANNEL_ID") or "").strip()
+    env_channels = _channel_list(current_app.config.get("KA_CHANNEL_ID"))
+    channels = list(env_channels)
+    for extra in _db_channels():
+        if extra not in channels:
+            channels.append(extra)
     owner_ids = _owner_ids(current_app.config)
 
     if not token:
         log.error("KA_BOT_TOKEN не задан — бот Kleinanzeigen не запущен")
         return
-    if not channel_id:
+    if not channels:
         log.error("KA_CHANNEL_ID не задан — бот Kleinanzeigen не запущен")
         return
 
@@ -306,11 +372,15 @@ def run():
     else:
         log.warning("Kleinanzeigen-бот: getMe не ответил, проверь токен")
 
-    chat = call("getChat", {"chat_id": channel_id})
-    if chat:
-        log.info("Канал для публикаций: %s (%s)", chat.get("title"), channel_id)
-    else:
-        log.warning("Канал %s недоступен: добавь бота админом", channel_id)
+    def check_channel(channel_id):
+        chat = call("getChat", {"chat_id": channel_id})
+        if chat:
+            log.info("Канал для публикаций: %s (%s)", chat.get("title"), channel_id)
+        else:
+            log.warning("Канал %s недоступен: добавь бота админом", channel_id)
+
+    for channel in channels:
+        check_channel(channel)
 
     offset = 0
     while True:
@@ -325,6 +395,11 @@ def run():
         for update in updates:
             offset = max(offset, int(update.get("update_id") or 0) + 1)
             try:
-                handle_update(update, call, channel_id, owner_ids)
+                handle_update(update, call, channels, owner_ids,
+                              on_channel_forward=_remember_channel)
+                for extra in _db_channels():
+                    if extra not in channels:
+                        channels.append(extra)
+                        check_channel(extra)
             except Exception:  # noqa: BLE001 — одно сообщение не должно ронять бота
                 log.exception("Ошибка обработки сообщения")

@@ -908,3 +908,13 @@ class WorkIncome(db.Model):
 
     def __repr__(self):
         return f"<WorkIncome {self.account_id}: ${self.amount}>"
+
+
+class KaChannel(db.Model):
+    """Канал для бота @KL_toVaro4ka_bot (дополнительно к KA_CHANNEL_ID)."""
+
+    __tablename__ = "ka_channels"
+
+    chat_id = db.Column(db.String(64), primary_key=True)
+    title = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)

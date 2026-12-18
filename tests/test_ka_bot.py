@@ -120,6 +120,7 @@ def test_short_description_in_caption_as_quote():
     assert payload["media"][0]["media"].startswith("attach://")
     assert set(call.files[0]) == {"photo0", "photo1"}, call.files[0]
     caption = payload["media"][0]["caption"]
+    assert "🪧" in caption and "💶" in caption and "📍" in caption
     assert "<b>Шкаф &lt;б/у&gt;</b>" in caption
     assert "<b>50 €</b>" in caption
     assert "18.12.2026" in caption and "12345" in caption
@@ -224,6 +225,43 @@ def test_handle_update_flow():
     print("OK: бот отвечает на ссылку, /start, пересланный пост и закрыт для чужих")
 
 
+def test_multiple_channels_and_forward_callback():
+    # Несколько каналов: пост уходит в каждый.
+    call = CallLog()
+    data = _sample(images=[], description="Ок")
+    with mock.patch.object(ka_parser, "parse_url", return_value=data):
+        ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 1},
+                "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+            }
+        }, call, ["-1001", "-1002"], owner_ids={1})
+    channel_msgs = [p for m, p in call.calls
+                    if m == "sendMessage" and str(p.get("chat_id")) in ("-1001", "-1002")]
+    assert len(channel_msgs) == 2, len(channel_msgs)
+
+    # Пересланный из канала пост добавляет канал в публикации.
+    seen = []
+
+    def remember(title, cid):
+        seen.append((title, cid))
+        return True
+
+    call2 = CallLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 1},
+            "text": "пост",
+            "forward_from_chat": {"id": -100555, "type": "channel", "title": "Товарка"},
+        }
+    }, call2, ["-1001"], owner_ids={1}, on_channel_forward=remember)
+    assert seen == [("Товарка", -100555)]
+    assert "Добавлен" in call2.calls[0][1]["text"]
+    print("OK: пост уходит во все каналы, новый канал добавляется пересылкой")
+
+
 if __name__ == "__main__":
     test_parse_html()
     test_extract_link()
@@ -233,4 +271,5 @@ if __name__ == "__main__":
     test_broken_photos_fall_back_to_text()
     test_split_text()
     test_handle_update_flow()
+    test_multiple_channels_and_forward_callback()
     print("Все тесты бота Kleinanzeigen прошли")
