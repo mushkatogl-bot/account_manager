@@ -409,13 +409,38 @@ def index():
     if tab == "sold" and sort_by == "reg_date":
         sort_by = "sold_date"
     if sort_by == "status":
-        query = query.order_by(Account.status.asc())
+        query = query.order_by(
+            Account.status.asc(),
+            Account.reg_date.desc(),
+            Account.created_at.is_(None).asc(),
+            Account.created_at.desc(),
+            Account.id.desc(),
+        )
     elif sort_by == "email":
-        query = query.order_by(Account.email.asc())
+        query = query.order_by(
+            Account.email.asc(),
+            Account.reg_date.desc(),
+            Account.created_at.is_(None).asc(),
+            Account.created_at.desc(),
+            Account.id.desc(),
+        )
     elif sort_by == "sold_date":
-        query = query.order_by(Account.sold_date.desc().nullslast(), Account.reg_date.desc())
+        query = query.order_by(
+            Account.sold_date.desc().nullslast(),
+            Account.reg_date.desc(),
+            Account.created_at.is_(None).asc(),
+            Account.created_at.desc(),
+            Account.id.desc(),
+        )
     else:
-        query = query.order_by(Account.reg_date.desc())
+        # Дата регистрации — главная, но при одинаковой дате порядок не должен
+        # «скакать»: выше тот, кого добавили последним.
+        query = query.order_by(
+            Account.reg_date.desc(),
+            Account.created_at.is_(None).asc(),
+            Account.created_at.desc(),
+            Account.id.desc(),
+        )
 
     query = query.options(selectinload(Account.active_from_registration), selectinload(Account.reliability_badge))
     if tab == 'work':
