@@ -752,6 +752,68 @@ def test_proxy_search_finds_by_account():
     print("OK: поиск по почте находит прокси, видна метка сессии")
 
 
+def test_proxy_bulk_delete():
+    """Галочками и весь пул: занятые не удаляются, чужие не трогаются."""
+    from werkzeug.security import generate_password_hash
+
+    with app.app_context():
+        Proxy.query.delete()
+        stranger = User(
+            username="proxy_stranger", password_hash=generate_password_hash("p"),
+            role="user", ads_enabled=True,
+        )
+        db.session.add(stranger)
+        db.session.commit()
+
+        account = _add_account("busy-owner@test.de")
+        free1 = _add_proxy(host="1.1.1.1", port="1", user="f1", password="p1")
+        free2 = _add_proxy(host="1.1.1.2", port="1", user="f2", password="p2")
+        dead = _add_proxy(host="1.1.1.3", port="1", user="f3", password="p3")
+        dead.status = "dead"
+        busy = _add_proxy(host="1.1.1.4", port="1", user="f4", password="p4")
+        busy.status = "busy"
+        busy.account_id = account.id
+        foreign = _add_proxy(host="1.1.1.5", port="1", user="f5", password="p5")
+        foreign.owner_id = stranger.id
+        db.session.commit()
+        admin_id = _admin().id
+        free1_id, free2_id, dead_id, busy_id, foreign_id = (
+            free1.id, free2.id, dead.id, busy.id, foreign.id
+        )
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["_user_id"] = str(admin_id)
+        session["_fresh"] = True
+
+    # Выбранные галочками.
+    r = client.post("/proxies/delete", json={"ids": [free1_id]})
+    assert r.status_code == 200 and r.get_json()["removed"] == 1
+
+    # Занятая пропускается, чужая не удаляется даже если подставить id.
+    r = client.post("/proxies/delete", json={"ids": [busy_id, foreign_id]})
+    assert r.get_json()["removed"] == 0, r.get_json()
+
+    # Весь пул: уходит всё, кроме занятой; чужая остаётся.
+    r = client.post("/proxies/delete", json={"all": "1"})
+    data = r.get_json()
+    assert data["removed"] == 2, data          # free2 + dead
+    assert data["skipped"] == 1, data          # busy
+    with app.app_context():
+        assert db.session.get(Proxy, free2_id) is None
+        assert db.session.get(Proxy, dead_id) is None
+        assert db.session.get(Proxy, busy_id) is not None
+        assert db.session.get(Proxy, foreign_id) is not None
+
+    # Пустой выбор — ошибка, а не «удалить всё».
+    r = client.post("/proxies/delete", json={"ids": []})
+    assert r.status_code == 400
+
+    page = client.get("/proxies").data.decode("utf-8", "replace")
+    assert 'id="proxy-all"' in page and 'onclick="deleteAll()"' in page
+    print("OK: прокси удаляются галочками и целиком, занятые и чужие в безопасности")
+
+
 def test_group_per_user_and_missing():
     """Группа у пользователя своя; если её нет — пытаемся создать."""
     with app.app_context():
@@ -931,6 +993,7 @@ if __name__ == "__main__":
         test_replace_proxy()
         test_replace_proxy_without_free()
         test_proxy_search_finds_by_account()
+        test_proxy_bulk_delete()
         test_group_per_user_and_missing()
         test_group_created_when_missing()
         test_create_without_group_when_group_deleted()

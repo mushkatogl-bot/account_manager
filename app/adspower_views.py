@@ -541,8 +541,6 @@ def proxy_check():
 @bp.route("/proxies/<int:proxy_id>/delete", methods=["POST"])
 @login_required
 def proxy_delete(proxy_id):
-    if not _admin_only():
-        return jsonify(ok=False, error="нет доступа"), 403
     proxy = db.session.get(Proxy, proxy_id)
     if proxy is None:
         return jsonify(ok=False, error="прокси не найдена"), 404
@@ -553,6 +551,54 @@ def proxy_delete(proxy_id):
     db.session.delete(proxy)
     db.session.commit()
     return jsonify(ok=True)
+
+
+@bp.route("/proxies/delete", methods=["POST"])
+@login_required
+def proxy_delete_bulk():
+    """Массовое удаление прокси: выбранные галочками или весь свой пул.
+
+    Пул у каждого свой — админ тоже чистит свои, а не чужие: список на
+    странице показывает только свои. Занятые аккаунтами прокси не удаляем,
+    иначе профиль останется без записи; их возвращаем в «пропущено».
+    """
+    payload = request.get_json(silent=True) or request.form
+    delete_all = str(payload.get("all") or "").lower() in ("1", "true", "on")
+
+    query = Proxy.query.filter(Proxy.owner_id == current_user.id)
+    if not delete_all:
+        raw = payload.get("ids") or []
+        if isinstance(raw, str):
+            raw = raw.split(",")
+        ids = []
+        for value in raw:
+            try:
+                ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return jsonify(ok=False, error="Не выбраны прокси"), 400
+        query = query.filter(Proxy.id.in_(ids))
+
+    rows = query.all()
+    removed, skipped = 0, 0
+    for proxy in rows:
+        if proxy.status == "busy":
+            skipped += 1
+            continue
+        db.session.delete(proxy)
+        removed += 1
+
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="proxies_deleted",
+        target="pool",
+        details=f"{'весь пул' if delete_all else 'выбранные'}: "
+                f"удалено {removed}, занято аккаунтами (пропущено) {skipped}",
+    ))
+    db.session.commit()
+    return jsonify(ok=True, removed=removed, skipped=skipped)
 
 
 # ============================================================

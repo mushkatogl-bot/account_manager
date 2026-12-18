@@ -53,10 +53,22 @@ socks5://user:pass@host:port"></textarea>
     </div>
 </div>
 
+<div class="d-flex gap-2 flex-wrap align-items-center mb-2">
+    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(true)">Выбрать все на странице</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="toggleAll(false)">Снять все</button>
+    <button type="button" class="btn btn-sm btn-danger" id="delete-selected" onclick="deleteSelected()">Удалить выбранные</button>
+    <button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteAll()">Удалить весь пул</button>
+    <span class="small text-muted" id="delete-hint"></span>
+</div>
+
 <div class="table-responsive">
     <table class="table table-sm align-middle">
         <thead>
         <tr>
+            <th style="width:36px;">
+                <input class="form-check-input" type="checkbox" id="proxy-all"
+                       aria-label="Выбрать все" onchange="toggleAll(this.checked)">
+            </th>
             <th style="width:60px;">#</th>
             <th>Адрес</th>
             <th>Тип</th>
@@ -70,6 +82,15 @@ socks5://user:pass@host:port"></textarea>
         <tbody>
         {% for p in rows %}
         <tr>
+            <td>
+                {% if p.status != 'busy' %}
+                <input class="form-check-input proxy-check" type="checkbox" value="{{ p.id }}"
+                       aria-label="Выбрать прокси {{ p.id }}" onchange="updateSelected()">
+                {% else %}
+                <input class="form-check-input" type="checkbox" disabled
+                       title="Занята аккаунтом — удалить нельзя">
+                {% endif %}
+            </td>
             <td class="text-muted">{{ p.id }}</td>
             <td>
                 <code>{{ p.host }}:{{ p.port }}</code>
@@ -108,7 +129,7 @@ socks5://user:pass@host:port"></textarea>
             </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="text-center text-muted py-4">Пул пуст — загрузите прокси выше.</td></tr>
+        <tr><td colspan="9" class="text-center text-muted py-4">Пул пуст — загрузите прокси выше.</td></tr>
         {% endfor %}
         </tbody>
     </table>
@@ -167,5 +188,57 @@ async function deleteProxy(id) {
     if (!res.ok || !data.ok) { alert(data.error || "Не удалось удалить"); return; }
     location.reload();
 }
+
+function boxes() {
+    return [...document.querySelectorAll(".proxy-check")];
+}
+
+function selectedIds() {
+    return boxes().filter(b => b.checked).map(b => Number(b.value));
+}
+
+function toggleAll(state) {
+    boxes().forEach(b => { b.checked = state; });
+    updateSelected();
+}
+
+function updateSelected() {
+    const n = selectedIds().length;
+    const btn = document.getElementById("delete-selected");
+    if (btn) btn.textContent = n ? `Удалить выбранные (${n})` : "Удалить выбранные";
+    const hint = document.getElementById("delete-hint");
+    if (hint) hint.textContent = "Занятые аккаунтами прокси не удаляются — сначала снимите профиль.";
+}
+
+async function sendDelete(body) {
+    const res = await fetch("/proxies/delete", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+        alert(data.error || "Не удалось удалить");
+        return;
+    }
+    alert(`Удалено: ${data.removed}. Пропущено (занято аккаунтами): ${data.skipped}.`);
+    location.reload();
+}
+
+async function deleteSelected() {
+    const ids = selectedIds();
+    if (!ids.length) { alert("Отметьте галочками прокси для удаления."); return; }
+    if (!confirm(`Удалить выбранные прокси (${ids.length} шт.) из пула?`)) return;
+    await sendDelete({ids});
+}
+
+async function deleteAll() {
+    if (!confirm("Удалить ВСЕ прокси из пула?\n\n" +
+                 "Занятые аккаунтами будут пропущены, чтобы не ломать живые профили.\n" +
+                 "Действие необратимо.")) return;
+    await sendDelete({all: 1});
+}
+
+updateSelected();
 </script>
 {% endblock %}
