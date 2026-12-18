@@ -1,0 +1,202 @@
+"""Бот @KL_toVaro4ka_bot: разбор ссылки и публикация в канал."""
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from unittest import mock  # noqa: E402
+
+from app import ka_bot, ka_parser  # noqa: E402
+
+HTML = """
+<h1 id="viewad-title" class="boxedarticle--title">
+    Arbeitshandschuhe <b>PROCERA</b>
+</h1>
+<div class="boxedarticle--flex--container">
+    <h2 class="boxedarticle--price" id="viewad-price"> 111,38 € </h2>
+</div>
+<div id="viewad-extra-info" class="boxedarticle--details--full">
+    <div><i class="icon icon-calendar"></i><span>18.12.2026</span></div>
+</div>
+<p id="viewad-description-text" class="text-force-linebreak" itemprop="description">
+    Первая строка<br>Вторая &amp; ещё
+</p>
+<img data-imgsrc="https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/aaa?rule=$_59.AUTO">
+<img data-imgsrc="https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/aaa?rule=$_57.AUTO">
+<img data-imgsrc="https://img.kleinanzeigen.de/api/v1/prod-ads/images/bb/bbb?rule=$_59.AUTO">
+<script>{"posterid":"161635592","adid":"3384575911"}</script>
+"""
+
+
+def test_parse_html():
+    data = ka_parser.parse_listing_html(HTML, url="https://www.kleinanzeigen.de/s-anzeige/x/3384575911-1-2")
+    assert data["title"] == "Arbeitshandschuhe PROCERA", data["title"]
+    assert data["price"] == "111,38 €", data["price"]
+    assert data["description"] == "Первая строка\nВторая & ещё", data["description"]
+    assert data["images"] == [
+        "https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/aaa?rule=$_59.JPG",
+        "https://img.kleinanzeigen.de/api/v1/prod-ads/images/bb/bbb?rule=$_59.JPG",
+    ], data["images"]
+    assert data["date"] == "18.12.2026"
+    assert data["seller_id"] == "161635592"
+    assert data["ad_id"] == "3384575911"
+    print("OK: из HTML достаются название, цена, описание, фото, дата, ID продавца")
+
+
+def test_extract_link():
+    text = "Смотри https://www.kleinanzeigen.de/s-anzeige/foo-bar/1234567890-1-2?x=1, круто"
+    assert ka_parser.extract_link(text) == \
+        "https://www.kleinanzeigen.de/s-anzeige/foo-bar/1234567890-1-2?x=1"
+    assert ka_parser.extract_link("просто текст") is None
+    print("OK: ссылка находится в тексте сообщения")
+
+
+def test_parse_url_errors():
+    class Resp:
+        status_code = 200
+        text = "<html>no title</html>"
+
+    with mock.patch.object(ka_parser.requests, "get", return_value=Resp()):
+        try:
+            ka_parser.parse_url("https://www.kleinanzeigen.de/s-anzeige/x/1-1-1")
+        except ka_parser.KaParseError as error:
+            assert "не найдено" in str(error).lower()
+        else:
+            raise AssertionError("ожидали ошибку разбора")
+
+    class Bad:
+        status_code = 403
+        text = ""
+
+    with mock.patch.object(ka_parser.requests, "get", return_value=Bad()):
+        try:
+            ka_parser.parse_url("https://www.kleinanzeigen.de/s-anzeige/x/1-1-1")
+        except ka_parser.KaParseError:
+            pass
+        else:
+            raise AssertionError("ожидали ошибку 403")
+    print("OK: битая/недоступная страница даёт понятную ошибку")
+
+
+class CallLog:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, method, payload=None, timeout=40):
+        self.calls.append((method, payload))
+        if method == "sendMediaGroup":
+            return [{"message_id": 100 + i} for i, _ in enumerate(payload.get("media") or [])]
+        if method == "sendMessage":
+            return {"message_id": 200}
+        return {}
+
+
+def _sample(**kw):
+    data = {
+        "title": "Шкаф <б/у>",
+        "price": "50 €",
+        "description": "Отличный шкаф, самовывоз.",
+        "images": [f"https://img.kleinanzeigen.de/api/v1/x{i}?rule=$_59.JPG" for i in range(12)],
+        "date": "18.12.2026",
+        "seller_id": "12345",
+    }
+    data.update(kw)
+    return data
+
+
+def test_short_description_in_caption_as_quote():
+    call = CallLog()
+    data = _sample(images=["https://img/1", "https://img/2"], description="Коротко и ясно.")
+    first = ka_bot.post_listing(call, "-1001", data)
+    assert first == 100
+    method, payload = call.calls[0]
+    assert method == "sendMediaGroup"
+    assert len(payload["media"]) == 2
+    caption = payload["media"][0]["caption"]
+    assert "<b>Шкаф &lt;б/у&gt;</b>" in caption
+    assert "<b>50 €</b>" in caption
+    assert "18.12.2026" in caption and "12345" in caption
+    assert "<blockquote>Коротко и ясно.</blockquote>" in caption
+    assert len(call.calls) == 1, "описание уже в подписи — лишних сообщений нет"
+    print("OK: короткое описание идёт цитатой прямо в подписи")
+
+
+def test_long_description_quote_after_photos():
+    call = CallLog()
+    long_desc = "Длинное описание. " * 200  # ~3600 символов
+    data = _sample(description=long_desc)
+    first = ka_bot.post_listing(call, "-1001", data)
+    assert first == 100
+    methods = [m for m, _ in call.calls]
+    assert methods[0] == "sendMediaGroup" and methods[1] == "sendMediaGroup"
+    assert len(call.calls[0][1]["media"]) == 10
+    assert len(call.calls[1][1]["media"]) == 2
+    quote_calls = [p for m, p in call.calls if m == "sendMessage"]
+    assert quote_calls, "описание не отправлено отдельным сообщением"
+    assert "<blockquote expandable>" in quote_calls[0]["text"]
+    full = "".join(p["text"] for p in quote_calls)
+    assert "Длинное описание." in full
+    print("OK: 12 фото -> два альбома, длинное описание — цитатой следом")
+
+
+def test_split_text():
+    parts = ka_bot.split_text("абзац\n" * 1000, limit=3500)
+    assert len(parts) > 1
+    assert all(len(p) <= 3500 for p in parts)
+    print("OK: длинный текст режется на куски по лимиту Telegram")
+
+
+def test_handle_update_flow():
+    call = CallLog()
+    data = _sample(images=["https://img/1"], description="Ок")
+
+    with mock.patch.object(ka_parser, "parse_url", return_value=data) as parse:
+        result = ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 1},
+                "text": "глянь https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+            }
+        }, call, "-1005674602667", owner_ids={1})
+    assert result is data
+    parse.assert_called_once()
+    replies = [p["text"] for m, p in call.calls if m == "sendMessage"]
+    assert any("Разбираю" in t for t in replies)
+    assert any("Опубликовано" in t for t in replies)
+    assert any("t.me/c/5674602667/" in t for t in replies)
+
+    # Чужому нельзя.
+    call2 = CallLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 888, "type": "private"},
+            "from": {"id": 999},
+            "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+        }
+    }, call2, "-1005674602667", owner_ids={1})
+    assert "только для владельца" in call2.calls[0][1]["text"]
+
+    # /start подсказывает, что делать.
+    call3 = CallLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 1},
+            "text": "/start",
+        }
+    }, call3, "-1005674602667", owner_ids={1})
+    assert "Пришли ссылку" in call3.calls[0][1]["text"]
+    print("OK: бот отвечает на ссылку, /start и закрыт для чужих")
+
+
+if __name__ == "__main__":
+    test_parse_html()
+    test_extract_link()
+    test_parse_url_errors()
+    test_short_description_in_caption_as_quote()
+    test_long_description_quote_after_photos()
+    test_split_text()
+    test_handle_update_flow()
+    print("Все тесты бота Kleinanzeigen прошли")
