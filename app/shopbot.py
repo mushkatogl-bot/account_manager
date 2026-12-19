@@ -1114,12 +1114,29 @@ def _post_listing_card(message, email, channel):
         return False
 
     url = f"https://www.kleinanzeigen.de/s-anzeige/{ad_id}"
+    links = []
     try:
-        data = ka_parser.parse_url(url)
-    except ka_parser.KaParseError as error:
-        current_app.logger.warning(
-            "письмо %s: не разобрать объявление %s: %s", message.id, ad_id, error
-        )
+        links = json.loads(message.links or "[]")
+    except (TypeError, ValueError):
+        links = []
+
+    candidates = []
+    direct = ka_parser.listing_url_from_links(links, ad_id)
+    if direct:
+        candidates.append(direct)
+    candidates.append(url)
+
+    data = None
+    for candidate in dict.fromkeys(candidates):
+        try:
+            data = ka_parser.parse_url(candidate)
+            break
+        except ka_parser.KaParseError as error:
+            current_app.logger.warning(
+                "письмо %s: не разобрать объявление %s: %s",
+                message.id, candidate, error,
+            )
+    if data is None:
         return False
 
     data["source_email"] = email

@@ -1,6 +1,7 @@
 """Товарка из почты: письмо «объявление выставлено» -> карточка в канал."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -42,6 +43,11 @@ with app.app_context():
         subject="Deine Anzeige wurde veröffentlicht", snippet="...",
         kind="listing", listing_titles='["Шкаф"]', ad_id="3602500162",
         ad_price="180 €", is_notified=False,
+        links=json.dumps([
+            "http://www.facebook.com/dialog/share?app_id=1&href="
+            "https%3A%2F%2Fwww.kleinanzeigen.de%2Fs-anzeige%2Ftest-ad%2F"
+            "3602500162-285-30487%3Futm_source%3Dfacebook",
+        ]),
     )
     db.session.add(message)
     db.session.commit()
@@ -62,7 +68,9 @@ def test_card_uses_email_and_parser():
             ok = shopbot._post_listing_card(message, "seller@web.de", "-1003739073630")
 
     assert ok is True
-    parse.assert_called_once_with("https://www.kleinanzeigen.de/s-anzeige/3602500162")
+    parse.assert_called_once_with(
+        "https://www.kleinanzeigen.de/s-anzeige/test-ad/3602500162-285-30487"
+    )
     _call, channel, data = post.call_args.args
     assert channel == "-1003739073630"
     assert data["source_email"] == "seller@web.de"

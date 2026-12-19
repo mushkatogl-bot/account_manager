@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html as html_lib
 import re
+from urllib.parse import unquote
 
 import requests
 
@@ -40,6 +41,36 @@ _LOCALITY_RE = re.compile(
 
 class KaParseError(RuntimeError):
     """Не удалось разобрать объявление (с текстом для человека)."""
+
+
+_AD_URL_RE = re.compile(
+    r"https?://(?:www\.|m\.)?kleinanzeigen\.de/s-anzeige/[^\s&\"'<>]+",
+    re.IGNORECASE,
+)
+_AD_FULL_URL_RE = re.compile(r"/s-anzeige/[^/]+/\d{6,}-\d+-\d+$")
+
+
+def listing_url_from_links(links, ad_id=""):
+    """Прямая ссылка на объявление из ссылок письма.
+
+    В письме о публикации ссылка часто спрятана в share-ссылке
+    (WhatsApp/Facebook) и закодирована процентами — раскодируем и достаём.
+    """
+    wanted = str(ad_id or "").strip()
+    for raw in links or []:
+        text = str(raw or "")
+        for _ in range(3):
+            decoded = unquote(text)
+            if decoded == text:
+                break
+            text = decoded
+        for match in _AD_URL_RE.finditer(text):
+            url = match.group(0).split("?", 1)[0].rstrip(".,;)")
+            if wanted and wanted not in url:
+                continue
+            if _AD_FULL_URL_RE.search(url):
+                return url
+    return ""
 
 
 def extract_link(text):
