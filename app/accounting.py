@@ -25,7 +25,9 @@ def now_msk():
 @bp.route("/accounting")
 @login_required
 def index():
-    accounts = Account.query.options(selectinload(Account.email_charge)).filter_by(created_by=current_user.id).all()
+    accounts = Account.query.options(
+        selectinload(Account.email_charge), selectinload(Account.work_incomes)
+    ).filter_by(created_by=current_user.id).all()
     expenses = Expense.query.filter_by(created_by=current_user.id).all()
 
     # ============================================================
@@ -60,8 +62,9 @@ def index():
     # ============================================================
     work_accounts = [a for a in accounts if a.is_work]
 
-    # Доход от работы
-    total_work_income = sum(a.earned_amount or 0 for a in work_accounts)
+    # Доход от работы — по внесённым платежам (WorkIncome), а не по старому
+    # полю earned_amount: оно не обновляется при добавлении платежей.
+    total_work_income = sum(a.total_earned for a in work_accounts)
 
     # Расход: номера WORK-аккаунтов
     total_work_cost_accounts = sum(a.effective_cost for a in work_accounts)
@@ -234,21 +237,37 @@ def calculate_sold_months(accounts, expenses, now):
 # РАСЧЁТЫ ПО РАБОТЕ
 # ============================================================
 def calculate_month_work(accounts, year, month):
-    """Расчёт работы за месяц"""
-    # Доход считаем по work_started_at (когда поставили WORK)
-    accs_in_month = [
-        a for a in accounts
-        if a.is_work and a.earned_amount and a.work_started_at
-        and (a.work_started_at + MSK_OFFSET).year == year
-        and (a.work_started_at + MSK_OFFSET).month == month
-    ]
-    income = sum(a.earned_amount or 0 for a in accs_in_month)
+    """Расчёт работы за месяц.
+
+    Доход считаем по датам внесённых платежей (WorkIncome.date) — платёж
+    попадает в тот месяц, когда он реально был. Старое поле earned_amount
+    не используем: оно отстаёт от внесённых платежей.
+    """
+    def _in_month(day):
+        return bool(day) and day.year == year and day.month == month
+
+    work_accounts = [a for a in accounts if a.is_work]
+
+    income = sum(
+        w.amount
+        for a in work_accounts
+        for w in a.work_incomes
+        if _in_month(w.date)
+    )
+
+    # «Работал»: аккаунты, у которых в этом месяце начата работа или есть
+    # внесённый платёж.
+    worked_ids = set()
+    for a in work_accounts:
+        if a.work_started_at and _in_month((a.work_started_at + MSK_OFFSET).date()):
+            worked_ids.add(a.id)
+        if any(_in_month(w.date) for w in a.work_incomes):
+            worked_ids.add(a.id)
 
     # Расход: номера (по reg_date!) и оплата
     accs_reg_in_month = [
-        a for a in accounts
-        if a.is_work and a.reg_date
-        and a.reg_date.year == year and a.reg_date.month == month
+        a for a in work_accounts
+        if a.reg_date and a.reg_date.year == year and a.reg_date.month == month
     ]
     cost_accounts = sum(a.effective_cost for a in accs_reg_in_month)
     payment = sum(a.payment_amount or 0 for a in accs_reg_in_month)
@@ -261,7 +280,7 @@ def calculate_month_work(accounts, year, month):
     return {
         "year": year, "month": month,
         "label": f"{month_name[month]} {year}",
-        "count": len(accs_in_month),
+        "count": len(worked_ids),
         "income": income,
         "cost_accounts": cost_accounts,
         "payment": payment,
@@ -273,13 +292,18 @@ def calculate_month_work(accounts, year, month):
 
 
 def calculate_work_months(accounts, now):
-    """Все месяцы для работы"""
+    """Все месяцы для работы (включая месяцы внесённых платежей)."""
     dates = []
     for a in accounts:
+        if not a.is_work:
+            continue
         if a.reg_date:
             dates.append(a.reg_date)
-        if a.is_work and a.work_started_at:
+        if a.work_started_at:
             dates.append((a.work_started_at + MSK_OFFSET).date())
+        for w in a.work_incomes:
+            if w.date:
+                dates.append(w.date)
 
     if not dates:
         return []
@@ -307,6 +331,9 @@ def build_all_months(accounts, expenses, now):
             dates.append((a.sold_date + MSK_OFFSET).date())
         if a.work_started_at:
             dates.append((a.work_started_at + MSK_OFFSET).date())
+        for w in a.work_incomes:
+            if w.date:
+                dates.append(w.date)
     for e in expenses:
         if e.date:
             dates.append(e.date)
