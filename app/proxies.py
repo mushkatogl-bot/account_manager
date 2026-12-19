@@ -24,28 +24,40 @@ from flask import current_app
 from app import db
 from app.models import Proxy
 
-# http://user:pass@host:port[url]  |  socks5://host:port  |  ...
+# http://user:pass@host:port[url]  |  socks5://user@host:port  |  ...
+# Пароль и логин необязательны (бывает вход по логину без пароля).
 _LINE_RE = re.compile(
     r"^(?:(?P<scheme>[a-zA-Z0-9]+)://)?"
-    r"(?:(?P<user>[^@\s/]+):(?P<password>[^@\s/]+)@)?"
+    r"(?:(?P<user>[^@\s/:]+)(?::(?P<password>[^@\s/]+))?@)?"
     r"(?P<host>[A-Za-z0-9._-]+):(?P<port>\d{1,5})"
     r"(?:\[(?P<stats>[^\]]*)\])?$"
 )
 
-# host:port:user:pass (частый формат «в столбик»)
+# host:port:user:pass (частый формат «в столбик») и host:port:user.
 _COLON_RE = re.compile(
     r"^(?P<host>[A-Za-z0-9._-]+):(?P<port>\d{1,5}):"
     r"(?P<user>[^:\s]+):(?P<password>[^:\s]+)$"
+)
+_COLON_NOPASS_RE = re.compile(
+    r"^(?P<host>[A-Za-z0-9._-]+):(?P<port>\d{1,5}):(?P<user>[^:\s]+)$"
 )
 
 ALLOWED_SCHEMES = {"http", "https", "socks4", "socks5"}
 
 
-def parse_line(line):
-    """Строка -> dict для Proxy или None, если строку не разобрать."""
+def parse_line(line, default_type="http"):
+    """Строка -> dict для Proxy или None, если строку не разобрать.
+
+    ``default_type`` — тип для строк без схемы (http или socks5): у SOCKS5-
+    прокси в строке часто нет префикса, и без выбора она станет HTTP.
+    """
     raw = (line or "").strip()
     if not raw or raw.startswith("#"):
         return None
+
+    fallback = (default_type or "http").strip().lower()
+    if fallback not in ALLOWED_SCHEMES:
+        fallback = "http"
 
     scheme = ""
     rest = raw
@@ -55,7 +67,7 @@ def parse_line(line):
         if scheme not in ALLOWED_SCHEMES:
             return None
     else:
-        scheme = "http"
+        scheme = fallback
 
     stats = ""
     if rest.endswith("]") and "[" in rest:
@@ -68,7 +80,7 @@ def parse_line(line):
         if data.get("stats"):
             stats = data["stats"].strip()
     else:
-        match = _COLON_RE.match(rest)
+        match = _COLON_RE.match(rest) or _COLON_NOPASS_RE.match(rest)
         if not match:
             return None
         data = match.groupdict()
@@ -105,11 +117,12 @@ def _exists(engine_data, owner_id=None):
     return db.session.query(query.exists()).scalar()
 
 
-def import_text(text, owner_id=None):
+def import_text(text, owner_id=None, default_type="http"):
     """Разбирает пачку строк и добавляет новые прокси владельцу.
 
     Возвращает (added, skipped, errors): сколько добавили, сколько уже было,
-    список строк, которые не разобрали.
+    список строк, которые не разобрали. ``default_type`` — HTTP или SOCKS5
+    для строк без схемы.
     """
     added = 0
     skipped = 0
@@ -118,7 +131,7 @@ def import_text(text, owner_id=None):
     for line in (text or "").splitlines():
         if not line.strip():
             continue
-        data = parse_line(line)
+        data = parse_line(line, default_type=default_type)
         if data is None:
             if not line.strip().startswith("#"):
                 errors.append(line.strip()[:120])

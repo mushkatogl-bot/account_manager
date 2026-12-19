@@ -429,7 +429,12 @@ def proxy_pool():
     errors = []
     if request.method == "POST":
         text = request.form.get("lines", "")
-        added, skipped, bad = proxies.import_text(text, owner_id)
+        proxy_type = (request.form.get("proxy_type") or "http").strip().lower()
+        if proxy_type not in ("http", "socks5"):
+            proxy_type = "http"
+        added, skipped, bad = proxies.import_text(
+            text, owner_id, default_type=proxy_type
+        )
         message = f"Добавлено: {added}"
         if skipped:
             message += f", уже были: {skipped}"
@@ -551,6 +556,36 @@ def proxy_delete(proxy_id):
     db.session.delete(proxy)
     db.session.commit()
     return jsonify(ok=True)
+
+
+@bp.route("/proxies/<int:proxy_id>/type", methods=["POST"])
+@login_required
+def proxy_type(proxy_id):
+    """Сменить тип прокси (http / socks5) у уже загруженной."""
+    proxy = db.session.get(Proxy, proxy_id)
+    if proxy is None:
+        return jsonify(ok=False, error="прокси не найдена"), 404
+    if proxy.owner_id != current_user.id and current_user.role != "admin":
+        return jsonify(ok=False, error="нет доступа"), 403
+    if proxy.status == "busy":
+        return jsonify(
+            ok=False, error="прокси занята аккаунтом — тип менять нельзя"
+        ), 400
+    new_type = (request.form.get("type") or "").strip().lower()
+    if new_type not in ("http", "socks5"):
+        return jsonify(ok=False, error="недопустимый тип"), 400
+    proxy.proxy_type = new_type
+    if proxy.status == "dead":
+        # Мёртвой она могла стать из-за неверного типа — даём шанс проверить.
+        proxy.status = "free"
+        proxy.note = None
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username,
+        action="proxy_type_changed", target=proxy.address,
+        details=f"тип: {new_type}",
+    ))
+    db.session.commit()
+    return jsonify(ok=True, type=new_type)
 
 
 @bp.route("/proxies/delete", methods=["POST"])

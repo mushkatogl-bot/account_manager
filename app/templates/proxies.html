@@ -29,9 +29,21 @@
                       placeholder="http://user:pass@host:port[https://ip.bpproxy.at/r/...]
 host:port:user:pass
 socks5://user:pass@host:port"></textarea>
-            <div class="d-flex justify-content-between align-items-center mt-2">
-                <div class="form-text m-0">Формат ссылки в квадратных скобках — статистика, хранится для справки. Дубликаты пропускаются.</div>
-                <button type="submit" class="btn btn-success">Загрузить</button>
+            <div class="d-flex justify-content-between align-items-end gap-2 flex-wrap mt-2">
+                <div class="form-text m-0">
+                    Формат ссылки в квадратных скобках — статистика, хранится для справки. Дубликаты пропускаются.<br>
+                    Тип прокси применяется к строкам без <code>http://</code> / <code>socks5://</code>;
+                    если схема в строке указана — берётся она.
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <label class="form-label m-0 small text-muted" for="proxy-type">Тип</label>
+                    <select class="form-select form-select-sm" id="proxy-type" name="proxy_type"
+                            style="width:auto;">
+                        <option value="http">HTTP</option>
+                        <option value="socks5">SOCKS5</option>
+                    </select>
+                    <button type="submit" class="btn btn-success">Загрузить</button>
+                </div>
             </div>
         </form>
     </div>
@@ -101,7 +113,16 @@ socks5://user:pass@host:port"></textarea>
                 <a class="small ms-1" href="{{ p.stats_url }}" target="_blank" rel="noopener">статистика</a>
                 {% endif %}
             </td>
-            <td><span class="badge bg-light text-dark border">{{ p.proxy_type }}</span></td>
+            <td>
+                <span class="badge bg-light text-dark border">{{ p.proxy_type }}</span>
+                {% if p.status != 'busy' %}
+                <button type="button" class="btn btn-sm btn-link p-0 ms-1"
+                        title="Сменить тип прокси"
+                        onclick="setProxyType({{ p.id }}, '{{ 'http' if p.proxy_type == 'socks5' else 'socks5' }}')">
+                    → {{ 'HTTP' if p.proxy_type == 'socks5' else 'SOCKS5' }}
+                </button>
+                {% endif %}
+            </td>
             <td class="small text-muted">{{ p.username or '—' }}</td>
             <td>
                 {% if p.status == 'free' %}<span class="badge bg-success">свободна</span>
@@ -168,6 +189,17 @@ async function checkProxies() {
     if (data.bad.length) {
         setTimeout(() => location.reload(), 1500);
     }
+}
+
+async function setProxyType(id, type) {
+    const res = await fetch(`/proxies/${id}/type`, {
+        method: "POST",
+        headers: {"Content-Type": "application/x-www-form-urlencoded"},
+        body: `type=${encodeURIComponent(type)}`,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) { alert(data.error || "Не удалось сменить тип"); return; }
+    location.reload();
 }
 
 async function setProxyStatus(id, status) {

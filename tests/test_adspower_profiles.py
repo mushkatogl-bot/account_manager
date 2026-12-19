@@ -180,6 +180,28 @@ def test_proxy_parsing():
     socks = proxies.parse_line("socks5://user:pass@1.1.1.1:1080")
     assert socks["proxy_type"] == "socks5"
 
+    # SOCKS5 без схемы: тип выбирается при загрузке; логин бывает с запятыми.
+    comma_user = (
+        "user_0047ae6d09,type_residential,country_de,asn_3320,"
+        "sesstime_10080,session_t5h61ln9rj100"
+    )
+    socks_default = proxies.parse_line(
+        f"5.6.7.8:1080:{comma_user}:secretpass", default_type="socks5"
+    )
+    assert socks_default["proxy_type"] == "socks5"
+    assert socks_default["username"] == comma_user
+    assert socks_default["password"] == "secretpass"
+
+    # Явная схема в строке важнее выбранного типа.
+    explicit = proxies.parse_line("http://u:p@1.1.1.1:8080", default_type="socks5")
+    assert explicit["proxy_type"] == "http"
+
+    no_scheme = proxies.parse_line("u:p@1.1.1.2:1080", default_type="socks5")
+    assert no_scheme["proxy_type"] == "socks5"
+
+    nopass = proxies.parse_line(f"{comma_user}@1.1.1.3:1080", default_type="socks5")
+    assert nopass["username"] == comma_user and nopass["password"] is None
+
     assert proxies.parse_line("ерунда") is None
     assert proxies.parse_line("1.2.3.4:99999") is None
     print("OK: прокси разбираются из всех форматов, мусор отбрасывается")
@@ -312,6 +334,46 @@ def test_create_refuses_duplicate():
 # ============================================================
 # СНАПШОТ И УДАЛЕНИЕ
 # ============================================================
+def test_proxy_type_import_and_change():
+    """При загрузке выбирается HTTP/SOCKS5, тип можно сменить у прокси."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        admin_id = _admin().id
+
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["_user_id"] = str(admin_id)
+        session["_fresh"] = True
+
+    comma_user = "user_0047ae6d09,type_residential,country_de,session_abc"
+    r = client.post("/proxies", data={
+        "lines": f"1.2.3.4:1080:{comma_user}:pass\nhttp://u:p@5.5.5.5:8080",
+        "proxy_type": "socks5",
+    })
+    assert r.status_code == 200
+    with app.app_context():
+        rows = Proxy.query.order_by(Proxy.id).all()
+        assert len(rows) == 2, len(rows)
+        by_host = {p.host: p for p in rows}
+        assert by_host["1.2.3.4"].proxy_type == "socks5"
+        assert by_host["1.2.3.4"].username == comma_user
+        assert by_host["5.5.5.5"].proxy_type == "http"
+        socks_id = by_host["1.2.3.4"].id
+
+    # Меняем тип готовой прокси.
+    r = client.post(f"/proxies/{socks_id}/type", data={"type": "http"})
+    assert r.status_code == 200 and r.get_json()["type"] == "http"
+    with app.app_context():
+        p = db.session.get(Proxy, socks_id)
+        assert p.proxy_type == "http"
+        p.status = "busy"
+        db.session.commit()
+    r = client.post(f"/proxies/{socks_id}/type", data={"type": "socks5"})
+    assert r.status_code == 400, "занятой прокси тип менять нельзя"
+    print("OK: при загрузке выбирается SOCKS5/HTTP, тип можно сменить")
+
+
 def test_snapshot_and_delete():
     with app.app_context():
         account = Account.query.filter_by(email="create@test.de").one()
@@ -978,6 +1040,7 @@ if __name__ == "__main__":
     try:
         test_proxy_parsing()
         test_proxy_import_dedup()
+        test_proxy_type_import_and_change()
         test_create_profile()
         test_create_requires_proxy()
         test_create_refuses_duplicate()
