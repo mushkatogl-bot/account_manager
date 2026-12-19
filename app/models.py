@@ -173,6 +173,8 @@ class Account(db.Model):
 
     # --- Комментарий ---
     comment = db.Column(db.Text, nullable=True)
+    # Комментарий для покупателя: показывается в карточке аккаунта в боте.
+    buyer_note = db.Column(db.Text, nullable=True)
 
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)

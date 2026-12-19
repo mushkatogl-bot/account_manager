@@ -35,6 +35,7 @@ MISSING_COLUMNS = [
     ("accounts", "mail_wipe_done_at", "TIMESTAMP"),
     ("accounts", "mail_wipe_error", "VARCHAR(255)"),
     ("accounts", "mail_wipe_attempts", "INTEGER DEFAULT 0"),
+    ("accounts", "buyer_note", "TEXT"),
     ("mail_messages", "registration_links", "TEXT"),
     ("mail_messages", "support_outcome", "VARCHAR(16)"),
     ("mail_messages", "registration_stage", "VARCHAR(16)"),

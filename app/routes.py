@@ -664,6 +664,7 @@ def account_add():
         status=status,
         cost_amount=cost_amount,
         email_charge=AccountEmailCharge(amount=0.50),
+        buyer_note=request.form.get("buyer_note", "").strip() or None,
         created_by=current_user.id,
     )
 
@@ -833,6 +834,7 @@ def account_json(acc_id):
             for h in a.status_history_display
         ],
         "comment": a.comment or "",
+        "buyer_note": a.buyer_note or "",
         "cost_amount": a.cost_amount if a.cost_amount is not None else "",
         "created_by": a.created_by or 0,
         "creator_username": a.creator_username,
@@ -877,6 +879,7 @@ def account_edit(acc_id):
     if a.status not in ACCOUNT_STATUSES:
         a.status = "online"  # SALE и прочие неизвестные статусы не записываем
     a.comment = request.form.get("comment", "").strip() or None
+    a.buyer_note = request.form.get("buyer_note", "").strip() or None
     cost_str = request.form.get("cost_amount", "").strip()
     try:
         if cost_str:

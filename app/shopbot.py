@@ -452,15 +452,26 @@ def show_catalog(chat_id):
     show_screen(chat_id, caption, catalog_buttons(accounts))
 
 
+def card_caption(account):
+    """Подпись карточки аккаунта для покупателя."""
+    name = mask_nick(account.nick or (account.email or "").split("@")[0] or f"#{account.id}")
+    price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
+    note = (account.buyer_note or "").strip()
+    note_block = ""
+    if note:
+        if len(note) > 400:
+            note = note[:399] + "…"
+        note_block = f"📝 {html.escape(note)}\n\n"
+    return f"<b>{name}</b> · {price}\n\n{note_block}{rules_for(account)}"
+
+
 def show_card(chat_id, account_id):
     account = db.session.get(Account, account_id)
     if account is None or not account.shop_ready:
         show_screen(chat_id, "🚫 Этот аккаунт уже продали или сняли с продажи.", menu_buttons())
         return
-    name = mask_nick(account.nick or (account.email or "").split("@")[0] or f"#{account.id}")
-    price = f"${account.sold_price:.0f}" if account.sold_price else "цена по запросу"
-    caption = f"<b>{name}</b> · {price}\n\n{rules_for(account)}"
-    show_screen(chat_id, caption, card_buttons(account), media="card", account=account)
+    show_screen(chat_id, card_caption(account), card_buttons(account),
+                media="card", account=account)
 
 
 def show_rules(chat_id):

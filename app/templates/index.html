@@ -506,6 +506,12 @@
               </div>
               <small class="text-muted">Для статуса «TOP online» галка TOP ставится автоматически.</small>
             </div>
+
+            <div class="col-12">
+              <label class="form-label" for="add_buyer_note">Комментарий для покупателя</label>
+              <textarea name="buyer_note" id="add_buyer_note" class="form-control am-tight" rows="2"
+                        placeholder="Виден в карточке аккаунта в боте: нюансы, комплект, что важно знать"></textarea>
+            </div>
           </div>
         </div>
         <div class="modal-footer">
@@ -611,6 +617,12 @@
               <label class="form-label">Комментарий</label>
               <textarea name="comment" id="e_comment" class="form-control am-tight" rows="2"
                         placeholder="Любые заметки по аккаунту..."></textarea>
+            </div>
+
+            <div class="col-12">
+              <label class="form-label" for="e_buyer_note">Комментарий для покупателя</label>
+              <textarea name="buyer_note" id="e_buyer_note" class="form-control am-tight" rows="2"
+                        placeholder="Виден в карточке аккаунта в боте"></textarea>
             </div>
 
             {% if current_user.ads_available %}
@@ -1205,6 +1217,7 @@ async function openAccount(id) {
     }
     document.getElementById("e_cost_amount").value = data.cost_amount;
     document.getElementById("e_comment").value = data.comment;
+    document.getElementById("e_buyer_note").value = data.buyer_note || "";
 
     document.getElementById("e_cookies_text").value = data.cookies_text;
     const cookiesBadge = document.getElementById("e_cookies_status");
