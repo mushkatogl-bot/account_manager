@@ -6,7 +6,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import selectinload
 from flask_login import login_required, current_user
 from werkzeug.security import check_password_hash, generate_password_hash
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 
 from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder
@@ -723,6 +723,190 @@ def account_add():
 
     flash(f"Аккаунт {email} добавлен", "success")
     current_tab = request.form.get("current_tab", "working")
+    return redirect(url_for("routes.index", tab=current_tab))
+
+
+# ============================================================
+# МАССОВОЕ ДОБАВЛЕНИЕ АККАУНТОВ
+# ============================================================
+def parse_bulk_accounts(text):
+    """Разбирает пачку строк «почта:пароль» в список (email, password).
+
+    Возвращает (items, errors): items — пары без повторов внутри пачки,
+    errors — описания строк, которые не разобрать. Пароль может содержать
+    двоеточия, поэтому делим только по первому. Если двоеточия нет,
+    пробуем разделить по первому пробелу/табуляции.
+    """
+    items = []
+    errors = []
+    seen = set()
+
+    for number, raw_line in enumerate((text or "").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if ":" in line:
+            left, right = line.split(":", 1)
+        elif "\t" in line:
+            left, right = line.split("\t", 1)
+        elif " " in line:
+            left, right = line.split(" ", 1)
+        else:
+            errors.append(f"строка {number}: нет пароля")
+            continue
+
+        email = left.strip()
+        password = right.strip()
+
+        if (
+            not email
+            or "@" not in email
+            or " " in email
+            or "." not in email.rsplit("@", 1)[-1]
+        ):
+            errors.append(f"строка {number}: неверная почта «{left.strip()[:60]}»")
+            continue
+        if not password:
+            errors.append(f"строка {number}: пустой пароль почты для {email}")
+            continue
+
+        key = email.lower()
+        if key in seen:
+            errors.append(f"строка {number}: {email} повторяется в списке")
+            continue
+        seen.add(key)
+        items.append((email, password))
+
+    return items, errors
+
+
+@bp.route("/account/add-bulk", methods=["POST"])
+@login_required
+def account_add_bulk():
+    current_tab = request.form.get("current_tab", "working")
+    reg_date_str = (request.form.get("reg_date") or "").strip()
+    reg_time = (request.form.get("reg_time") or "").strip() or None
+    account_password = (request.form.get("account_password") or "").strip()
+    accounts_text = request.form.get("accounts_text") or ""
+    status = request.form.get("status", "online")
+    if status not in ACCOUNT_STATUSES:
+        status = "online"
+
+    if not reg_date_str or not account_password or not accounts_text.strip():
+        flash(
+            "Заполните дату регистрации, пароль от аккаунта и список почт с паролями!",
+            "danger",
+        )
+        return redirect(url_for("routes.index", tab=current_tab))
+
+    try:
+        reg_date = datetime.strptime(reg_date_str, "%Y-%m-%d").date()
+    except ValueError:
+        flash("Неверный формат даты", "danger")
+        return redirect(url_for("routes.index", tab=current_tab))
+
+    cost_str = (request.form.get("cost_amount") or "").strip()
+    try:
+        cost_amount = float(cost_str) if cost_str else 1.0
+        if not isfinite(cost_amount) or cost_amount < 0:
+            raise ValueError
+    except ValueError:
+        flash("Укажите корректную стоимость номера", "danger")
+        return redirect(url_for("routes.index", tab=current_tab))
+
+    items, errors = parse_bulk_accounts(accounts_text)
+    if not items:
+        flash("В списке нет ни одной строки «почта:пароль»", "danger")
+        if errors:
+            flash("Не разобрано: " + "; ".join(errors[:5]), "warning")
+        return redirect(url_for("routes.index", tab=current_tab))
+
+    existing_emails = {
+        email.lower()
+        for (email,) in db.session.query(Account.email)
+        .filter(db.func.lower(Account.email).in_([email.lower() for email, _ in items]))
+        .all()
+        if email
+    }
+
+    is_on_pc = request.form.get("is_on_pc") == "on"
+    buyer_note = (request.form.get("buyer_note") or "").strip() or None
+
+    created = []
+    skipped = []
+    # Первая строка списка должна оказаться сверху (сортировка по created_at
+    # desc), поэтому первой строке даём самый свежий created_at.
+    base_time = datetime.utcnow()
+    for email, email_password in items:
+        if email.lower() in existing_emails:
+            skipped.append(email)
+            continue
+        existing_emails.add(email.lower())
+
+        a = Account(
+            reg_date=reg_date,
+            reg_time=reg_time,
+            email=email,
+            email_password=email_password,
+            nick=None,
+            account_password=account_password,
+            phone=None,
+            status=status,
+            cost_amount=cost_amount,
+            email_charge=AccountEmailCharge(amount=0.50),
+            buyer_note=buyer_note,
+            created_by=current_user.id,
+            created_at=base_time - timedelta(microseconds=len(created)),
+        )
+        a.is_on_pc = is_on_pc
+        a.device_android = request.form.get("device_android") == "on"
+        a.device_iphone11 = request.form.get("device_iphone11") == "on"
+        a.device_iphone15 = request.form.get("device_iphone15") == "on"
+
+        _apply_badges_from_form(a)
+        _ensure_top_badge(a)
+        if request.form.get("active_from_registration") == "on":
+            a.active_from_registration = ActiveFromRegistration()
+
+        db.session.add(a)
+        created.append(a)
+
+    db.session.flush()
+
+    for a in created:
+        db.session.add(StatusHistory(
+            account_id=a.id,
+            old_status=None,
+            new_status=a.status,
+            changed_by=current_user.id,
+            changed_by_username=current_user.username,
+        ))
+
+    if created:
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="create_accounts_bulk",
+            target="bulk",
+            details=(
+                f"Добавлено {len(created)}: "
+                + ", ".join(a.email for a in created[:25])
+                + ("…" if len(created) > 25 else "")
+            ),
+        ))
+    db.session.commit()
+
+    message = f"Добавлено аккаунтов: {len(created)}"
+    if skipped:
+        message += f", пропущено (уже есть): {len(skipped)}"
+    if errors:
+        message += f", не разобрано строк: {len(errors)}"
+    flash(message, "success" if created else "warning")
+    if errors:
+        tail = "; ".join(errors[:5]) + ("…" if len(errors) > 5 else "")
+        flash("Не разобрано: " + tail, "warning")
+
     return redirect(url_for("routes.index", tab=current_tab))
 
 

@@ -24,6 +24,9 @@
         <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#addModal">
             {{ account_icon('add') }} Добавить аккаунт
         </button>
+        <button type="button" class="btn am-btn-add" data-bs-toggle="modal" data-bs-target="#bulkAddModal">
+            {{ account_icon('add') }} Добавить пачкой
+        </button>
     </div>
 </section>
 
@@ -517,6 +520,133 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ account_icon('blocked') }} Отмена</button>
           <button type="submit" class="btn btn-success">{{ account_icon('add') }} Добавить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- ============ МОДАЛКА МАССОВОГО ДОБАВЛЕНИЯ ============ -->
+<div class="modal fade" id="bulkAddModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <form method="post" action="{{ url_for('routes.account_add_bulk') }}">
+        <input type="hidden" name="current_tab" value="{{ tab }}">
+        <div class="modal-header">
+          <h5 class="modal-title">{{ account_icon('add') }} Добавить аккаунты пачкой</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label">{{ account_icon('calendar') }} Дата регистрации <span class="text-danger">*</span></label>
+              <input type="date" name="reg_date" class="form-control" required>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">{{ account_icon('pending') }} Время регистрации</label>
+              <input type="time" name="reg_time" class="form-control">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">{{ account_icon('key') }} Пароль от аккаунта <span class="text-danger">*</span></label>
+              <input type="text" name="account_password" class="form-control" required>
+              <div class="form-text">Один пароль для всех аккаунтов из пачки.</div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">{{ account_icon('payment') }} Цена за номер ($)</label>
+              <input type="number" step="0.01" min="0" name="cost_amount"
+                     class="form-control" placeholder="По умолчанию: 1.00">
+              <div class="form-text">Почта: $0.50 автоматически.</div>
+            </div>
+
+            <div class="col-12">
+              <label class="form-label" for="bulk_accounts_text">
+                {{ account_icon('mail') }} Почты и пароли от почт <span class="text-danger">*</span>
+              </label>
+              <textarea name="accounts_text" id="bulk_accounts_text" class="form-control font-monospace am-tight"
+                        rows="8" required
+                        placeholder="dominik.jansen57@gmx.de:o%?G%Fc4N?&#10;gertrudvogt947@gmx.de:P1v9*Bg8#l&#10;claus.baumann1@gmx.de:1ZvX?dPI8?"></textarea>
+              <div class="form-text">
+                Одна строка — один аккаунт: <code>почта:пароль</code>. Ник можно оставить пустым и добавить позже.
+                Порядок сохранится как в списке: первая строка будет сверху.
+              </div>
+              <div class="form-text" id="bulk_accounts_count"></div>
+            </div>
+
+            <!-- УСТРОЙСТВО -->
+            <div class="col-12">
+              <hr>
+              <label class="form-label">Почта</label>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="device_android" id="bulk_device_android">
+                <label class="form-check-label" for="bulk_device_android">{{ account_icon('android') }} Android</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="device_iphone11" id="bulk_device_iphone11">
+                <label class="form-check-label" for="bulk_device_iphone11">{{ account_icon('phone11') }} iPhone 11</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="device_iphone15" id="bulk_device_iphone15">
+                <label class="form-check-label" for="bulk_device_iphone15">{{ account_icon('phone15') }} iPhone 15</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="is_on_pc" id="bulk_is_on_pc">
+                <label class="form-check-label" for="bulk_is_on_pc">{{ account_icon('pc') }} на ПК</label>
+              </div>
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" name="active_from_registration" id="bulk_active_from_registration">
+                <label class="form-check-label" for="bulk_active_from_registration">{{ account_icon('active-from-registration') }} Льёт с реги</label>
+              </div>
+            </div>
+
+            <div class="col-md-6">
+              <label class="form-label" for="bulk_status">{{ account_icon('info') }} Статус</label>
+              <select name="status" id="bulk_status" class="form-select">
+                <option value="online">online</option>
+                <option value="online OK">online OK</option>
+                <option value="Gesperrt">Gesperrt</option>
+                <option value="TOP online">TOP online</option>
+                <option value="unloc online">unloc online</option>
+                <option value="unloc online SMS">unloc online SMS</option>
+                <option value="online Loshung">online Loshung</option>
+                <option value="Pending TOP">Pending TOP</option>
+                <option value="Anmelden">Anmelden</option>
+                <option value="ALL gesperrt">ALL gesperrt</option>
+              </select>
+            </div>
+
+            <div class="col-md-6">
+              <label class="form-label">Плашки</label>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="is_top" id="bulk_is_top">
+                <label class="form-check-label" for="bulk_is_top" style="color:#7d3cff; font-weight:bold;">
+                  {{ account_icon('top') }} TOP Zufriedenheit
+                </label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="radio" name="reliability" value="zuverlaessig" id="bulk_rel_base" checked>
+                <label class="form-check-label" for="bulk_rel_base"><span class="am-reliability-badge">👍 Zuverlässig</span> <small class="text-muted">(базовая)</small></label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="radio" name="reliability" value="sehr" id="bulk_rel_sehr">
+                <label class="form-check-label" for="bulk_rel_sehr"><span class="am-reliability-badge">👍 Sehr zuverlässig</span></label>
+              </div>
+              <div class="form-check mt-2">
+                <input class="form-check-input" type="radio" name="reliability" value="besonders" id="bulk_rel_besonders">
+                <label class="form-check-label" for="bulk_rel_besonders"><span class="am-reliability-badge am-reliability-special">👍 Besonders zuverlässig</span></label>
+              </div>
+              <small class="text-muted">Для статуса «TOP online» галка TOP ставится автоматически.</small>
+            </div>
+
+            <div class="col-12">
+              <label class="form-label" for="bulk_buyer_note">Комментарий для покупателя</label>
+              <textarea name="buyer_note" id="bulk_buyer_note" class="form-control am-tight" rows="2"
+                        placeholder="Виден в карточке аккаунта в боте: нюансы, комплект, что важно знать"></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ account_icon('blocked') }} Отмена</button>
+          <button type="submit" class="btn btn-success">{{ account_icon('add') }} Добавить все</button>
         </div>
       </form>
     </div>
@@ -2463,4 +2593,22 @@ async function deleteWorkIncome(incomeId, accId, button) {
   </div>
 </div>
 
+<script>
+(function () {
+    const area = document.getElementById("bulk_accounts_text");
+    const out = document.getElementById("bulk_accounts_count");
+    if (!area || !out) return;
+    function update() {
+        const lines = area.value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+        const good = lines.filter(function (s) {
+            return /^[^:\s]+@[^:\s]+\.[^:\s]+[:\t ]\S/.test(s);
+        }).length;
+        out.textContent = lines.length
+            ? "Строк: " + lines.length + ", похоже на почта:пароль: " + good
+            : "";
+    }
+    area.addEventListener("input", update);
+    update();
+})();
+</script>
 {% endblock %}
