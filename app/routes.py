@@ -835,8 +835,6 @@ def account_add_bulk():
 
     created = []
     skipped = []
-    # Первая строка списка должна оказаться сверху (сортировка по created_at
-    # desc), поэтому первой строке даём самый свежий created_at.
     base_time = datetime.utcnow()
     for email, email_password in items:
         if email.lower() in existing_emails:
@@ -857,7 +855,6 @@ def account_add_bulk():
             email_charge=AccountEmailCharge(amount=0.50),
             buyer_note=buyer_note,
             created_by=current_user.id,
-            created_at=base_time - timedelta(microseconds=len(created)),
         )
         a.is_on_pc = is_on_pc
         a.device_android = request.form.get("device_android") == "on"
@@ -871,6 +868,14 @@ def account_add_bulk():
 
         db.session.add(a)
         created.append(a)
+
+    # Порядок как при добавлении по одной: последняя строка списка — самая
+    # свежая и оказывается сверху (сортировка по created_at desc). Значит,
+    # первой созданной строке даём самый старый created_at.
+    for position, a in enumerate(created):
+        a.created_at = base_time - timedelta(
+            microseconds=len(created) - 1 - position
+        )
 
     db.session.flush()
 

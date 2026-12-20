@@ -1,8 +1,8 @@
 """Массовое добавление аккаунтов: пачка «почта:пароль», общий пароль и дата.
 
 Проверяем разбор строк (пароли со спецсимволами и двоеточиями, мусор,
-повторы), создание аккаунтов с пустым ником, общие поля и порядок
-сверху вниз (первая строка пачки — первая в списке).
+повторы), создание аккаунтов с пустым ником, общие поля и порядок:
+последняя строка списка оказывается сверху — как при добавлении по одной.
 """
 from __future__ import annotations
 
@@ -96,6 +96,17 @@ def test_parse_edge_cases():
     assert by_email["b@test.de"] == "loginpass"
     assert by_email["c@test.de"] == "TABpass"
     assert len(errors) == 4, errors
+
+    # Пробел после двоеточия — просто отступ, пароль без него.
+    spaced, spaced_errors = parse_bulk_accounts(
+        "andreas.becker99@web.de: 6C##wKZaDV\n"
+        "franziska.meier22@web.de: 8y2C$9PTbM"
+    )
+    assert spaced_errors == []
+    assert dict(spaced) == {
+        "andreas.becker99@web.de": "6C##wKZaDV",
+        "franziska.meier22@web.de": "8y2C$9PTbM",
+    }, spaced
     print("OK: крайние случаи разбора и ошибки строк")
 
 
@@ -147,13 +158,14 @@ def test_bulk_add_creates_accounts_in_order():
             )
             .all()
         )
-        assert [a.email for a in ordered] == SAMPLE_EMAILS, [a.email for a in ordered]
+        expected_top_down = list(reversed(SAMPLE_EMAILS))
+        assert [a.email for a in ordered] == expected_top_down, [a.email for a in ordered]
 
     page = client.get("/?tab=working").data.decode("utf-8", "replace")
-    positions = [page.find(email) for email in SAMPLE_EMAILS]
+    positions = [page.find(email) for email in expected_top_down]
     assert all(p >= 0 for p in positions), positions
-    assert positions == sorted(positions), "порядок на странице не сверху вниз"
-    print("OK: 10 аккаунтов созданы с общим паролем, пустым ником и порядком сверху вниз")
+    assert positions == sorted(positions), "порядок на странице не как при добавлении по одной"
+    print("OK: 10 аккаунтов созданы с общим паролем, пустым ником; последняя строка списка сверху")
 
 
 def test_bulk_add_skips_existing_and_reports_garbage():
