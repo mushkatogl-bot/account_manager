@@ -1171,7 +1171,9 @@ def notify_mail():
             mailpoll.mark_notified(message)
             continue
 
-        if message.kind == "listing":
+        # Объявления проданных аккаунтов идут в отдельный канал «Товарка».
+        # У рабочих (не проданных) — обычное уведомление владельцу.
+        if message.kind == "listing" and account is not None and account.sold:
             channel = (current_app.config.get("MAIL_LISTING_CHANNEL") or "").strip()
             # Сначала пробуем богатую карточку: фото + описание + почта.
             if channel and _post_listing_card(message, email, channel):

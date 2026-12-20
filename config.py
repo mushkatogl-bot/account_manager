@@ -58,9 +58,10 @@ class Config:
     # --- Почта (IMAP): GMX / WEB.DE ---
     # Опрос включён. Выключается MAIL_POLL_ENABLED=0.
     MAIL_POLL_ENABLED = os.environ.get("MAIL_POLL_ENABLED", "1") not in ("0", "false", "False")
-    # Какие вкладки опрашивать. «pending» — ожидание, «sold» — проданные
+    # Какие вкладки опрашивать. «pending» — ожидание, «working» — в работе
+    # (чтобы видеть блокировки/удаления у живых аккаунтов), «sold» — проданные
     # (у них нужны только письма о новых объявлениях).
-    MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending,sold")
+    MAIL_POLL_TABS = os.environ.get("MAIL_POLL_TABS", "pending,working,sold")
     # Как часто перепроверять один ящик (минуты). Не частим: GMX не любит
     # частые логины и может временно закрыть доступ.
     MAIL_POLL_EVERY_MINUTES = int(os.environ.get("MAIL_POLL_EVERY_MINUTES", "20"))

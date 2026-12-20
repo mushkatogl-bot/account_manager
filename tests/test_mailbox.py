@@ -328,7 +328,7 @@ def test_auth_error_backoff():
 def test_only_pending_tab_and_test_email():
     with app.app_context():
         admin = User.query.filter_by(username="admin").one()
-        # «В работе» — не должна опрашиваться.
+        # «В работе» — при MAIL_POLL_TABS=pending не опрашивается.
         working = Account(
             created_by=admin.id, reg_date=date(2026, 1, 1),
             email="working@example.com", email_password="p",
@@ -347,6 +347,15 @@ def test_only_pending_tab_and_test_email():
         assert "pending@example.com" in ready
         assert "working@example.com" not in ready
 
+        # Со вкладкой «В работе» — опрашивается и она (блокировки видны).
+        app.config["MAIL_POLL_TABS"] = "pending,working,sold"
+        try:
+            ready = [a.email for a in mailpoll.poll_accounts()]
+            assert "pending@example.com" in ready
+            assert "working@example.com" in ready, ready
+        finally:
+            app.config["MAIL_POLL_TABS"] = "pending"
+
         # Тестовый режим: только один адрес.
         app.config["MAIL_POLL_TEST_EMAIL"] = "pending@example.com"
         try:
@@ -354,7 +363,7 @@ def test_only_pending_tab_and_test_email():
             assert ready == ["pending@example.com"], ready
         finally:
             app.config["MAIL_POLL_TEST_EMAIL"] = ""
-    print("OK: опрашивается только вкладка «Ожидание», тестовый адрес ограничивает")
+    print("OK: опрашиваются «Ожидание» и «В работе», тестовый адрес ограничивает")
 
 
 def test_host_detection():

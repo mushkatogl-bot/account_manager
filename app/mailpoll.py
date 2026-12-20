@@ -1,7 +1,8 @@
 """Опрос почты аккаунтов и раскладка писем по базе.
 
-Кого опрашиваем: только вкладку «Ожидание» (настраивается
-``MAIL_POLL_TABS``), чтобы не дёргать GMX сотнями логинов. Каждый ящик
+Кого опрашиваем: вкладки «Ожидание», «В работе» и проданные
+(настраивается ``MAIL_POLL_TABS``), чтобы не дёргать GMX сотнями логинов
+и видеть блокировки даже у нормальных рабочих аккаунтов. Каждый ящик
 опрашивается не чаще ``MAIL_POLL_EVERY_MINUTES``; после ошибки входа
 ящик отдыхает ``MAIL_AUTH_BACKOFF_HOURS``.
 
@@ -72,7 +73,7 @@ def paused():
 
 
 def poll_tabs():
-    raw = (current_app.config.get("MAIL_POLL_TABS") or "pending,sold").strip()
+    raw = (current_app.config.get("MAIL_POLL_TABS") or "pending,working,sold").strip()
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
