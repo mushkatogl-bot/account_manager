@@ -741,7 +741,11 @@ def test_replace_proxy():
 
         previous = db.session.get(Proxy, old_id)
         assert previous.account_id is None, "старая осталась привязана к аккаунту"
-        assert previous.status in ("free", "dead")
+        assert previous.status == "dead", (
+            f"заменённая прокси не должна возвращаться в пул: {previous.status}"
+        )
+        assert previous.status != "free"
+        assert "заменена" in (previous.note or "")
 
         # Профиль обновлён на месте, а не пересоздан.
         assert len(STATE["updated"]) == 1, STATE["updated"]

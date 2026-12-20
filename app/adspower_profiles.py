@@ -264,9 +264,10 @@ def snapshot_and_delete(account, *, actor=None):
 def replace_proxy(account, *, validate=None):
     """Меняет прокси аккаунта на новую из пула.
 
-    Старую возвращаем в пул, если она живая, или помечаем ``dead``, если
-    нет — иначе она снова кому-то достанется. Профиль в AdsPower
-    обновляем на месте: куки и отпечаток сохраняются.
+    Старую прокси не возвращаем в пул, даже если она отвечает: раз её
+    меняют, с ней что-то не так. Помечаем ``dead`` с пометкой «заменена»,
+    чтобы она больше никому не выдавалась. Профиль в AdsPower обновляем
+    на месте: куки и отпечаток сохраняются.
     """
     owner_id = _owner(account)
     old = account.proxy_record
@@ -274,19 +275,10 @@ def replace_proxy(account, *, validate=None):
     if validate is None:
         validate = bool(current_app.config.get("PROXY_VALIDATE", True))
 
-    # Решаем заранее, что делать со старой, но в пул её пока не отдаём:
-    # иначе take_free может выбрать её же и «замена» ничего не изменит.
-    old_target = ""
+    # Старую прокси сразу снимаем с аккаунта и помечаем мёртвой: в пул она
+    # не возвращается (её меняют, потому что с ней проблемы) и take_free её
+    # больше не возьмёт. Если новую взять не удалось — откатываем обратно.
     if old is not None:
-        alive = False
-        if validate:
-            try:
-                alive, _ip, _reason = proxies.check_proxy(old)
-            except Exception:  # noqa: BLE001 — проверка не должна мешать замене
-                alive = False
-        # Без проверки не угадываем: заменённую прокси списываем, вернуть
-        # её в пул можно кнопкой «Вернуть» на странице «Прокси».
-        old_target = "free" if (alive and validate) else "dead"
         old.status = "dead"
         db.session.commit()
 
@@ -308,11 +300,10 @@ def replace_proxy(account, *, validate=None):
         )
 
     if old is not None:
-        old.status = old_target
+        old.status = "dead"
         old.account_id = None
         old.assigned_at = None
-        if old_target == "dead":
-            old.note = "заменена: не прошла проверку"[:255]
+        old.note = "заменена вручную: больше не используется"[:255]
         db.session.commit()
 
     profile_id = account.adspower_profile_id
@@ -339,7 +330,7 @@ def replace_proxy(account, *, validate=None):
 
     _log("adspower_proxy_replaced", account,
          f"прокси {old.address if old else '—'} → {new.address}"
-         f" (старая: {old_target or '—'})")
+         f" (старая списана)")
     db.session.commit()
     return new, old
 

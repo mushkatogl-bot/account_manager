@@ -655,7 +655,7 @@
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-dark" id="e_ads_proxy_replace"
                         onclick="adsProxyReplace()"
-                        title="Взять новую прокси из пула. Старая вернётся в пул, если живая, иначе спишется. Куки и отпечаток сохранятся.">
+                        title="Взять новую прокси из пула. Старая помечается невалидной и в пул не возвращается. Куки и отпечаток сохранятся.">
                   {{ account_icon('refresh') }} Заменить прокси
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-danger" id="e_ads_delete"
@@ -1574,14 +1574,14 @@ async function adsRecreate() {
 async function adsProxyReplace() {
     const id = document.getElementById("editForm").dataset.accId;
     if (!id) return;
-    if (!confirm("Заменить прокси на новую из пула?\n\nСтарая вернётся в пул, если она рабочая, иначе спишется. Куки и отпечаток сохранятся.")) return;
+    if (!confirm("Заменить прокси на новую из пула?\n\nСтарая будет помечена невалидной и больше не вернётся в пул. Куки и отпечаток сохранятся.")) return;
 
     const data = await adsPost(id, "proxy-replace");
     if (!data) return;
     await loadAdsProfile(id);
     let text = `Новая прокси: ${data.address}`;
     if (data.old) {
-        text += `\nБыла: ${data.old} (${data.old_status === "dead" ? "списана" : "вернулась в пул"})`;
+        text += `\nБыла: ${data.old} (списана, в пул не возвращается)`;
     }
     if (!data.profile_updated) {
         text += "\n\nПрофиля в Ads Browser нет — прокси заменена только в базе.";
