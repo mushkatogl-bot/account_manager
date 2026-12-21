@@ -84,6 +84,7 @@ def run():
                     # если в пуле регистрации есть свободная прокси.
                     result = register_existing_account(
                         account_id, phone_id=phone_id, log=log.info, purpose="reg",
+                        mail_timeout=int(app.config.get("KA_AUTO_MAIL_TIMEOUT", 90)),
                     )
                     phone_awake = True
                     status = (result or {}).get("status")

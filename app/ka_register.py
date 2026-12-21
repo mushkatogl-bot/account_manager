@@ -706,6 +706,72 @@ def used_registration_ips(owner_id, purpose="reg"):
     return ips
 
 
+def _exit_ip_fast(proxy, timeout=22):
+    """Быстро узнать exit IPv4 прокси (без гео и KA)."""
+    mapping = {"http": _requests_proxy_url(proxy), "https": _requests_proxy_url(proxy)}
+    for url in ("https://ipinfo.io/ip", "https://api.ipify.org"):
+        try:
+            response = requests.get(url, proxies=mapping, timeout=timeout, headers={"User-Agent": UA})
+            text = (response.text or "").strip()
+            match = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})$", text)
+            if response.status_code == 200 and match:
+                return match.group(1)
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def dedupe_registration_pool(owner_id, purpose="reg", log=_log_default, workers=10):
+    """Проверяет exit IP свободных прокси пула регистрации и оставляет
+    свободными только уникальные: один exit IP = одна прокси. Дубли и IP,
+    уже занятые busy/dead-прокси, помечаются dead.
+
+    Возвращает dict: checked, kept (id, ip), killed (id, ip), unique_ips.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = purpose or "reg"
+    free = (
+        Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=pool)
+        .order_by(Proxy.id.asc())
+        .all()
+    )
+    occupied = used_registration_ips(owner_id, pool)
+    results = {}
+    if free:
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+            futures = {executor.submit(_exit_ip_fast, proxy): proxy.id for proxy in free}
+            for future, proxy_id in futures.items():
+                try:
+                    results[proxy_id] = future.result() or ""
+                except Exception:  # noqa: BLE001
+                    results[proxy_id] = ""
+
+    kept, killed = [], []
+    for proxy in free:
+        ip = results.get(proxy.id) or ""
+        if not ip:
+            # Не смогли определить IP (таймаут) — оставляем свободной,
+            # окончательно проверится при выдаче.
+            kept.append((proxy.id, ""))
+            continue
+        if ip in occupied:
+            proxy.status = "dead"
+            proxy.note = f"exit {ip} дубль/уже занят — не уникальный IP"[:255]
+            killed.append((proxy.id, ip))
+            continue
+        occupied.add(ip)
+        proxy.note = f"exit {ip} (уникальный)"[:255]
+        kept.append((proxy.id, ip))
+    db.session.commit()
+    unique_ips = sorted({ip for _, ip in kept if ip})
+    log(
+        f"Пул регистрации: проверено {len(free)}, оставлено уникальных {len(kept)} "
+        f"(IP: {len(unique_ips)}), дублей помечено dead: {len(killed)}"
+    )
+    return {"checked": len(free), "kept": kept, "killed": killed, "unique_ips": unique_ips}
+
+
 def _pick_registration_proxy(owner_id, purpose, tried, log):
     """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
 
@@ -916,7 +982,7 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
 
 def register_existing_account(account_id, *, owner_id=None, phone_id=None,
                               log=_log_default, max_proxy_tries=3,
-                              mail_timeout=210, purpose="reg"):
+                              mail_timeout=90, purpose="reg"):
     """Авторегистрация для аккаунта, уже созданного на сайте (массовое добавление).
 
     Берёт прокси из пула регистрации, меняет прокси на облачном телефоне,
@@ -942,7 +1008,8 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
     if not Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=purpose).first():
         raise NoProxyError("в пуле регистрации нет свободных прокси")
 
-    ensure_phone_on(phone_id, log=log)
+    # Почту и прокси проверяем ДО включения облачного телефона: телефон
+    # стартует только когда прокси уже выбрана и проверена.
     try:
         inbox_uid_before = mailbox_max_uid(email, email_password)
     except Exception as error:  # noqa: BLE001
@@ -952,6 +1019,7 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
     nick = nick_for(email)
     ka_password = generate_password()
     tried = set()
+    phone_ready = False
     for attempt in range(1, max_proxy_tries + 1):
         proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
         if proxy is None:
@@ -962,6 +1030,9 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
             f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
         )
         try:
+            if not phone_ready:
+                ensure_phone_on(phone_id, log=log)
+                phone_ready = True
             actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
             geo = _verify_phone_geo(proxy, geo, actual_ip, log)
             started = time.time()
