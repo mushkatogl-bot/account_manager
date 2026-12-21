@@ -546,17 +546,20 @@
         <div class="modal-body">
           <div class="row g-3">
             <div class="col-md-6">
-              <label class="form-label">{{ account_icon('calendar') }} Дата регистрации <span class="text-danger">*</span></label>
-              <input type="date" name="reg_date" class="form-control" required>
+              <label class="form-label">{{ account_icon('calendar') }} Дата регистрации <span class="text-danger bulk-auto-optional">*</span></label>
+              <input type="date" name="reg_date" id="bulk_reg_date" class="form-control" required>
             </div>
             <div class="col-md-6">
               <label class="form-label">{{ account_icon('pending') }} Время регистрации</label>
-              <input type="time" name="reg_time" class="form-control">
+              <input type="time" name="reg_time" id="bulk_reg_time" class="form-control">
             </div>
             <div class="col-md-6">
-              <label class="form-label">{{ account_icon('key') }} Пароль от аккаунта <span class="text-danger">*</span></label>
-              <input type="text" name="account_password" class="form-control" required>
-              <div class="form-text">Один пароль для всех аккаунтов из пачки.</div>
+              <label class="form-label">{{ account_icon('key') }} Пароль от аккаунта <span class="text-danger bulk-auto-optional">*</span></label>
+              <input type="text" name="account_password" id="bulk_account_password" class="form-control" required>
+              <div class="form-text">
+                Один пароль для всех аккаунтов из пачки.
+                <span class="d-none" id="bulk_auto_fields_hint">При автоотправке пароль генерируется для каждого аккаунта, а дата и время регистрации ставятся автоматически при приходе письма.</span>
+              </div>
             </div>
             <div class="col-md-6">
               <label class="form-label">{{ account_icon('payment') }} Цена за номер ($)</label>
@@ -663,8 +666,8 @@
                 Аккаунты создадутся как обычно, а фоновый воркер сам зарегистрирует почты в приложении Kleinanzeigen
                 на облачном телефоне DuoPlus. Прокси берутся из отдельного
                 <a href="{{ url_for('adspower_views.proxy_pool_registration') }}" target="_blank">пула «Для регистрации»</a>
-                (сейчас свободно: <strong>{{ reg_free_count or 0 }}</strong>). Ник и пароль KA генерируются для каждого аккаунта;
-                письма и ссылки сохранятся в аккаунте.
+                (сейчас свободно: <strong>{{ reg_free_count or 0 }}</strong>). Дата и время регистрации, ник и пароль KA
+                проставятся автоматически при приходе письма; письма и ссылки сохранятся в аккаунте.
               </div>
             </div>
             {% endif %}
@@ -2763,6 +2766,34 @@ async function deleteWorkIncome(incomeId, accId, button) {
     }
     area.addEventListener("input", update);
     update();
+
+    // «Добавить через облачный телефон»: дата и пароль не обязательны —
+    // их проставит воркер при фактической регистрации.
+    const auto = document.getElementById("bulk_auto_send");
+    const dateInput = document.getElementById("bulk_reg_date");
+    const pwdInput = document.getElementById("bulk_account_password");
+    const autoHint = document.getElementById("bulk_auto_fields_hint");
+    function syncBulkAuto() {
+        const on = !!(auto && auto.checked);
+        if (dateInput) {
+            dateInput.required = !on;
+            dateInput.disabled = on;
+            if (on) dateInput.value = "";
+        }
+        if (pwdInput) {
+            pwdInput.required = !on;
+            pwdInput.disabled = on;
+            if (on) pwdInput.value = "";
+        }
+        document.querySelectorAll(".bulk-auto-optional").forEach(function (el) {
+            el.classList.toggle("d-none", on);
+        });
+        if (autoHint) autoHint.classList.toggle("d-none", !on);
+    }
+    if (auto) {
+        auto.addEventListener("change", syncBulkAuto);
+        syncBulkAuto();
+    }
 })();
 </script>
 {% endblock %}

@@ -59,9 +59,8 @@ with app.app_context():
 def test_bulk_auto_send_only_admin():
     client = app.test_client()
     _login(client, ADMIN_ID)
+    # В авторежиме дата и пароль не обязательны: воркер проставит их сам
     resp = client.post("/account/add-bulk", data={
-        "reg_date": "2026-12-21", "reg_time": "12:00",
-        "account_password": "SharedPass1!",
         "accounts_text": "auto.one@gmx.de:mailpass1\nauto.two@gmx.de:mailpass2\n",
         "status": "online", "current_tab": "pending", "auto_send": "on",
     })
@@ -71,7 +70,9 @@ def test_bulk_auto_send_only_admin():
         assert len(rows) == 2 and all(a.auto_send for a in rows)
         assert all(a.created_by == ADMIN_ID for a in rows)
         assert all(a.status == "Anmelden" for a in rows), [a.status for a in rows]
-        print("OK: админ — галка «через облачный телефон» ставит аккаунты в очередь со статусом Anmelden")
+        assert all(a.reg_date == datetime.utcnow().date() for a in rows)
+        assert all(a.account_password == "" for a in rows)
+        print("OK: админ — галка «через облачный телефон» ставит в очередь без даты и пароля (Anmelden)")
 
     client2 = app.test_client()
     _login(client2, USER_ID)
@@ -260,7 +261,7 @@ def test_second_link_admin_highlight_modal_and_delay_page():
 
 def test_register_existing_account_updates_same_row():
     with app.app_context():
-        acc = Account(reg_date=datetime.utcnow().date(), email="existing.reg@gmx.de",
+        acc = Account(reg_date=datetime(2020, 1, 1).date(), email="existing.reg@gmx.de",
                       email_password="mailpass", account_password="SharedOld1!",
                       nick=None, status="online", created_by=ADMIN_ID, comment="заметка")
         db.session.add(acc); db.session.commit()
@@ -303,6 +304,7 @@ def test_register_existing_account_updates_same_row():
             account = db.session.get(Account, acc_id)
             assert Account.query.filter_by(email="existing.reg@gmx.de").count() == 1
             assert account.nick == "existing"
+            assert account.reg_date == datetime.utcnow().date(), account.reg_date
             assert account.status == "Anmelden"
             assert account.auto_link is True and account.reg_plz == "12345"
             assert account.auto_send is False and account.auto_send_error is None

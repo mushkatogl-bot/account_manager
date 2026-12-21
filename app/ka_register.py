@@ -738,6 +738,9 @@ def _save_existing_account(account, *, nick, account_password, proxy, geo, phone
         f"Прокси регистрации: {proxy.one_line}; exit IP {exit_ip}; PLZ {plz or '—'}."
     )
     old_status = account.status or "online"
+    # Дата и время регистрации — фактические (момент прихода письма KA).
+    account.reg_date = now.date()
+    account.reg_time = now.strftime("%H:%M")
     account.nick = nick
     account.account_password = account_password
     account.status = "Anmelden"

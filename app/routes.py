@@ -864,19 +864,34 @@ def account_add_bulk():
     status = request.form.get("status", "Anmelden")
     if status not in ACCOUNT_STATUSES:
         status = "Anmelden"
+    # Галка «Добавить через облачный телефон» доступна только админу:
+    # аккаунты создаются сразу, а фоновый воркер сам отправит ссылки.
+    # В этом режиме дата регистрации и пароль не обязательны: дата ставится
+    # при фактической регистрации, пароль генерируется для каждого аккаунта.
+    auto_send = request.form.get("auto_send") == "on" and current_user.role == "admin"
 
-    if not reg_date_str or not account_password or not accounts_text.strip():
+    if not accounts_text.strip():
+        flash("Вставьте список почт с паролями!", "danger")
+        return redirect(url_for("routes.index", tab=current_tab))
+    if not auto_send and (not reg_date_str or not account_password):
         flash(
             "Заполните дату регистрации, пароль от аккаунта и список почт с паролями!",
             "danger",
         )
         return redirect(url_for("routes.index", tab=current_tab))
 
-    try:
-        reg_date = datetime.strptime(reg_date_str, "%Y-%m-%d").date()
-    except ValueError:
-        flash("Неверный формат даты", "danger")
-        return redirect(url_for("routes.index", tab=current_tab))
+    if reg_date_str:
+        try:
+            reg_date = datetime.strptime(reg_date_str, "%Y-%m-%d").date()
+        except ValueError:
+            if not auto_send:
+                flash("Неверный формат даты", "danger")
+                return redirect(url_for("routes.index", tab=current_tab))
+            reg_date = datetime.utcnow().date()
+    else:
+        # Для авторежима — временная дата; воркер заменит её на фактическую
+        # дату регистрации, когда письмо KA придёт.
+        reg_date = datetime.utcnow().date()
 
     cost_str = (request.form.get("cost_amount") or "").strip()
     try:
@@ -904,9 +919,6 @@ def account_add_bulk():
 
     is_on_pc = request.form.get("is_on_pc") == "on"
     buyer_note = (request.form.get("buyer_note") or "").strip() or None
-    # Галка «Добавить через облачный телефон» доступна только админу:
-    # аккаунты создаются сразу, а фоновый воркер сам отправит ссылки.
-    auto_send = request.form.get("auto_send") == "on" and current_user.role == "admin"
     # Аккаунт из очереди облачного телефона ещё не вошёл — стартует с «Anmelden»;
     # после создания профиля AdsPower / появления куки статус станет online.
     if auto_send:
