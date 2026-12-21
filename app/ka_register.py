@@ -911,6 +911,8 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
         raise KaRegisterError(f"почта {email}: не удалось войти по IMAP ({error})") from error
     log(f"{email}: почта доступна, последний UID {inbox_uid_before}")
 
+    nick = nick_for(email)
+    ka_password = generate_password()
     tried = set()
     for attempt in range(1, max_proxy_tries + 1):
         proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
@@ -921,15 +923,11 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
             f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
             f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
         )
-        nick = nick_for(email)
-        ka_password = generate_password()
-        submitted = False
         try:
             actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
             geo = _verify_phone_geo(proxy, geo, actual_ip, log)
             started = time.time()
             register_in_app(phone_id, email, nick, ka_password, log=log)
-            submitted = True
             log(f"{email}: ждём письмо KA (до {mail_timeout} с)…")
             mail, folder = wait_registration_email(
                 email, email_password, inbox_uid_before,
@@ -954,20 +952,19 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
                 "duoplus_proxy_id": duoplus_proxy_id,
             }
         except Exception as error:  # noqa: BLE001
-            log(f"{email}: попытка {attempt} не удалась: {error}")
-            if "приложение не подтвердило" in str(error):
-                submitted = True
+            log(f"{email}: попытка {attempt} (прокси #{proxy.id}) не удалась: {error}")
             try:
                 proxy.status = "dead"
                 proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
                 db.session.commit()
             except Exception:  # noqa: BLE001
                 db.session.rollback()
-            if submitted or attempt >= max_proxy_tries:
+            if attempt >= max_proxy_tries:
                 return {
                     "status": "no_mail" if "письмо KA не пришло" in str(error) else "failed",
                     "email": email, "error": str(error), "proxy_id": proxy.id,
                     "password": ka_password, "nick": nick,
                 }
+            log(f"{email}: меняю прокси и пробуем ещё раз…")
             continue
     return {"status": "failed", "email": email, "error": "попытки закончились"}
