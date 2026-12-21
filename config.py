@@ -116,3 +116,5 @@ class Config:
     ).rstrip("/")
     DUOPLUS_API_KEY = os.environ.get("DUOPLUS_API_KEY", "").strip()
     DUOPLUS_PHONE_ID = os.environ.get("DUOPLUS_PHONE_ID", "").strip()
+    # Задержка перед открытием второй ссылки в стартовой вкладке AdsPower (сек).
+    ADS_LINK_DELAY_SECONDS = int(os.environ.get("ADS_LINK_DELAY_SECONDS", "60"))

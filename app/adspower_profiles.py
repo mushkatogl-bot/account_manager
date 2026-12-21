@@ -79,6 +79,18 @@ def _log(action, account, details):
     ))
 
 
+def _startup_tabs(account):
+    """Стартовые вкладки профиля: вторая ссылка регистрации (если пришла)."""
+    try:
+        from app import second_link
+
+        tab = second_link.startup_tab_url(account.id)
+    except Exception:  # noqa: BLE001 — вкладка не должна ломать создание профиля
+        current_app.logger.exception("не удалось подготовить стартовую вкладку %s", account.email)
+        tab = ""
+    return [tab] if tab else None
+
+
 def build_snapshot(profile, *, fingerprint=None, cookies=None):
     """Снапшот профиля: всё, что нужно, чтобы собрать его заново."""
     profile = profile or {}
@@ -146,6 +158,7 @@ def create_for_account(account, actor=None):
 
     fingerprint = adspower.build_fingerprint()
     group_id = _group(owner_id)
+    startup_tabs = _startup_tabs(account)
     try:
         profile_id = adspower.create_profile(
             name=account.email,
@@ -155,6 +168,7 @@ def create_for_account(account, actor=None):
             fingerprint=fingerprint,
             group_id=group_id,
             platform=_platform(),
+            tabs=startup_tabs,
             owner_id=owner_id,
         )
     except Exception:
@@ -612,6 +626,7 @@ def recreate_for_account(account, actor=None):
         cookies=snapshot.get("cookies") or None,
         group_id=group_id,
         platform=snapshot.get("platform") or _platform(),
+        tabs=_startup_tabs(account),
         owner_id=owner_id,
     )
 

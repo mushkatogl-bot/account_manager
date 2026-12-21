@@ -1,0 +1,123 @@
+"""Фоновый воркер автоматической отправки ссылок через облачный телефон.
+
+Берёт аккаунты с ``Account.auto_send = True`` (галка «Добавить через
+облачный телефон» в модалке массового добавления), регистрирует их почты в
+приложении Kleinanzeigen на облачном телефоне DuoPlus, используя прокси из
+отдельного пула ``purpose='reg'``, ждёт письмо и сохраняет результат в тот
+же аккаунт. Когда очередь пуста — выключает телефон, чтобы не платить за
+простой. Появление новых аккаунтов в очереди снова включает телефон.
+
+Запуск: /srv/account_manager/venv/bin/python ka_auto_worker.py
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from datetime import datetime
+
+from app import create_app, db
+from app.ka_register import (
+    NoProxyError,
+    power_off_phone,
+    register_existing_account,
+)
+from app.models import Account, Log
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("ka_auto_worker")
+
+POLL_SECONDS = float(os.environ.get("KA_AUTO_POLL_SECONDS", "8"))
+NO_PROXY_SLEEP = float(os.environ.get("KA_AUTO_NO_PROXY_SLEEP", "20"))
+
+
+def _mark_failed(account_id, message):
+    """Снимает аккаунт с очереди и сохраняет текст ошибки для админа."""
+    db.session.rollback()
+    account = db.session.get(Account, account_id)
+    if account is None:
+        return
+    account.auto_send = False
+    account.auto_send_at = datetime.utcnow()
+    account.auto_send_error = (message or "ошибка автоотправки")[:255]
+    db.session.add(Log(
+        user_id=account.created_by,
+        username="DuoPlus",
+        action="ka_auto_send_error",
+        target=account.email,
+        details=(message or "")[:500],
+    ))
+    db.session.commit()
+
+
+def run():
+    app = create_app()
+    with app.app_context():
+        phone_id = (app.config.get("DUOPLUS_PHONE_ID") or "").strip()
+        if not phone_id:
+            log.error("DUOPLUS_PHONE_ID не задан — воркеру нечем регистрировать")
+            return
+        log.info("Воркер автоотправки запущен, телефон %s", phone_id)
+        phone_awake = False
+        while True:
+            try:
+                account = (
+                    Account.query.filter_by(auto_send=True)
+                    .order_by(Account.id.asc())
+                    .first()
+                )
+                if account is None:
+                    if phone_awake:
+                        power_off_phone(phone_id, log=log.info)
+                        phone_awake = False
+                    db.session.remove()
+                    time.sleep(POLL_SECONDS)
+                    continue
+
+                account_id, email = account.id, account.email
+                log.info("Автоотправка: беру аккаунт #%s %s", account_id, email)
+                try:
+                    # register_existing_account сам включит телефон, только
+                    # если в пуле регистрации есть свободная прокси.
+                    result = register_existing_account(
+                        account_id, phone_id=phone_id, log=log.info, purpose="reg",
+                    )
+                    phone_awake = True
+                    status = (result or {}).get("status")
+                    log.info("Автоотправка #%s %s: %s", account_id, email, status)
+                    if status != "created":
+                        _mark_failed(
+                            account_id,
+                            (result or {}).get("error") or f"статус: {status}",
+                        )
+                except NoProxyError as error:
+                    # Пул регистрации пуст (или все прокси отбракованы) —
+                    # не снимаем аккаунт с очереди, ждём новые прокси.
+                    log.info("Автоотправка #%s ждёт прокси в пуле регистрации: %s", account_id, error)
+                    power_off_phone(phone_id, log=log.info)
+                    phone_awake = False
+                    db.session.rollback()
+                    db.session.remove()
+                    time.sleep(NO_PROXY_SLEEP)
+                    continue
+                except Exception as error:  # noqa: BLE001
+                    phone_awake = True
+                    log.exception("Автоотправка #%s не удалась: %s", account_id, error)
+                    _mark_failed(account_id, str(error))
+                db.session.remove()
+                time.sleep(2)
+            except Exception:  # noqa: BLE001
+                log.exception("Ошибка цикла воркера автоотправки")
+                try:
+                    db.session.rollback()
+                    db.session.remove()
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(5)
+
+
+if __name__ == "__main__":
+    run()

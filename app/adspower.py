@@ -483,9 +483,14 @@ def create_profile(
     platform=DEFAULT_PLATFORM,
     fakey="",
     remark="",
+    tabs=None,
     owner_id=None,
 ):
-    """Создаёт профиль. Возвращает profile_id."""
+    """Создаёт профиль. Возвращает profile_id.
+
+    ``tabs`` — стартовые вкладки браузера (в AdsPower это ``openfb_urls``):
+    например, вторая ссылка регистрации Kleinanzeigen.
+    """
     profile_name = (name or "").strip()
     if not profile_name:
         raise AdsPowerError("У аккаунта не заполнен email")
@@ -512,6 +517,9 @@ def create_profile(
             cookies if isinstance(cookies, str)
             else json.dumps(cookies, ensure_ascii=False)
         )
+    startup_tabs = [str(url).strip() for url in (tabs or []) if str(url or "").strip()]
+    if startup_tabs:
+        payload["tabs"] = startup_tabs[:5]
 
     data = _request(
         "POST", "/api/v2/browser-profile/create",

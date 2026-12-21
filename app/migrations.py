@@ -40,6 +40,9 @@ MISSING_COLUMNS = [
     ("accounts", "auto_link_at", "TIMESTAMP"),
     ("accounts", "reg_plz", "VARCHAR(16)"),
     ("accounts", "reg_proxy", "VARCHAR(255)"),
+    ("accounts", "auto_send", "BOOLEAN DEFAULT FALSE"),
+    ("accounts", "auto_send_at", "TIMESTAMP"),
+    ("accounts", "auto_send_error", "VARCHAR(255)"),
     ("mail_messages", "registration_links", "TEXT"),
     ("mail_messages", "support_outcome", "VARCHAR(16)"),
     ("mail_messages", "registration_stage", "VARCHAR(16)"),
@@ -62,6 +65,7 @@ MISSING_COLUMNS = [
     ("users", "paypal_enabled", "BOOLEAN DEFAULT TRUE"),
     ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
     ("proxies", "owner_id", "INTEGER"),
+    ("proxies", "purpose", "VARCHAR(16) DEFAULT 'ads'"),
 ]
 
 

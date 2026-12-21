@@ -51,6 +51,10 @@ class KaRegisterError(RuntimeError):
     """Понятная ошибка регистрации."""
 
 
+class NoProxyError(KaRegisterError):
+    """В пуле регистрации нет подходящих свободных прокси."""
+
+
 def _log_default(message):
     print(message, flush=True)
 
@@ -241,10 +245,10 @@ def check_proxy_for_registration(proxy):
     }, ""
 
 
-def choose_free_proxy(owner_id, log=_log_default):
-    """Берёт первую свободную прокси владельца, которая реально годится."""
+def choose_free_proxy(owner_id, log=_log_default, purpose="reg"):
+    """Берёт первую свободную прокси владельца из пула регистрации."""
     candidates = (
-        Proxy.query.filter_by(owner_id=owner_id, status="free")
+        Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=purpose or "reg")
         .order_by(Proxy.id.asc())
         .all()
     )
@@ -670,8 +674,126 @@ def save_account(*, owner_id, email, email_password, nick, account_password,
 # ============================================================
 # Полный цикл по одной почте
 # ============================================================
+def _pick_registration_proxy(owner_id, purpose, tried, log):
+    """Свободная прокси из пула регистрации, прошедшая проверку DE/KA."""
+    candidates = (
+        Proxy.query.filter_by(
+            owner_id=owner_id, status="free", purpose=purpose or "reg"
+        )
+        .order_by(Proxy.id.asc())
+        .all()
+    )
+    for cand in candidates:
+        if cand.id in tried:
+            continue
+        checked, reason = check_proxy_for_registration(cand)
+        if checked is None:
+            cand.status = "dead"
+            cand.note = (reason or "не прошла проверку для KA")[:255]
+            db.session.commit()
+            log(f"прокси #{cand.id} {cand.address} отбракована: {reason}")
+            continue
+        return cand, checked
+    return None, None
+
+
+def _verify_phone_geo(proxy, geo, actual_ip, log):
+    """Сверяет фактический exit IP телефона с проверенным; уточняет PLZ."""
+    if actual_ip == geo["ip"]:
+        return geo
+    log(f"прокси #{proxy.id}: телефон вышел с {actual_ip}, ожидали {geo['ip']} — уточняю PLZ")
+    actual_geo = geo_ip(actual_ip)
+    if (actual_geo.get("countryCode") or "").upper() != "DE":
+        raise KaRegisterError(
+            f"телефон вышел не в Германию: {actual_ip} ({actual_geo.get('countryCode')})"
+        )
+    return {
+        "ip": actual_ip,
+        "plz": actual_geo.get("zip") or "",
+        "city": actual_geo.get("city") or geo.get("city") or "",
+        "region": actual_geo.get("regionName") or "",
+        "isp": actual_geo.get("isp") or "",
+    }
+
+
+def _save_existing_account(account, *, nick, account_password, proxy, geo, phone_id,
+                           mail, folder, inbox_uid_before, log=_log_default):
+    """Записывает результат авторегистрации в уже существующий аккаунт
+    (созданный массовым добавлением с галкой «через облачный телефон»)."""
+    now = datetime.utcnow()
+    links = mail.get("registration_links") or []
+    link = mail.get("registration_link") or (links[0] if links else "")
+    uid = int(mail.get("uid") or 0)
+    mail_uid_last = uid if folder == "INBOX" else inbox_uid_before
+    plz = (geo or {}).get("plz") or ""
+    exit_ip = (geo or {}).get("ip") or ""
+    auto_line = (
+        f"Ссылка создана автоматически {now:%d.%m.%Y %H:%M} (DuoPlus {phone_id}). "
+        f"Прокси регистрации: {proxy.one_line}; exit IP {exit_ip}; PLZ {plz or '—'}."
+    )
+    old_status = account.status or "online"
+    account.nick = nick
+    account.account_password = account_password
+    account.status = "Anmelden"
+    account.auto_link = True
+    account.auto_link_at = now
+    account.reg_plz = plz or None
+    account.reg_proxy = proxy.one_line
+    account.mail_uid_last = mail_uid_last
+    account.mail_checked_at = now
+    account.auto_send = False
+    account.auto_send_at = now
+    account.auto_send_error = None
+    existing_comment = (account.comment or "").strip()
+    account.comment = f"{existing_comment}\n{auto_line}".strip() if existing_comment else auto_line
+
+    proxy.status = "busy"
+    proxy.account_id = account.id
+    proxy.assigned_at = now
+    proxy.note = f"рег. KA {now:%d.%m.%Y}; exit {exit_ip}; PLZ {plz or '—'}"[:255]
+
+    db.session.add(MailMessage(
+        account_id=account.id,
+        uid=uid,
+        sender=(mail.get("sender") or "")[:255],
+        subject=(mail.get("subject") or "")[:255],
+        received_at=mail.get("received_at"),
+        snippet=mail.get("snippet"),
+        links=json.dumps(mail.get("links") or [], ensure_ascii=False),
+        kind=mail.get("kind") or "registration",
+        registration_link=link or None,
+        registration_links=json.dumps(links, ensure_ascii=False),
+        registration_stage=mail.get("registration_stage") or None,
+        is_read=False,
+        is_notified=True,
+    ))
+    if old_status != account.status:
+        db.session.add(StatusHistory(
+            account_id=account.id,
+            old_status=old_status,
+            new_status=account.status,
+            changed_by=account.created_by,
+            changed_by_username="DuoPlus",
+        ))
+    owner = db.session.get(User, account.created_by)
+    db.session.add(Log(
+        user_id=account.created_by,
+        username=(owner.username if owner else "system"),
+        action="ka_auto_register",
+        target=account.email,
+        details=(
+            f"Ссылка создана автоматически (DuoPlus {phone_id}); "
+            f"ник {nick}; прокси {proxy.one_line}; exit {exit_ip}; "
+            f"PLZ {plz or '—'}; ссылка {link}"
+        )[:500],
+    ))
+    db.session.commit()
+    log(f"СОХРАНЁН аккаунт #{account.id} {account.email}: ник {nick}, PLZ {plz or '—'}, прокси #{proxy.id}")
+    return account
+
+
 def register_email(email, email_password, owner_id=1, phone_id=None,
-                   log=_log_default, max_proxy_tries=3, mail_timeout=210):
+                   log=_log_default, max_proxy_tries=3, mail_timeout=210, purpose="reg"):
     phone_id = phone_id or (current_app.config.get("DUOPLUS_PHONE_ID") or "").strip()
     if not phone_id:
         raise KaRegisterError("DUOPLUS_PHONE_ID не задан в окружении")
@@ -690,27 +812,9 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
 
     tried = set()
     for attempt in range(1, max_proxy_tries + 1):
-        proxy = None
-        # Берём свободную прокси (уже проверенную внутри choose_free_proxy).
-        candidates = (
-            Proxy.query.filter_by(owner_id=owner_id, status="free")
-            .order_by(Proxy.id.asc()).all()
-        )
-        geo = None
-        for cand in candidates:
-            if cand.id in tried:
-                continue
-            checked, reason = check_proxy_for_registration(cand)
-            if checked is None:
-                cand.status = "dead"
-                cand.note = (reason or "не прошла проверку для KA")[:255]
-                db.session.commit()
-                log(f"прокси #{cand.id} {cand.address} отбракована: {reason}")
-                continue
-            proxy, geo = cand, checked
-            break
+        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
         if proxy is None:
-            raise KaRegisterError("в пуле не осталось подходящих свободных прокси")
+            raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
         tried.add(proxy.id)
         log(
             f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
@@ -719,22 +823,7 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
 
         try:
             actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
-            if actual_ip != geo["ip"]:
-                # Выход телефона не совпал с проверкой — уточняем гео по факту.
-                log(f"прокси #{proxy.id}: телефон вышел с {actual_ip}, ожидали {geo['ip']} — уточняю PLZ")
-                actual_geo = geo_ip(actual_ip)
-                if (actual_geo.get("countryCode") or "").upper() == "DE":
-                    geo = {
-                        "ip": actual_ip,
-                        "plz": actual_geo.get("zip") or "",
-                        "city": actual_geo.get("city") or geo.get("city") or "",
-                        "region": actual_geo.get("regionName") or "",
-                        "isp": actual_geo.get("isp") or "",
-                    }
-                else:
-                    raise KaRegisterError(
-                        f"телефон вышел не в Германию: {actual_ip} ({actual_geo.get('countryCode')})"
-                    )
+            geo = _verify_phone_geo(proxy, geo, actual_ip, log)
 
             nick = nick_for(email)
             ka_password = generate_password()
@@ -765,17 +854,111 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
                 "duoplus_proxy_id": duoplus_proxy_id,
             }
         except Exception as error:  # noqa: BLE001
-            submitted = "регистрация отправлена" in str(error) or "не пришло" in str(error)
             log(f"{email}: попытка {attempt} не удалась: {error}")
             proxy.status = "dead"
             proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
             db.session.commit()
-            if submitted and "письмо KA не пришло" in str(error):
-                # Регистрация в приложении уже отправлена, но письма нет —
-                # почту пропускаем (как просили), идём к следующей.
+            if "письмо KA не пришло" in str(error):
                 return {"status": "no_mail", "email": email, "error": str(error),
                         "proxy_id": proxy.id, "password": ka_password, "nick": nick}
             if attempt >= max_proxy_tries:
                 return {"status": "failed", "email": email, "error": str(error)}
+            continue
+    return {"status": "failed", "email": email, "error": "попытки закончились"}
+
+
+def register_existing_account(account_id, *, owner_id=None, phone_id=None,
+                              log=_log_default, max_proxy_tries=3,
+                              mail_timeout=210, purpose="reg"):
+    """Авторегистрация для аккаунта, уже созданного на сайте (массовое добавление).
+
+    Берёт прокси из пула регистрации, меняет прокси на облачном телефоне,
+    регистрирует почту в приложении Kleinanzeigen, ждёт письмо и записывает
+    ник, пароль, прокси, PLZ и ссылку в существующий аккаунт.
+    """
+    account = db.session.get(Account, account_id)
+    if account is None:
+        raise KaRegisterError(f"аккаунт #{account_id} не найден")
+    email = (account.email or "").strip()
+    email_password = account.email_password or ""
+    if not email or not email_password:
+        raise KaRegisterError("у аккаунта не заполнены почта или пароль почты")
+    if owner_id is None:
+        owner_id = account.created_by or (account.creator.id if account.creator else None)
+    if not owner_id:
+        raise KaRegisterError("у аккаунта не указан владелец")
+    phone_id = phone_id or (current_app.config.get("DUOPLUS_PHONE_ID") or "").strip()
+    if not phone_id:
+        raise KaRegisterError("DUOPLUS_PHONE_ID не задан в окружении")
+
+    # Если пул регистрации пуст — не включаем телефон зря (он платный).
+    if not Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=purpose).first():
+        raise NoProxyError("в пуле регистрации нет свободных прокси")
+
+    ensure_phone_on(phone_id, log=log)
+    try:
+        inbox_uid_before = mailbox_max_uid(email, email_password)
+    except Exception as error:  # noqa: BLE001
+        raise KaRegisterError(f"почта {email}: не удалось войти по IMAP ({error})") from error
+    log(f"{email}: почта доступна, последний UID {inbox_uid_before}")
+
+    tried = set()
+    for attempt in range(1, max_proxy_tries + 1):
+        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
+        if proxy is None:
+            raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
+        tried.add(proxy.id)
+        log(
+            f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
+            f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
+        )
+        nick = nick_for(email)
+        ka_password = generate_password()
+        submitted = False
+        try:
+            actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
+            geo = _verify_phone_geo(proxy, geo, actual_ip, log)
+            started = time.time()
+            register_in_app(phone_id, email, nick, ka_password, log=log)
+            submitted = True
+            log(f"{email}: ждём письмо KA (до {mail_timeout} с)…")
+            mail, folder = wait_registration_email(
+                email, email_password, inbox_uid_before,
+                timeout=mail_timeout, log=log,
+            )
+            if mail is None:
+                raise KaRegisterError(f"письмо KA не пришло за {mail_timeout} с")
+            elapsed = time.time() - started
+            _save_existing_account(
+                account, nick=nick, account_password=ka_password, proxy=proxy,
+                geo=geo, phone_id=phone_id, mail=mail, folder=folder,
+                inbox_uid_before=inbox_uid_before, log=log,
+            )
+            link = mail.get("registration_link") or ""
+            log(f"{email}: ГОТОВО за {elapsed:.1f} с; ссылка: {link[:120]}")
+            return {
+                "status": "created", "account_id": account.id, "email": email,
+                "nick": nick, "password": ka_password, "plz": geo.get("plz") or "",
+                "exit_ip": geo.get("ip") or "", "proxy_id": proxy.id,
+                "proxy": proxy.one_line, "link": link,
+                "mail_seconds": round(elapsed, 1),
+                "duoplus_proxy_id": duoplus_proxy_id,
+            }
+        except Exception as error:  # noqa: BLE001
+            log(f"{email}: попытка {attempt} не удалась: {error}")
+            if "приложение не подтвердило" in str(error):
+                submitted = True
+            try:
+                proxy.status = "dead"
+                proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
+                db.session.commit()
+            except Exception:  # noqa: BLE001
+                db.session.rollback()
+            if submitted or attempt >= max_proxy_tries:
+                return {
+                    "status": "no_mail" if "письмо KA не пришло" in str(error) else "failed",
+                    "email": email, "error": str(error), "proxy_id": proxy.id,
+                    "password": ka_password, "nick": nick,
+                }
             continue
     return {"status": "failed", "email": email, "error": "попытки закончились"}

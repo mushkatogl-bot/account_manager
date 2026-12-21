@@ -9,8 +9,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder
-from app import db, shop
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage
+from app import db, shop, proxies, second_link
 from sqlalchemy import select
 
 bp = Blueprint("routes", __name__)
@@ -314,6 +314,33 @@ def account_shop_price(acc_id):
 
 
 # ============================================================
+# ВТОРАЯ ССЫЛКА: страница с задержкой для стартовой вкладки AdsPower
+# ============================================================
+@bp.route("/go/second-link/<token>")
+def second_link_redirect(token):
+    """Открывает вторую ссылку регистрации через ADS_LINK_DELAY_SECONDS.
+
+    Страница публичная (без логина): её открывает профиль AdsPower. Доступ
+    защищён подписанным токеном с id аккаунта. Если ссылки уже нет — 404.
+    """
+    data = second_link.parse_token(token)
+    if not data:
+        abort(404)
+    account = db.session.get(Account, int(data.get("id") or 0))
+    if account is None:
+        abort(404)
+    info = second_link.reminder_info(second_link.reminder_for(account.id))
+    if not info["url"]:
+        abort(404)
+    delay = max(0, int(current_app.config.get("ADS_LINK_DELAY_SECONDS", 60)))
+    return render_template(
+        "second_link_redirect.html",
+        url=info["url"], delay=delay, email=account.email,
+        left_seconds=info["left_seconds"],
+    )
+
+
+# ============================================================
 # ГЛАВНАЯ
 # ============================================================
 @bp.route("/")
@@ -449,6 +476,45 @@ def index():
         query = query.options(selectinload(Account.shop_orders), selectinload(Account.email_charge))
     all_accounts = query.all()
 
+    # --- Вторая ссылка регистрации (письмо-напоминание) — только админу ---
+    # Подсвечиваем аккаунт, если вторая ссылка пришла и 24 часа с момента
+    # прихода письма ещё не истекли.
+    for account in all_accounts:
+        account.second_link_active = False
+        account.second_link_left_seconds = 0
+        account.second_link_at = None
+        account.second_link_url = ""
+    if is_admin and all_accounts:
+        now_utc = datetime.utcnow()
+        ids = [account.id for account in all_accounts]
+        reminder_rows = (
+            MailMessage.query
+            .filter(
+                MailMessage.account_id.in_(ids),
+                MailMessage.kind == "registration",
+                MailMessage.registration_stage == "reminder",
+                MailMessage.registration_link.isnot(None),
+                MailMessage.registration_link != "",
+            )
+            .order_by(
+                db.func.coalesce(MailMessage.received_at, MailMessage.created_at).asc(),
+                MailMessage.id.asc(),
+            )
+            .all()
+        )
+        latest = {}
+        for message in reminder_rows:
+            latest[message.account_id] = message
+        for account in all_accounts:
+            message = latest.get(account.id)
+            if message is None:
+                continue
+            info = second_link.reminder_info(message, now=now_utc)
+            account.second_link_active = info["active"]
+            account.second_link_left_seconds = info["left_seconds"]
+            account.second_link_at = info["at"]
+            account.second_link_url = info["url"]
+
     # --- Вкладки (5 штук) ---
     work    = [a for a in all_accounts if a.is_work_tab]
     working = [a for a in all_accounts if a.is_working_tab]
@@ -516,6 +582,7 @@ def index():
         shop_enabled=shop_enabled, shop_contact=shop_contact,
         shop_pay_token_set=shop_pay_token_set, shop_pay_token_tail=shop_pay_token_tail,
         shop_pay_secret_set=shop_pay_secret_set, shop_pay_fallback=shop_pay_fallback,
+        reg_free_count=(proxies.free_count(current_user.id, purpose="reg") if is_admin else 0),
     )
 
 
@@ -832,6 +899,9 @@ def account_add_bulk():
 
     is_on_pc = request.form.get("is_on_pc") == "on"
     buyer_note = (request.form.get("buyer_note") or "").strip() or None
+    # Галка «Добавить через облачный телефон» доступна только админу:
+    # аккаунты создаются сразу, а фоновый воркер сам отправит ссылки.
+    auto_send = request.form.get("auto_send") == "on" and current_user.role == "admin"
 
     created = []
     skipped = []
@@ -857,6 +927,7 @@ def account_add_bulk():
             created_by=current_user.id,
         )
         a.is_on_pc = is_on_pc
+        a.auto_send = auto_send
         a.device_android = request.form.get("device_android") == "on"
         a.device_iphone11 = request.form.get("device_iphone11") == "on"
         a.device_iphone15 = request.form.get("device_iphone15") == "on"
@@ -898,6 +969,7 @@ def account_add_bulk():
                 f"Добавлено {len(created)}: "
                 + ", ".join(a.email for a in created[:25])
                 + ("…" if len(created) > 25 else "")
+                + ("; ☁️ автоотправка через облачный телефон" if auto_send else "")
             ),
         ))
     db.session.commit()
@@ -908,6 +980,12 @@ def account_add_bulk():
     if errors:
         message += f", не разобрано строк: {len(errors)}"
     flash(message, "success" if created else "warning")
+    if auto_send and created:
+        flash(
+            f"☁️ Автоотправка через облачный телефон: {len(created)} в очереди — "
+            "ссылки уйдут по мере появления свободных прокси в пуле регистрации.",
+            "success",
+        )
     if errors:
         tail = "; ".join(errors[:5]) + ("…" if len(errors) > 5 else "")
         flash("Не разобрано: " + tail, "warning")
@@ -955,7 +1033,7 @@ def account_json(acc_id):
         }
 
     # Полный доступ
-    return {
+    result = {
         "id": a.id,
         "reg_date": a.reg_date.strftime("%Y-%m-%d") if a.reg_date else "",
         "reg_time": a.reg_time or "",
@@ -1030,11 +1108,31 @@ def account_json(acc_id):
         ),
         "reg_plz": a.reg_plz or "",
         "reg_proxy": a.reg_proxy or "",
+        "auto_send": bool(a.auto_send),
+        "auto_send_at": (
+            a.auto_send_at.strftime("%d.%m.%Y %H:%M") if a.auto_send_at else ""
+        ),
+        "auto_send_error": a.auto_send_error or "",
         "cost_amount": a.cost_amount if a.cost_amount is not None else "",
         "created_by": a.created_by or 0,
         "creator_username": a.creator_username,
         "restricted": False,
     }
+    if current_user.role == "admin":
+        info = second_link.reminder_info(second_link.reminder_for(a.id))
+        result.update({
+            "second_link": info["url"],
+            "second_link_at": (
+                info["at"].strftime("%d.%m.%Y %H:%M") if info["at"] else ""
+            ),
+            "second_link_deadline": (
+                info["deadline"].strftime("%d.%m.%Y %H:%M") if info["deadline"] else ""
+            ),
+            "second_link_left_seconds": info["left_seconds"],
+            "second_link_active": info["active"],
+            "second_link_expired": info["expired"],
+        })
+    return result
 
 
 # ============================================================

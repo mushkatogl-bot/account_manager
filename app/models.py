@@ -182,6 +182,10 @@ class Account(db.Model):
     auto_link_at = db.Column(db.DateTime, nullable=True)
     reg_plz = db.Column(db.String(16), nullable=True)
     reg_proxy = db.Column(db.String(255), nullable=True)
+    # Очередь автоотправки ссылок через облачный телефон (галка в «Добавить пачкой»).
+    auto_send = db.Column(db.Boolean, default=False, nullable=False)
+    auto_send_at = db.Column(db.DateTime, nullable=True)
+    auto_send_error = db.Column(db.String(255), nullable=True)
 
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
@@ -462,6 +466,9 @@ class Proxy(db.Model):
     password = db.Column(db.String(255), nullable=True)
     stats_url = db.Column(db.Text, nullable=True)        # ссылка в [квадратных скобках]
     country = db.Column(db.String(8), default="DE")
+    # Назначение пула: ads — обычный пул для AdsPower, reg — отдельный пул
+    # для автоматической регистрации KA через облачный телефон (только админ).
+    purpose = db.Column(db.String(16), default="ads", server_default="ads", nullable=False)
     status = db.Column(db.String(16), default="free", nullable=False)
     account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=True)
     # Чей это пул: у каждого пользователя свои прокси.

@@ -2,6 +2,7 @@
 {% block content %}
 <script src="{{ url_for('static', filename='quick-status.js') }}" defer></script>
 <script src="{{ url_for('static', filename='review-countdown.js') }}" defer></script>
+<script src="{{ url_for('static', filename='second-link.js') }}" defer></script>
 <script src="{{ url_for('static', filename='shop-price.js') }}" defer></script>
 <script src="{{ url_for('static', filename='shop-listing.js') }}" defer></script>
 {% macro account_icon(name) -%}
@@ -195,7 +196,7 @@
                 {% for a in rows %}
                 {% set can_open = (a.created_by == current_user.id) or can_edit_others %}
                 <tr style="cursor:{% if can_open %}pointer{% else %}default{% endif %};"
-    class="account-row {% if a.needs_review %}table-warning{% endif %}"
+    class="account-row {% if a.needs_review %}table-warning{% endif %}{% if current_user.role == 'admin' and a.second_link_active %} am-second-link-row{% endif %}"
     data-acc-id="{{ a.id }}"
     {% if can_open %}onclick="openAccount({{ a.id }})"{% endif %}>
                     <td class="am-bulk-cell" onclick="event.stopPropagation()">
@@ -218,6 +219,11 @@
                             {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
                             {% if a.auto_link %}<span class="am-auto-link" title="Ссылка создана автоматически{% if a.reg_plz %} · PLZ {{ a.reg_plz }}{% endif %}">🤖</span>{% endif %}
+                            {% if current_user.role == 'admin' and a.second_link_active %}
+                            <span class="am-second-link-badge" data-second-link-seconds="{{ a.second_link_left_seconds }}" title="Пришла вторая ссылка на регистрацию {{ a.second_link_at.strftime('%d.%m.%Y %H:%M') }} UTC — осталось 24 ч на создание аккаунта">⏰ 2-я ссылка · осталось <span data-second-link-left>{{ a.second_link_left_seconds|review_time }}</span></span>
+                            {% endif %}
+                            {% if current_user.role == 'admin' and a.auto_send %}<span class="am-auto-send-badge" title="Ждёт автоотправки ссылки через облачный телефон">☁️ ждёт</span>{% endif %}
+                            {% if current_user.role == 'admin' and a.auto_send_error and not a.auto_send %}<span class="am-auto-send-badge am-auto-send-error" title="{{ a.auto_send_error }}">⚠️ авто</span>{% endif %}
                             {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
                             {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
                             {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}
@@ -643,6 +649,25 @@
               <textarea name="buyer_note" id="bulk_buyer_note" class="form-control am-tight" rows="2"
                         placeholder="Виден в карточке аккаунта в боте: нюансы, комплект, что важно знать"></textarea>
             </div>
+
+            {% if current_user.role == 'admin' %}
+            <div class="col-12">
+              <div class="form-check am-cloud-phone-check">
+                <input class="form-check-input" type="checkbox" name="auto_send" id="bulk_auto_send">
+                <label class="form-check-label fw-semibold" for="bulk_auto_send">
+                  ☁️ Добавить через облачный телефон
+                  <span class="text-muted fw-normal">— сразу запустить автоматическую отправку ссылок</span>
+                </label>
+              </div>
+              <div class="form-text">
+                Аккаунты создадутся как обычно, а фоновый воркер сам зарегистрирует почты в приложении Kleinanzeigen
+                на облачном телефоне DuoPlus. Прокси берутся из отдельного
+                <a href="{{ url_for('adspower_views.proxy_pool_registration') }}" target="_blank">пула «Для регистрации»</a>
+                (сейчас свободно: <strong>{{ reg_free_count or 0 }}</strong>). Ник и пароль KA генерируются для каждого аккаунта;
+                письма и ссылки сохранятся в аккаунте.
+              </div>
+            </div>
+            {% endif %}
           </div>
         </div>
         <div class="modal-footer">
@@ -755,6 +780,23 @@
               <textarea name="buyer_note" id="e_buyer_note" class="form-control am-tight" rows="2"
                         placeholder="Виден в карточке аккаунта в боте"></textarea>
             </div>
+
+            {% if current_user.role == 'admin' %}
+            <!-- ВТОРАЯ ССЫЛКА РЕГИСТРАЦИИ (видна только админу) -->
+            <div class="col-12" id="e_second_link_block">
+              <hr>
+              <label class="form-label" for="e_second_link">⏰ Вторая ссылка на регистрацию
+                <span class="text-muted small">(письмо «Schließe deine Registrierung ab»)</span></label>
+              <div class="input-group input-group-sm">
+                <input type="text" id="e_second_link" class="form-control font-monospace" readonly
+                       placeholder="вторая ссылка ещё не приходила">
+                <a id="e_second_link_open" class="btn btn-outline-primary disabled" href="#" target="_blank" rel="noopener">Открыть</a>
+                <button type="button" class="btn btn-outline-secondary" onclick="copySecondLink()">Копировать</button>
+              </div>
+              <div class="form-text" id="e_second_link_hint"></div>
+              <div class="form-text text-danger" id="e_auto_send_info"></div>
+            </div>
+            {% endif %}
 
             {% if current_user.ads_available %}
             <!-- ПРОФИЛЬ ADSPOWER -->
@@ -1273,6 +1315,66 @@
 [data-bs-theme="dark"] .btn-info-icon:hover {
     background: #495057;
 }
+
+/* Вторая ссылка регистрации: подсветка строки и бейдж с таймером 24 ч */
+.am-table tbody tr.am-second-link-row > td {
+    background: rgba(255, 193, 7, .18) !important;
+}
+.am-table tbody tr.am-second-link-row > td:first-child {
+    box-shadow: inset 4px 0 0 #f59f00;
+}
+.am-second-link-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    padding: .12rem .45rem;
+    border-radius: 999px;
+    background: #fff3bf;
+    color: #8a5a00;
+    border: 1px solid #ffd43b;
+    font-size: .72rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+[data-bs-theme="dark"] .am-second-link-badge {
+    background: #4a3b12;
+    color: #ffe08a;
+    border-color: #8a6d1f;
+}
+.am-auto-link { flex-shrink: 0; }
+.am-auto-send-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .2rem;
+    padding: .1rem .4rem;
+    border-radius: 999px;
+    background: #e7f1ff;
+    color: #0b5ed7;
+    border: 1px solid #b6d4fe;
+    font-size: .72rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+.am-auto-send-badge.am-auto-send-error {
+    background: #fff0f0;
+    color: #b02a37;
+    border-color: #f1aeb5;
+}
+[data-bs-theme="dark"] .am-auto-send-badge {
+    background: #14345c;
+    color: #a9d0ff;
+    border-color: #24548f;
+}
+.am-cloud-phone-check {
+    border: 1px dashed #9ec5fe;
+    background: #f4f9ff;
+    border-radius: 10px;
+    padding: .55rem .75rem .55rem 2.1rem;
+}
+[data-bs-theme="dark"] .am-cloud-phone-check {
+    background: #13243a;
+    border-color: #2c5b94;
+}
 </style>
 
 <!-- ============ JS ============ -->
@@ -1350,6 +1452,37 @@ async function openAccount(id) {
     document.getElementById("e_comment").value = data.comment;
     document.getElementById("e_buyer_note").value = data.buyer_note || "";
 
+    const secondInput = document.getElementById("e_second_link");
+    if (secondInput) {
+        const link = data.second_link || "";
+        secondInput.value = link;
+        const openBtn = document.getElementById("e_second_link_open");
+        const hint = document.getElementById("e_second_link_hint");
+        if (openBtn) {
+            openBtn.classList.toggle("disabled", !link);
+            openBtn.href = link || "#";
+        }
+        if (hint) {
+            if (!link) {
+                hint.textContent = "Вторая ссылка ещё не приходила.";
+            } else if (data.second_link_expired || !data.second_link_left_seconds) {
+                hint.textContent = `Пришла ${data.second_link_at} · срок 24 ч истёк`;
+            } else {
+                hint.textContent = `Пришла ${data.second_link_at} · осталось ${formatSecondLinkLeft(data.second_link_left_seconds)}`;
+            }
+        }
+        const autoInfo = document.getElementById("e_auto_send_info");
+        if (autoInfo) {
+            if (data.auto_send) {
+                autoInfo.textContent = "☁️ Ждёт автоотправки ссылки через облачный телефон";
+            } else if (data.auto_send_error) {
+                autoInfo.textContent = "⚠️ Автоотправка: " + data.auto_send_error;
+            } else {
+                autoInfo.textContent = "";
+            }
+        }
+    }
+
     document.getElementById("e_cookies_text").value = data.cookies_text;
     const cookiesBadge = document.getElementById("e_cookies_status");
     const cookiesDl = document.getElementById("e_cookies_download");
@@ -1398,6 +1531,26 @@ async function openAccount(id) {
     modal.show();
 }
 
+
+function formatSecondLinkLeft(seconds) {
+    const totalMinutes = Math.ceil(Math.max(0, Number(seconds) || 0) / 60);
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return hours ? `${hours} ч ${String(minutes).padStart(2, "0")} мин` : `${minutes} мин`;
+}
+
+function copySecondLink() {
+    const input = document.getElementById("e_second_link");
+    if (!input || !input.value) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(input.value).catch(() => {});
+    } else {
+        input.select();
+        document.execCommand("copy");
+    }
+    const hint = document.getElementById("e_second_link_hint");
+    if (hint) hint.textContent = "Ссылка скопирована";
+}
 
 async function saveCookies() {
     const id = document.getElementById("editForm").dataset.accId;

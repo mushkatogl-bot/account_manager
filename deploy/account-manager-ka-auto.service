@@ -1,0 +1,12 @@
+[Unit]
+Description=Account Manager (Kleinanzeigen auto-registration via DuoPlus cloud phone)
+After=network.target postgresql.service
+[Service]
+WorkingDirectory=/srv/account_manager/app
+EnvironmentFile=/srv/account_manager/.env
+ExecStart=/srv/account_manager/venv/bin/python ka_auto_worker.py
+Restart=always
+RestartSec=5
+User=root
+[Install]
+WantedBy=multi-user.target

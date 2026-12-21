@@ -1,0 +1,311 @@
+"""Автоотправка через облачный телефон, пул регистрации, вторая ссылка, AdsPower.
+
+Проверяем:
+* галка «Добавить через облачный телефон» в массовом добавлении (только админ);
+* отдельный пул прокси для регистрации (purpose='reg') и его изоляцию от пула Ads;
+* вторую ссылку регистрации в модалке (админ), подсветку 24 ч и HTML-переход
+  с задержкой для стартовой вкладки AdsPower;
+* запись результата авторегистрации в существующий аккаунт (без дубля).
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DB_PATH = os.path.join(tempfile.gettempdir(), f"ka_auto_features_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
+
+from datetime import datetime, timedelta  # noqa: E402
+from urllib.parse import quote  # noqa: E402
+
+from werkzeug.security import generate_password_hash  # noqa: E402
+
+from app import create_app, db, adspower, adspower_profiles, ka_register, proxies, second_link  # noqa: E402
+from app.models import Account, MailMessage, Proxy, User  # noqa: E402
+
+app = create_app()
+app.testing = True
+app.config["PUBLIC_BASE_URL"] = "https://example.test"
+app.config["ADS_LINK_DELAY_SECONDS"] = 60
+
+
+def _login(client, user_id):
+    with client.session_transaction() as session:
+        session["_user_id"] = str(user_id)
+        session["_fresh"] = True
+
+
+def _user(name, role="user"):
+    user = User(
+        username=name, password_hash=generate_password_hash("pass"),
+        role=role, ads_enabled=True, paypal_enabled=False,
+        must_change_password=False,
+    )
+    db.session.add(user)
+    db.session.commit()
+    return user.id
+
+
+with app.app_context():
+    ADMIN_ID = _user("auto_admin", "admin")
+    USER_ID = _user("auto_user", "user")
+
+
+def test_bulk_auto_send_only_admin():
+    client = app.test_client()
+    _login(client, ADMIN_ID)
+    resp = client.post("/account/add-bulk", data={
+        "reg_date": "2026-12-21", "reg_time": "12:00",
+        "account_password": "SharedPass1!",
+        "accounts_text": "auto.one@gmx.de:mailpass1\nauto.two@gmx.de:mailpass2\n",
+        "status": "online", "current_tab": "pending", "auto_send": "on",
+    })
+    assert resp.status_code == 302
+    with app.app_context():
+        rows = Account.query.filter(Account.email.in_(["auto.one@gmx.de", "auto.two@gmx.de"])).all()
+        assert len(rows) == 2 and all(a.auto_send for a in rows)
+        assert all(a.created_by == ADMIN_ID for a in rows)
+        print("OK: админ — галка «через облачный телефон» ставит аккаунты в очередь")
+
+    client2 = app.test_client()
+    _login(client2, USER_ID)
+    resp = client2.post("/account/add-bulk", data={
+        "reg_date": "2026-12-21", "account_password": "SharedPass1!",
+        "accounts_text": "auto.user@gmx.de:mailpass3\n",
+        "status": "online", "current_tab": "pending", "auto_send": "on",
+    })
+    assert resp.status_code == 302
+    with app.app_context():
+        acc = Account.query.filter_by(email="auto.user@gmx.de").one()
+        assert acc.auto_send is False
+        print("OK: обычному пользователю галка недоступна (auto_send не ставится)")
+
+    # В модалке массового добавления галка есть у админа и скрыта у пользователя
+    html_admin = client.get("/?tab=pending").data.decode("utf-8", "replace")
+    html_user = client2.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert 'name="auto_send"' in html_admin
+    assert 'name="auto_send"' not in html_user
+    print("OK: чекбокс auto_send в модалке виден только админу")
+
+
+def test_registration_proxy_pool_isolated():
+    with app.app_context():
+        added, skipped, bad = proxies.import_text(
+            "socks5://user_0047,type_residential:secret@reg.example:1080\n",
+            ADMIN_ID, purpose="reg",
+        )
+        assert added == 1 and not skipped and not bad
+        proxies.import_text(
+            "http://user:pass@ads.example:8080\n", ADMIN_ID, purpose="ads",
+        )
+        assert proxies.free_count(ADMIN_ID, purpose="ads") == 1
+        assert proxies.free_count(ADMIN_ID, purpose="reg") == 1
+        assert proxies.stats(ADMIN_ID).get("free") == 1
+        assert proxies.stats(ADMIN_ID, purpose="reg").get("free") == 1
+        reg = Proxy.query.filter_by(owner_id=ADMIN_ID, purpose="reg").one()
+
+        # take_free для AdsPower не берёт прокси из пула регистрации
+        account = Account(reg_date=datetime.utcnow().date(), email="pool.check@gmx.de",
+                          email_password="p", account_password="a", created_by=ADMIN_ID)
+        db.session.add(account); db.session.commit()
+        Proxy.query.filter_by(owner_id=ADMIN_ID, purpose="ads").update({"status": "dead"})
+        db.session.commit()
+        app.config["PROXY_VALIDATE"] = False
+        assert proxies.take_free(account, owner_id=ADMIN_ID) is None
+        db.session.refresh(reg)
+        assert reg.status == "free"
+        print("OK: пул регистрации изолирован от пула AdsPower")
+
+    client = app.test_client()
+    _login(client, USER_ID)
+    assert client.get("/proxies/registration").status_code == 403
+    _login(client, ADMIN_ID)
+    resp = client.get("/proxies/registration")
+    assert resp.status_code == 200
+    html = resp.data.decode("utf-8", "replace")
+    assert "Прокси для регистрации" in html and "reg.example" in html
+    assert "ads.example" not in html
+    ads_html = client.get("/proxies").data.decode("utf-8", "replace")
+    assert "ads.example" in ads_html and "reg.example" not in ads_html
+    print("OK: /proxies/registration — только админ, пулы не смешиваются")
+
+    # Массовое удаление на странице регистрации не трогает пул AdsPower
+    resp = client.post("/proxies/delete", json={"all": 1, "purpose": "reg"})
+    assert resp.status_code == 200 and resp.get_json()["removed"] == 1
+    with app.app_context():
+        assert Proxy.query.filter_by(owner_id=ADMIN_ID, purpose="reg").count() == 0
+        assert Proxy.query.filter_by(owner_id=ADMIN_ID, purpose="ads").count() == 1
+        print("OK: удаление пула регистрации не затрагивает Ads-пул")
+
+
+def _make_account_with_reminder(email, owner_id=ADMIN_ID):
+    with app.app_context():
+        account = Account(
+            reg_date=datetime.utcnow().date(), email=email, email_password="mp",
+            account_password="Kx7!pQ2#vL9m", nick="nick", status="online",
+            created_by=owner_id,
+        )
+        db.session.add(account); db.session.flush()
+        reminder = MailMessage(
+            account_id=account.id, uid=50, sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+            subject="Schließe deine Registrierung ab", kind="registration",
+            registration_stage="reminder",
+            registration_link="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=test-2",
+            registration_links='["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=test-2"]',
+            received_at=datetime.utcnow() - timedelta(hours=1),
+            is_notified=True,
+        )
+        db.session.add(reminder); db.session.commit()
+        return account.id
+
+
+def test_second_link_admin_highlight_modal_and_delay_page():
+    account_id = _make_account_with_reminder("second.link@gmx.de")
+
+    admin_client = app.test_client(); _login(admin_client, ADMIN_ID)
+    html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert "am-second-link-row" in html and "2-я ссылка" in html
+    assert "data-second-link-seconds=" in html
+    data = admin_client.get(f"/account/{account_id}/json").get_json()
+    assert data["second_link"].endswith("uuid=test-2")
+    assert 22 * 3600 < data["second_link_left_seconds"] <= 24 * 3600
+    assert data["second_link_active"] is True
+    print("OK: админ видит вторую ссылку в модалке и подсветку с таймером 24 ч")
+
+    user_client = app.test_client(); _login(user_client, USER_ID)
+    user_html = user_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert "⏰ 2-я ссылка" not in user_html and "data-second-link-seconds=" not in user_html
+    print("OK: обычный пользователь вторую ссылку не видит")
+
+    with app.app_context():
+        token = second_link.make_token(account_id)
+        tab = second_link.startup_tab_url(account_id)
+        assert tab == f"https://example.test/go/second-link/{token}"
+    resp = admin_client.get(f"/go/second-link/{token}")
+    assert resp.status_code == 200
+    page = resp.data.decode("utf-8", "replace")
+    assert "uuid=test-2" in page and "http-equiv=\"refresh\" content=\"60;" in page
+    assert admin_client.get("/go/second-link/broken-token").status_code == 404
+    print("OK: страница-задержка для стартовой вкладки AdsPower работает")
+
+    # Вторая ссылка передаётся стартовой вкладкой при создании профиля AdsPower
+    calls = {}
+    original = {name: getattr(adspower, name) for name in
+                ("configured", "find_profile", "build_fingerprint", "group_id_by_name", "create_profile")}
+    try:
+        with app.app_context():
+            account = db.session.get(Account, account_id)
+            account.proxy_record  # noqa: B018
+            acc_proxy = Proxy.query.filter_by(owner_id=ADMIN_ID, purpose="ads").first()
+            acc_proxy.status = "busy"; acc_proxy.account_id = account.id
+            account.adspower_profile_id = None
+            db.session.commit()
+            adspower.configured = lambda owner_id=None: True
+            adspower.find_profile = lambda name, owner_id=None: (_ for _ in ()).throw(adspower.ProfileNotFound("no"))
+            adspower.build_fingerprint = lambda: {"f": 1}
+            adspower.group_id_by_name = lambda name, owner_id=None: "grp1"
+            adspower.create_profile = lambda **kw: (calls.update(kw), "prof-2")[1]
+            adspower_profiles.create_for_account(account)
+    finally:
+        for name, func in original.items():
+            setattr(adspower, name, func)
+    assert calls.get("tabs") and calls["tabs"][0].startswith("https://example.test/go/second-link/")
+    print("OK: профиль AdsPower получает стартовую вкладку со второй ссылкой (с задержкой)")
+
+    # adspower.create_profile кладёт tabs в payload (openfb_urls)
+    captured = {}
+    original_request = adspower._request
+    try:
+        def fake_request(method, path, *, params=None, payload=None, owner_id=None, attempts=3):
+            captured.update(payload or {})
+            return {"profile_id": "p-new"}
+        adspower._request = fake_request
+        with app.app_context():
+            adspower.create_profile(
+                name="x@gmx.de", proxy_config={"proxy_host": "h", "proxy_port": "1",
+                "proxy_type": "http", "proxy_soft": "other"},
+                username="x@gmx.de", password="p", fingerprint={"a": 1}, tabs=["https://t.example/x"],
+            )
+    finally:
+        adspower._request = original_request
+    assert captured.get("tabs") == ["https://t.example/x"]
+    print("OK: adspower.create_profile передаёт tabs в API")
+
+
+def test_register_existing_account_updates_same_row():
+    with app.app_context():
+        acc = Account(reg_date=datetime.utcnow().date(), email="existing.reg@gmx.de",
+                      email_password="mailpass", account_password="SharedOld1!",
+                      nick=None, status="online", created_by=ADMIN_ID, comment="заметка")
+        db.session.add(acc); db.session.commit()
+        acc_id = acc.id
+        reg_proxy = Proxy(owner_id=ADMIN_ID, proxy_type="socks5", host="reg2.example",
+                          port="1080", username="u", password="p", purpose="reg", status="free")
+        db.session.add(reg_proxy); db.session.commit()
+        proxy_id = reg_proxy.id
+
+    fake_geo = {"ip": "1.2.3.4", "plz": "12345", "city": "Berlin", "region": "", "isp": ""}
+    mail = {
+        "uid": 2, "sender": "Kleinanzeigen <noreply@kleinanzeigen.de>",
+        "subject": "Aktiviere dein Konto bei Kleinanzeigen", "received_at": datetime.utcnow(),
+        "snippet": "ok", "links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=1"],
+        "kind": "registration",
+        "registration_link": "https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=1",
+        "registration_links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=1"],
+        "registration_stage": "first",
+    }
+    originals = {
+        "ensure_phone_on": ka_register.ensure_phone_on,
+        "mailbox_max_uid": ka_register.mailbox_max_uid,
+        "_pick_registration_proxy": ka_register._pick_registration_proxy,
+        "switch_phone_proxy": ka_register.switch_phone_proxy,
+        "register_in_app": ka_register.register_in_app,
+        "wait_registration_email": ka_register.wait_registration_email,
+    }
+    try:
+        with app.app_context():
+            reg_proxy = db.session.get(Proxy, proxy_id)
+            ka_register.ensure_phone_on = lambda phone_id, log=None: 0.0
+            ka_register.mailbox_max_uid = lambda email, password: 1
+            ka_register._pick_registration_proxy = lambda owner_id, purpose, tried, log: (reg_proxy, fake_geo)
+            ka_register.switch_phone_proxy = lambda phone_id, proxy, log=None: ("1.2.3.4", "dp-rec")
+            ka_register.register_in_app = lambda phone_id, email, nick, pwd, log=None: True
+            ka_register.wait_registration_email = lambda email, password, uid, timeout=0, log=None: (mail, "INBOX")
+
+            result = ka_register.register_existing_account(acc_id, owner_id=ADMIN_ID, phone_id="NF7pa")
+            assert result["status"] == "created"
+            account = db.session.get(Account, acc_id)
+            assert Account.query.filter_by(email="existing.reg@gmx.de").count() == 1
+            assert account.nick == "existing"
+            assert account.status == "Anmelden"
+            assert account.auto_link is True and account.reg_plz == "12345"
+            assert account.auto_send is False and account.auto_send_error is None
+            assert account.account_password != "SharedOld1!"
+            assert "заметка" in (account.comment or "") and "Ссылка создана автоматически" in account.comment
+            proxy = db.session.get(Proxy, proxy_id)
+            assert proxy.status == "busy" and proxy.account_id == acc_id
+            assert MailMessage.query.filter_by(account_id=acc_id, uid=2).count() == 1
+            print("OK: авторегистрация обновляет существующий аккаунт и закрепляет прокси")
+    finally:
+        for name, func in originals.items():
+            setattr(ka_register, name, func)
+
+
+if __name__ == "__main__":
+    try:
+        test_bulk_auto_send_only_admin()
+        test_registration_proxy_pool_isolated()
+        test_second_link_admin_highlight_modal_and_delay_page()
+        test_register_existing_account_updates_same_row()
+        print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        if os.path.exists(DB_PATH):
+            os.remove(DB_PATH)

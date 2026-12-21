@@ -5,7 +5,7 @@ from datetime import datetime
 
 import time
 
-from flask import Blueprint, current_app, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
 from app import adspower, adspower_profiles, db, proxies
@@ -419,11 +419,15 @@ def _admin_only():
     return current_user.role == "admin"
 
 
-@bp.route("/proxies", methods=["GET", "POST"])
-@login_required
-def proxy_pool():
+def _proxy_pool_page(pool):
     # У каждого свой пул: каждый видит и пополняет только свои прокси.
+    # pool="ads" — обычный пул для AdsPower, pool="reg" — пул для
+    # автоматической регистрации KA (только админ).
     owner_id = current_user.id
+    endpoint = (
+        "adspower_views.proxy_pool_registration" if pool == "reg"
+        else "adspower_views.proxy_pool"
+    )
 
     message = None
     errors = []
@@ -433,7 +437,7 @@ def proxy_pool():
         if proxy_type not in ("http", "socks5"):
             proxy_type = "http"
         added, skipped, bad = proxies.import_text(
-            text, owner_id, default_type=proxy_type
+            text, owner_id, default_type=proxy_type, purpose=pool
         )
         message = f"Добавлено: {added}"
         if skipped:
@@ -444,7 +448,7 @@ def proxy_pool():
             user_id=current_user.id,
             username=current_user.username,
             action="proxies_import",
-            target="pool",
+            target=("pool_reg" if pool == "reg" else "pool"),
             details=f"добавлено {added}, дублей {skipped}, ошибок {len(bad)}",
         ))
         db.session.commit()
@@ -453,7 +457,7 @@ def proxy_pool():
     query_text = (request.args.get("q") or "").strip()
     per_page = 100
 
-    base = Proxy.query.filter(Proxy.owner_id == owner_id)
+    base = Proxy.query.filter(Proxy.owner_id == owner_id, Proxy.purpose == pool)
     if query_text:
         # Ищем по адресу, логину и почте привязанного аккаунта: все прокси
         # bpproxy выглядят одинаково (один host:port), различить их можно
@@ -476,7 +480,7 @@ def proxy_pool():
         .limit(per_page)
         .all()
     )
-    counts = proxies.stats(owner_id)
+    counts = proxies.stats(owner_id, purpose=pool)
 
     return render_template(
         "proxies.html",
@@ -488,7 +492,24 @@ def proxy_pool():
         pages=max(1, (total + per_page - 1) // per_page),
         message=message,
         errors=errors,
+        pool=pool,
+        pool_endpoint=endpoint,
     )
+
+
+@bp.route("/proxies", methods=["GET", "POST"])
+@login_required
+def proxy_pool():
+    return _proxy_pool_page("ads")
+
+
+@bp.route("/proxies/registration", methods=["GET", "POST"])
+@login_required
+def proxy_pool_registration():
+    """Отдельный пул прокси для авторегистрации KA через облачный телефон."""
+    if not _admin_only():
+        abort(403)
+    return _proxy_pool_page("reg")
 
 
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])
@@ -512,9 +533,14 @@ def proxy_status(proxy_id):
 @bp.route("/proxies/check", methods=["POST"])
 @login_required
 def proxy_check():
-    """Проверяет свободные прокси и помечает нерабочие как мёртвые."""
+    """Проверяет прокси и помечает нерабочие как мёртвые."""
     limit = request.form.get("limit", 20, type=int) or 20
+    pool = (request.form.get("purpose") or "").strip().lower()
+    if pool == "reg" and current_user.role != "admin":
+        return jsonify(ok=False, error="Пул регистрации доступен только админу"), 403
     query = Proxy.query.filter(Proxy.status.in_(["free", "busy"]))
+    if pool in ("ads", "reg"):
+        query = query.filter(Proxy.purpose == pool)
     if current_user.role != "admin":
         query = query.filter(Proxy.owner_id == current_user.id)
     rows = query.order_by(Proxy.id.asc()).limit(limit).all()
@@ -599,8 +625,13 @@ def proxy_delete_bulk():
     """
     payload = request.get_json(silent=True) or request.form
     delete_all = str(payload.get("all") or "").lower() in ("1", "true", "on")
+    pool = str(payload.get("purpose") or "ads").strip().lower()
+    if pool not in ("ads", "reg"):
+        pool = "ads"
+    if pool == "reg" and current_user.role != "admin":
+        return jsonify(ok=False, error="Пул регистрации доступен только админу"), 403
 
-    query = Proxy.query.filter(Proxy.owner_id == current_user.id)
+    query = Proxy.query.filter(Proxy.owner_id == current_user.id, Proxy.purpose == pool)
     if not delete_all:
         raw = payload.get("ids") or []
         if isinstance(raw, str):
@@ -628,7 +659,7 @@ def proxy_delete_bulk():
         user_id=current_user.id,
         username=current_user.username,
         action="proxies_deleted",
-        target="pool",
+        target=("pool_reg" if pool == "reg" else "pool"),
         details=f"{'весь пул' if delete_all else 'выбранные'}: "
                 f"удалено {removed}, занято аккаунтами (пропущено) {skipped}",
     ))

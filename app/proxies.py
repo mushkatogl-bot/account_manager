@@ -100,33 +100,38 @@ def parse_line(line, default_type="http"):
     }
 
 
-def _exists(engine_data, owner_id=None):
-    """Дубль — только если совпали хост, порт, логин И пароль.
+def _exists(engine_data, owner_id=None, purpose="ads"):
+    """Дубль — только если совпали хост, порт, логин, пароль и пул.
 
     У bpproxy все сессии идут на один хост с одним логином и различаются
-    паролем (в нём сессия), поэтому пароль обязателен в проверке.
+    паролем (в нём сессия), поэтому пароль обязателен в проверке. Пулы
+    AdsPower и регистрации независимы: одна и та же прокси может лежать
+    в обоих.
     """
     query = Proxy.query.filter_by(
         host=engine_data["host"],
         port=engine_data["port"],
         username=engine_data["username"],
         password=engine_data["password"],
+        purpose=purpose or "ads",
     )
     if owner_id is not None:
         query = query.filter(Proxy.owner_id == owner_id)
     return db.session.query(query.exists()).scalar()
 
 
-def import_text(text, owner_id=None, default_type="http"):
+def import_text(text, owner_id=None, default_type="http", purpose="ads"):
     """Разбирает пачку строк и добавляет новые прокси владельцу.
 
     Возвращает (added, skipped, errors): сколько добавили, сколько уже было,
     список строк, которые не разобрали. ``default_type`` — HTTP или SOCKS5
-    для строк без схемы.
+    для строк без схемы. ``purpose`` — пул: ads (AdsPower) или reg
+    (регистрация KA через облачный телефон).
     """
     added = 0
     skipped = 0
     errors = []
+    pool = purpose or "ads"
 
     for line in (text or "").splitlines():
         if not line.strip():
@@ -136,10 +141,10 @@ def import_text(text, owner_id=None, default_type="http"):
             if not line.strip().startswith("#"):
                 errors.append(line.strip()[:120])
             continue
-        if _exists(data, owner_id):
+        if _exists(data, owner_id, pool):
             skipped += 1
             continue
-        db.session.add(Proxy(owner_id=owner_id, **data))
+        db.session.add(Proxy(owner_id=owner_id, purpose=pool, **data))
         added += 1
 
     if added:
@@ -147,15 +152,15 @@ def import_text(text, owner_id=None, default_type="http"):
     return added, skipped, errors
 
 
-def free_count(owner_id=None):
-    query = Proxy.query.filter_by(status="free")
+def free_count(owner_id=None, purpose="ads"):
+    query = Proxy.query.filter_by(status="free", purpose=purpose or "ads")
     if owner_id is not None:
         query = query.filter(Proxy.owner_id == owner_id)
     return query.count()
 
 
-def total_count(owner_id=None):
-    query = Proxy.query
+def total_count(owner_id=None, purpose="ads"):
+    query = Proxy.query.filter_by(purpose=purpose or "ads")
     if owner_id is not None:
         query = query.filter(Proxy.owner_id == owner_id)
     return query.count()
@@ -234,7 +239,7 @@ def take_free(account, validate=True, max_tries=None, owner_id=None):
         owner_id = account.created_by
 
     candidates = (
-        Proxy.query.filter_by(status="free", owner_id=owner_id)
+        Proxy.query.filter_by(status="free", owner_id=owner_id, purpose="ads")
         .order_by(Proxy.id.asc())
         .limit(limit)
         .all()
@@ -280,8 +285,10 @@ def release_for_sale(account):
     return proxy
 
 
-def stats(owner_id=None):
-    query = db.session.query(Proxy.status, db.func.count(Proxy.id))
+def stats(owner_id=None, purpose="ads"):
+    query = db.session.query(Proxy.status, db.func.count(Proxy.id)).filter(
+        Proxy.purpose == (purpose or "ads")
+    )
     if owner_id is not None:
         query = query.filter(Proxy.owner_id == owner_id)
     rows = query.group_by(Proxy.status)
