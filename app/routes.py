@@ -510,7 +510,12 @@ def index():
             if message is None:
                 continue
             info = second_link.reminder_info(message, now=now_utc)
-            account.second_link_active = info["active"]
+            # Если профиль AdsPower уже есть или есть куки — вход выполнен,
+            # вторая ссылка больше не горит (ссылка остаётся в карточке).
+            logged_in = bool((account.adspower_profile_id or "").strip()) or bool(
+                (account.cookies_text or "").strip()
+            )
+            account.second_link_active = info["active"] and not logged_in
             account.second_link_left_seconds = info["left_seconds"]
             account.second_link_at = info["at"]
             account.second_link_url = info["url"]
@@ -697,9 +702,9 @@ def account_add():
     nick = request.form.get("nick", "").strip() or None
     account_password = request.form.get("account_password", "").strip()
     phone = request.form.get("phone", "").strip() or None
-    status = request.form.get("status", "online")
+    status = request.form.get("status", "Anmelden")
     if status not in ACCOUNT_STATUSES:
-        status = "online"
+        status = "Anmelden"
 
     if not reg_date_str or not email or not email_password or not account_password:
         flash("Заполните все обязательные поля!", "danger")
@@ -856,9 +861,9 @@ def account_add_bulk():
     reg_time = (request.form.get("reg_time") or "").strip() or None
     account_password = (request.form.get("account_password") or "").strip()
     accounts_text = request.form.get("accounts_text") or ""
-    status = request.form.get("status", "online")
+    status = request.form.get("status", "Anmelden")
     if status not in ACCOUNT_STATUSES:
-        status = "online"
+        status = "Anmelden"
 
     if not reg_date_str or not account_password or not accounts_text.strip():
         flash(
@@ -902,6 +907,10 @@ def account_add_bulk():
     # Галка «Добавить через облачный телефон» доступна только админу:
     # аккаунты создаются сразу, а фоновый воркер сам отправит ссылки.
     auto_send = request.form.get("auto_send") == "on" and current_user.role == "admin"
+    # Аккаунт из очереди облачного телефона ещё не вошёл — стартует с «Anmelden»;
+    # после создания профиля AdsPower / появления куки статус станет online.
+    if auto_send:
+        status = "Anmelden"
 
     created = []
     skipped = []
@@ -1241,7 +1250,9 @@ def account_edit(acc_id):
     # Поле в карточке скрыто и не отправляется. Пустое значение не должно
     # стирать куки: их пишут только кнопки AdsPower и ручная вставка.
     if request.form.get("cookies_text", "").strip():
+        from app import adspower_profiles
         a.cookies_text = request.form["cookies_text"].strip()
+        adspower_profiles.mark_logged_in(a, reason="куки сохранены в карточке аккаунта")
 
     _record_status_change(a, old_status)
 
@@ -1326,7 +1337,7 @@ def cookies_from_adspower(acc_id):
     if not is_owner and not (is_admin or current_user.can_edit_others):
         return jsonify(ok=False, error="Нет прав менять куки этого аккаунта"), 403
 
-    from app import adspower
+    from app import adspower, adspower_profiles
 
     try:
         pulled = adspower.pull_cookies(a.email, a.created_by)
@@ -1343,6 +1354,7 @@ def cookies_from_adspower(acc_id):
     a.cookies_text = pulled.text
     a.adspower_profile_id = pulled.profile_id
     a.adspower_cookies_at = datetime.utcnow()
+    adspower_profiles.mark_logged_in(a, reason="куки получены из AdsPower")
 
     db.session.add(Log(
         user_id=current_user.id,
@@ -1428,6 +1440,8 @@ def cookies_save(acc_id):
         ), 400
 
     a.cookies_text = text
+    from app import adspower_profiles
+    adspower_profiles.mark_logged_in(a, reason="куки вставлены вручную")
     db.session.add(Log(
         user_id=current_user.id,
         username=current_user.username,

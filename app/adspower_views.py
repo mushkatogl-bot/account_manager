@@ -330,6 +330,7 @@ def cookies_from_snapshot(acc_id):
     text = json.dumps(cookies, ensure_ascii=False, indent=2)
     account.cookies_text = text
     account.adspower_cookies_at = datetime.utcnow()
+    adspower_profiles.mark_logged_in(account, reason="куки возвращены из снапшота")
     db.session.add(Log(
         user_id=current_user.id,
         username=current_user.username,

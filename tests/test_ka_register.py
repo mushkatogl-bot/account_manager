@@ -36,7 +36,13 @@ def test_password_and_nick():
         assert any(c.isdigit() for c in pwd)
         assert any(c in "!@#$*?+=" for c in pwd)
     assert ka_register.nick_for("leonie.kraft37@web.de") == "leonie"
-    assert ka_register.nick_for("vanessakunze570@gmx.de") == "vanessakunze570"
+    assert ka_register.nick_for("vanessakunze570@gmx.de") == "vanessakunze"
+    assert ka_register.nick_for("gerlindesturm699@gmx.de") == "gerlindesturm"
+    assert ka_register.nick_for("elena.schneider38@gmx.de") == "elena"
+    assert ka_register.nick_for("12345@gmx.de") == "nutzer"
+    for sample in ("vanessakunze570@gmx.de", "lars.koch-745@web.de", "fran009@gmx.de"):
+        assert not any(ch.isdigit() for ch in ka_register.nick_for(sample))
+    print("OK: в нике никогда нет цифр")
 
 
 def test_save_account_and_ads_proxy():

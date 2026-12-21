@@ -70,7 +70,8 @@ def test_bulk_auto_send_only_admin():
         rows = Account.query.filter(Account.email.in_(["auto.one@gmx.de", "auto.two@gmx.de"])).all()
         assert len(rows) == 2 and all(a.auto_send for a in rows)
         assert all(a.created_by == ADMIN_ID for a in rows)
-        print("OK: админ — галка «через облачный телефон» ставит аккаунты в очередь")
+        assert all(a.status == "Anmelden" for a in rows), [a.status for a in rows]
+        print("OK: админ — галка «через облачный телефон» ставит аккаунты в очередь со статусом Anmelden")
 
     client2 = app.test_client()
     _login(client2, USER_ID)
@@ -181,6 +182,26 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     user_html = user_client.get("/?tab=pending").data.decode("utf-8", "replace")
     assert "⏰ 2-я ссылка" not in user_html and "data-second-link-seconds=" not in user_html
     print("OK: обычный пользователь вторую ссылку не видит")
+
+    # Если профиль AdsPower уже есть или есть куки — вход выполнен, не горит
+    with app.app_context():
+        acc = db.session.get(Account, account_id)
+        acc.adspower_profile_id = "k1kprofile"
+        db.session.commit()
+    logged_html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert "data-second-link-seconds=" not in logged_html
+    with app.app_context():
+        acc = db.session.get(Account, account_id)
+        acc.adspower_profile_id = None
+        acc.cookies_text = '[{"name": "x", "value": "1"}]'
+        db.session.commit()
+    cookies_html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert "data-second-link-seconds=" not in cookies_html
+    with app.app_context():
+        acc = db.session.get(Account, account_id)
+        acc.cookies_text = None
+        db.session.commit()
+    print("OK: с профилем AdsPower или куки подсветка второй ссылки гаснет")
 
     with app.app_context():
         token = second_link.make_token(account_id)
@@ -296,12 +317,67 @@ def test_register_existing_account_updates_same_row():
             setattr(ka_register, name, func)
 
 
+def test_anmelden_becomes_online_on_profile_or_cookies():
+    with app.app_context():
+        first = Account(reg_date=datetime.utcnow().date(), email="flow.profile@gmx.de",
+                        email_password="mp", account_password="ap", status="Anmelden",
+                        created_by=ADMIN_ID)
+        second = Account(reg_date=datetime.utcnow().date(), email="flow.cookies@gmx.de",
+                         email_password="mp", account_password="ap", status="Anmelden",
+                         created_by=ADMIN_ID)
+        third = Account(reg_date=datetime.utcnow().date(), email="flow.locked@gmx.de",
+                        email_password="mp", account_password="ap", status="Gesperrt",
+                        created_by=ADMIN_ID)
+        db.session.add_all([first, second, third]); db.session.flush()
+        proxy = Proxy(owner_id=ADMIN_ID, proxy_type="http", host="ads2.example", port="8080",
+                      status="busy", account_id=first.id)
+        db.session.add(proxy); db.session.commit()
+        first_id, second_id, third_id = first.id, second.id, third.id
+
+    # Профиль AdsPower создан → Anmelden становится online
+    calls = {}
+    original = {name: getattr(adspower, name) for name in
+                ("configured", "find_profile", "build_fingerprint", "group_id_by_name", "create_profile")}
+    try:
+        with app.app_context():
+            account = db.session.get(Account, first_id)
+            adspower.configured = lambda owner_id=None: True
+            adspower.find_profile = lambda name, owner_id=None: (_ for _ in ()).throw(adspower.ProfileNotFound("no"))
+            adspower.build_fingerprint = lambda: {"f": 1}
+            adspower.group_id_by_name = lambda name, owner_id=None: "grp1"
+            adspower.create_profile = lambda **kw: (calls.update(kw), "prof-flow")[1]
+            adspower_profiles.create_for_account(account)
+            account = db.session.get(Account, first_id)
+            assert account.status == "online"
+            from app.models import StatusHistory
+            hist = StatusHistory.query.filter_by(account_id=first_id, new_status="online").all()
+            assert hist and hist[-1].old_status == "Anmelden"
+    finally:
+        for name, func in original.items():
+            setattr(adspower, name, func)
+    print("OK: создание профиля AdsPower переводит Anmelden → online")
+
+    # Ручная вставка куки → Anmelden становится online; ручной статус не трогаем
+    client = app.test_client(); _login(client, ADMIN_ID)
+    resp = client.post(f"/account/{second_id}/cookies/save",
+                       json={"cookies_text": '[{"name":"a","value":"b"}]'})
+    assert resp.status_code == 200 and resp.get_json()["ok"]
+    resp = client.post(f"/account/{third_id}/cookies/save",
+                       json={"cookies_text": '[{"name":"a","value":"b"}]'})
+    assert resp.status_code == 200 and resp.get_json()["ok"]
+    with app.app_context():
+        assert db.session.get(Account, second_id).status == "online"
+        assert db.session.get(Account, third_id).status == "Gesperrt"
+    print("OK: куки переводят Anmelden → online; ручной статус не перезаписывается")
+
+
 if __name__ == "__main__":
     try:
         test_bulk_auto_send_only_admin()
         test_registration_proxy_pool_isolated()
         test_second_link_admin_highlight_modal_and_delay_page()
         test_register_existing_account_updates_same_row()
+        test_anmelden_becomes_online_on_profile_or_cookies()
         print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")
     finally:
         with app.app_context():

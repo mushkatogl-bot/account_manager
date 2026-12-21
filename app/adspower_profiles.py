@@ -12,7 +12,7 @@ from datetime import datetime
 from flask import current_app
 
 from app import adspower, db, proxies
-from app.models import Account, Log, Proxy
+from app.models import Account, Log, Proxy, StatusHistory
 
 
 class ProfileError(RuntimeError):
@@ -77,6 +77,27 @@ def _log(action, account, details):
         target=account.email,
         details=(details or "")[:500],
     ))
+
+
+def mark_logged_in(account, *, reason=""):
+    """Вход выполнен (создан профиль AdsPower / появились куки): Anmelden → online.
+
+    Дальше статус меняется только вручную. Если статус уже не «Anmelden»
+    (например, «Gesperrt» или «TOP online») — не трогаем.
+    """
+    if (account.status or "").strip() != "Anmelden":
+        return False
+    account.status = "online"
+    db.session.add(StatusHistory(
+        account_id=account.id,
+        old_status="Anmelden",
+        new_status="online",
+        changed_by=None,
+        changed_by_username="AdsPower",
+    ))
+    _log("status_after_login", account,
+         reason or "вход выполнен (профиль/куки): статус Anmelden → online")
+    return True
 
 
 def _startup_tabs(account):
@@ -185,6 +206,7 @@ def create_for_account(account, actor=None):
     account.adspower_group_id = group_id or ""
     account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
     account.is_on_pc = True
+    mark_logged_in(account, reason=f"профиль AdsPower {profile_id} создан")
 
     _log("adspower_profile_created", account,
          f"профиль {profile_id}; прокси {proxy.address}")
@@ -267,6 +289,7 @@ def snapshot_and_delete(account, *, actor=None):
     if cookies:
         account.cookies_text = json.dumps(cookies, ensure_ascii=False, indent=2)
         account.adspower_cookies_at = datetime.utcnow()
+        mark_logged_in(account, reason="куки сохранены из профиля AdsPower")
 
     if profile_id:
         try:
@@ -408,6 +431,7 @@ def _apply_link(account, profile):
     account.is_on_pc = True
     account.adspower_deleted_at = None
     _ensure_proxy(account, profile)
+    mark_logged_in(account, reason=f"профиль AdsPower {account.adspower_profile_id} привязан")
 
 
 def link_account(account):
@@ -635,6 +659,7 @@ def recreate_for_account(account, actor=None):
     account.adspower_deleted_at = None
     account.adspower_fingerprint = json.dumps(fingerprint, ensure_ascii=False)
     account.is_on_pc = True
+    mark_logged_in(account, reason=f"профиль AdsPower {profile_id} воссоздан")
 
     _log("adspower_profile_recreated", account,
          f"новый профиль {profile_id} по снапшоту")
@@ -651,6 +676,7 @@ def pull_cookies(account, actor=None):
     account.cookies_text = pulled.text
     account.adspower_profile_id = pulled.profile_id
     account.adspower_cookies_at = datetime.utcnow()
+    mark_logged_in(account, reason="куки получены из профиля AdsPower")
     _log("adspower_cookies", account,
          f"cookies: {pulled.count} из {pulled.total}")
     db.session.commit()

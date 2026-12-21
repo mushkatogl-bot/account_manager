@@ -332,9 +332,15 @@ def generate_password(length=14):
 
 
 def nick_for(email):
-    """Ник (Profilname) — как в тестах: часть до точки, иначе весь логин."""
+    """Ник (Profilname): без цифр; как в тестах — часть до точки, иначе логин.
+
+    Например: ``vanessakunze570@gmx.de`` → ``vanessakunze``,
+    ``leonie.kraft37@web.de`` → ``leonie``.
+    """
     local = (email or "").split("@", 1)[0]
-    return local.split(".", 1)[0] or local
+    local = re.sub(r"\d+", "", local).strip(" ._-")
+    nick = local.split(".", 1)[0].strip(" ._-") if "." in local else local
+    return nick or "nutzer"
 
 
 def _open_register_form(phone_id, log):
