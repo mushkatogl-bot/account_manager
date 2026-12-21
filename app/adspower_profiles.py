@@ -19,6 +19,11 @@ class ProfileError(RuntimeError):
     """Понятная ошибка для показа в интерфейсе."""
 
 
+# «Воссоздать» — профиль уже был в работе, вторую ссылку не открываем:
+# стартовая вкладка ведёт просто на Kleinanzeigen.
+KLEINANZEIGEN_HOME = "https://www.kleinanzeigen.de/"
+
+
 def _platform():
     return current_app.config.get("ADSPOWER_PLATFORM") or adspower.DEFAULT_PLATFORM
 
@@ -650,7 +655,7 @@ def recreate_for_account(account, actor=None):
         cookies=snapshot.get("cookies") or None,
         group_id=group_id,
         platform=snapshot.get("platform") or _platform(),
-        tabs=_startup_tabs(account),
+        tabs=[KLEINANZEIGEN_HOME],
         owner_id=owner_id,
     )
 

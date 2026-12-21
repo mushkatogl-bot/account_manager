@@ -680,15 +680,44 @@ def save_account(*, owner_id, email, email_password, nick, account_password,
 # ============================================================
 # Полный цикл по одной почте
 # ============================================================
-def _pick_registration_proxy(owner_id, purpose, tried, log):
-    """Свободная прокси из пула регистрации, прошедшая проверку DE/KA."""
-    candidates = (
-        Proxy.query.filter_by(
-            owner_id=owner_id, status="free", purpose=purpose or "reg"
+_EXIT_IP_RE = re.compile(r"exit\s+(\d{1,3}(?:\.\d{1,3}){3})")
+
+
+def used_registration_ips(owner_id, purpose="reg"):
+    """Exit IP, уже занятые/проваленные прокси пула регистрации.
+
+    У proxyany разные сессии иногда выходят через один и тот же IP — такой
+    IP повторно не берём: иначе смена прокси ничего не меняет.
+    """
+    rows = (
+        Proxy.query
+        .filter(
+            Proxy.owner_id == owner_id,
+            Proxy.purpose == (purpose or "reg"),
+            Proxy.status.in_(["busy", "dead"]),
         )
+        .all()
+    )
+    ips = set()
+    for row in rows:
+        match = _EXIT_IP_RE.search(row.note or "")
+        if match:
+            ips.add(match.group(1))
+    return ips
+
+
+def _pick_registration_proxy(owner_id, purpose, tried, log):
+    """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
+
+    Exit IP не должен повторять уже использованные/проваленные IP пула.
+    """
+    pool = purpose or "reg"
+    candidates = (
+        Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=pool)
         .order_by(Proxy.id.asc())
         .all()
     )
+    used_ips = used_registration_ips(owner_id, pool)
     for cand in candidates:
         if cand.id in tried:
             continue
@@ -698,6 +727,13 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             cand.note = (reason or "не прошла проверку для KA")[:255]
             db.session.commit()
             log(f"прокси #{cand.id} {cand.address} отбракована: {reason}")
+            continue
+        ip = (checked.get("ip") or "").strip()
+        if ip and ip in used_ips:
+            cand.status = "dead"
+            cand.note = f"exit {ip} уже использован — берём прокси с другим IP"[:255]
+            db.session.commit()
+            log(f"прокси #{cand.id} {cand.address}: exit {ip} уже использован, пропускаем")
             continue
         return cand, checked
     return None, None
@@ -865,7 +901,9 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
         except Exception as error:  # noqa: BLE001
             log(f"{email}: попытка {attempt} не удалась: {error}")
             proxy.status = "dead"
-            proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
+            proxy.note = (
+                f"exit {geo.get('ip') or '?'}; рег. KA не удалась: {str(error)[:160]}"
+            )[:255]
             db.session.commit()
             if "письмо KA не пришло" in str(error):
                 return {"status": "no_mail", "email": email, "error": str(error),
@@ -955,7 +993,9 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
             log(f"{email}: попытка {attempt} (прокси #{proxy.id}) не удалась: {error}")
             try:
                 proxy.status = "dead"
-                proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
+                proxy.note = (
+                    f"exit {geo.get('ip') or '?'}; рег. KA не удалась: {str(error)[:160]}"
+                )[:255]
                 db.session.commit()
             except Exception:  # noqa: BLE001
                 db.session.rollback()
