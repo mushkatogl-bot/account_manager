@@ -217,6 +217,7 @@
                             {% if a.reliability_badge and a.reliability_badge.very_reliable %}<span class="am-reliability-badge" title="Sehr zuverlässig"><span aria-hidden="true">👍</span> Sehr zuverlässig</span>{% endif %}
                             {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
+                            {% if a.auto_link %}<span class="am-auto-link" title="Ссылка создана автоматически{% if a.reg_plz %} · PLZ {{ a.reg_plz }}{% endif %}">🤖</span>{% endif %}
                             {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
                             {% if a.device_android %}{{ account_marker('android', 'Android') }}{% endif %}
                             {% if a.device_iphone11 %}{{ account_marker('phone11', 'iPhone 11', '11') }}{% endif %}

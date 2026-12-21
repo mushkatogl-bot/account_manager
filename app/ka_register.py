@@ -1,0 +1,781 @@
+"""Автоматическая регистрация Kleinanzeigen через облачный телефон DuoPlus.
+
+Один аккаунт = одна свободная прокси владельца (проверяем exit IP, PLZ и
+доступность Kleinanzeigen), один телефон DuoPlus (прокси меняется через API),
+регистрация в приложении Kleinanzeigen через ADB-команды DuoPlus, ожидание
+письма «Aktiviere dein Konto…» по IMAP и сохранение аккаунта на сайте.
+
+Если письмо пришло — аккаунт сразу сохраняется за владельцем с ником,
+паролем, прокси регистрации (к ней же привязывается AdsPower-профиль),
+PLZ и пометкой «ссылка создана автоматически».
+"""
+from __future__ import annotations
+
+import imaplib
+import json
+import random
+import re
+import secrets
+import string
+import time
+from datetime import datetime
+from urllib.parse import quote
+
+import requests
+from flask import current_app
+from sqlalchemy import func
+
+from app import db, mailbox
+from app.models import (
+    Account,
+    AccountEmailCharge,
+    Log,
+    MailMessage,
+    Proxy,
+    StatusHistory,
+    User,
+)
+
+UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# Команда для телефона: uiautomator dump + сжатый вывод только текстовых
+# узлов (bounds|text|desc|class|resource-id|checked|clickable). Ответ
+# помещается в лимит 10 000 символов одного вызова DuoPlus.
+UI_SNAP_CMD = """uiautomator dump --compressed /sdcard/ui.xml >/dev/null; sed 's/></>\\n</g' /sdcard/ui.xml | awk -F'"' '{t="";d="";b="";c="";cl="";k="";r=""; for(i=1;i<NF;i++){ if($i==" text=") t=$(i+1); else if($i==" content-desc=") d=$(i+1); else if($i==" bounds=") b=$(i+1); else if($i==" class=") c=$(i+1); else if($i==" clickable=") cl=$(i+1); else if($i==" checked=") k=$(i+1); else if($i==" resource-id=") r=$(i+1); } if(t!="" || d!="") printf "%s|%s|%s|%s|%s|%s|%s\\n", b,t,d,c,r,k,cl }'"""
+
+
+class KaRegisterError(RuntimeError):
+    """Понятная ошибка регистрации."""
+
+
+def _log_default(message):
+    print(message, flush=True)
+
+
+# ============================================================
+# DuoPlus API
+# ============================================================
+def _duoplus(path, payload=None, *, timeout=45, ok_codes=(200,)):
+    base = (current_app.config.get("DUOPLUS_API_URL") or "https://openapi.duoplus.cn").rstrip("/")
+    key = (current_app.config.get("DUOPLUS_API_KEY") or "").strip()
+    if not key:
+        raise KaRegisterError("DUOPLUS_API_KEY не задан в окружении")
+    response = requests.post(
+        base + path,
+        headers={"DuoPlus-API-Key": key, "Content-Type": "application/json"},
+        json=payload or {},
+        timeout=timeout,
+    )
+    try:
+        data = response.json()
+    except ValueError as error:
+        raise KaRegisterError(f"DuoPlus {path}: HTTP {response.status_code}") from error
+    if data.get("code") not in ok_codes:
+        raise KaRegisterError(
+            f"DuoPlus {path}: {data.get('message') or data.get('code')}"
+        )
+    return data
+
+
+def phone_status(phone_id):
+    data = _duoplus("/api/v1/cloudPhone/status", {"image_ids": [phone_id]})
+    items = (data.get("data") or {}).get("list") or []
+    return items[0].get("status") if items else None
+
+
+def ensure_phone_on(phone_id, log=_log_default, timeout=420):
+    status = phone_status(phone_id)
+    if status == 1:
+        return 0.0
+    log(f"DuoPlus {phone_id}: статус {status}, включаю…")
+    started = time.time()
+    _duoplus("/api/v1/cloudPhone/powerOn", {"image_ids": [phone_id]})
+    while time.time() - started < timeout:
+        time.sleep(5)
+        if phone_status(phone_id) == 1:
+            return time.time() - started
+    raise KaRegisterError(f"DuoPlus {phone_id} не включился за {timeout} с")
+
+
+def power_off_phone(phone_id, log=_log_default):
+    try:
+        _duoplus("/api/v1/cloudPhone/powerOff", {"image_ids": [phone_id]})
+        log(f"DuoPlus {phone_id}: выключаю (экономия оплаты)")
+    except Exception as error:  # noqa: BLE001
+        log(f"DuoPlus {phone_id}: не выключился ({error})")
+
+
+def adb(phone_id, command, timeout=45):
+    data = _duoplus(
+        "/api/v1/cloudPhone/command",
+        {"image_id": phone_id, "command": command},
+        timeout=timeout,
+    )
+    return ((data.get("data") or {}).get("content") or "")
+
+
+def _snap(phone_id):
+    content = adb(phone_id, UI_SNAP_CMD)
+    items = []
+    for line in content.splitlines():
+        parts = line.split("|")
+        if len(parts) < 7:
+            continue
+        b, t, d, c, r, k, cl = parts[:7]
+        items.append({
+            "bounds": b, "text": t, "desc": d, "cls": c,
+            "rid": r, "checked": k, "clickable": cl,
+        })
+    return items
+
+
+def _find(items, text=None, contains=None):
+    out = []
+    for item in items:
+        if text is not None and item["text"] != text:
+            continue
+        if contains is not None and contains.lower() not in (item["text"] + " " + item["desc"]).lower():
+            continue
+        out.append(item)
+    return out
+
+
+def _blob(items):
+    return "\n".join(item["text"] + "\n" + item["desc"] for item in items)
+
+
+def _tap(phone_id, item, wait=1.5):
+    match = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", item.get("bounds") or "")
+    if not match:
+        raise KaRegisterError(f"не разобрать координаты кнопки {item!r}")
+    x1, y1, x2, y2 = (int(v) for v in match.groups())
+    x, y = (x1 + x2) // 2, (y1 + y2) // 2
+    adb(phone_id, f"input tap {x} {y}")
+    time.sleep(wait)
+    return x, y
+
+
+def _wait_snap(phone_id, needles, tries=12, delay=1.5):
+    if isinstance(needles, str):
+        needles = [needles]
+    items = []
+    for _ in range(tries):
+        items = _snap(phone_id)
+        blob = _blob(items).lower()
+        if any(needle.lower() in blob for needle in needles):
+            return items
+        time.sleep(delay)
+    return items
+
+
+# ============================================================
+# Прокси: проверка и привязка к телефону
+# ============================================================
+def _requests_proxy_url(proxy):
+    scheme = (proxy.proxy_type or "http").lower()
+    if scheme.startswith("socks"):
+        scheme = "socks5h"
+    auth = ""
+    if proxy.username:
+        auth = f"{quote(proxy.username, safe=',')}:{quote(proxy.password or '', safe=',')}@"
+    return f"{scheme}://{auth}{proxy.host}:{proxy.port}"
+
+
+def geo_ip(ip):
+    """Страна/город/PLZ по IPv4 (ip-api.com, без прокси)."""
+    try:
+        response = requests.get(
+            f"http://ip-api.com/json/{ip}",
+            params={"fields": "status,countryCode,regionName,city,zip,query,isp"},
+            timeout=20,
+            headers={"User-Agent": UA},
+        )
+        data = response.json()
+        if data.get("status") == "success":
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def check_proxy_for_registration(proxy):
+    """Проверяет прокси: страна DE, IP, PLZ, доступность Kleinanzeigen.
+
+    Возвращает (geo, reason): geo — dict (ip, plz, city) или None.
+    """
+    mapping = {"http": _requests_proxy_url(proxy), "https": _requests_proxy_url(proxy)}
+    try:
+        response = requests.get(
+            "http://ip-api.com/json/",
+            params={"fields": "status,countryCode,regionName,city,zip,query,isp"},
+            proxies=mapping, timeout=35, headers={"User-Agent": UA},
+        )
+        geo = response.json()
+    except Exception as error:  # noqa: BLE001
+        return None, f"прокси не отвечает ({type(error).__name__})"
+    if geo.get("status") != "success":
+        return None, "гео-сервис не ответил через прокси"
+    if (geo.get("countryCode") or "").upper() != "DE":
+        return None, f"страна {geo.get('countryCode') or '?'} (нужна DE)"
+    try:
+        page = requests.get(
+            "https://www.kleinanzeigen.de/",
+            proxies=mapping, timeout=45,
+            headers={"User-Agent": UA, "Accept-Language": "de-DE,de;q=0.9"},
+        )
+    except Exception as error:  # noqa: BLE001
+        return None, f"Kleinanzeigen не открылся ({type(error).__name__})"
+    if page.status_code != 200 or len(page.text) < 5000:
+        return None, f"Kleinanzeigen HTTP {page.status_code}"
+    if "IP-Bereich" in page.text:
+        return None, "IP заблокирован Kleinanzeigen"
+    return {
+        "ip": geo.get("query") or "",
+        "plz": geo.get("zip") or "",
+        "city": geo.get("city") or "",
+        "region": geo.get("regionName") or "",
+        "isp": geo.get("isp") or "",
+    }, ""
+
+
+def choose_free_proxy(owner_id, log=_log_default):
+    """Берёт первую свободную прокси владельца, которая реально годится."""
+    candidates = (
+        Proxy.query.filter_by(owner_id=owner_id, status="free")
+        .order_by(Proxy.id.asc())
+        .all()
+    )
+    for proxy in candidates:
+        geo, reason = check_proxy_for_registration(proxy)
+        if geo is None:
+            proxy.status = "dead"
+            proxy.note = (reason or "не прошла проверку для KA")[:255]
+            db.session.commit()
+            log(f"прокси #{proxy.id} {proxy.address} отбракована: {reason}")
+            continue
+        log(
+            f"прокси #{proxy.id} {proxy.address} ок: {geo['ip']} "
+            f"{geo['city']} PLZ {geo['plz'] or '—'}"
+        )
+        return proxy, geo
+    return None, None
+
+
+def switch_phone_proxy(phone_id, proxy, log=_log_default):
+    """Добавляет прокси в DuoPlus и ставит её облачному телефону."""
+    protocol = (proxy.proxy_type or "socks5").lower()
+    if protocol not in ("socks5", "http", "https"):
+        protocol = "socks5"
+    added = _duoplus("/api/v1/proxy/add", {
+        "proxy_list": [{
+            "protocol": protocol,
+            "host": proxy.host,
+            "port": int(proxy.port),
+            "user": proxy.username or "",
+            "password": proxy.password or "",
+            "name": f"ka-{proxy.id}",
+        }],
+        "ip_scan_channel": "ipapi",
+    })
+    success = ((added.get("data") or {}).get("success") or [])
+    if not success:
+        fail = ((added.get("data") or {}).get("fail") or [{}])
+        raise KaRegisterError(f"DuoPlus не принял прокси: {fail[0].get('message', '')}")
+    duoplus_proxy_id = success[0].get("id")
+    _duoplus("/api/v1/cloudPhone/update", {
+        "images": [{
+            "image_id": phone_id,
+            "proxy": {"id": duoplus_proxy_id, "dns": 1},
+        }],
+    })
+    log(f"DuoPlus: прокси #{proxy.id} → телефон {phone_id} (запись {duoplus_proxy_id})")
+
+    # Переподключение сети на телефоне обычно занимает 10–30 секунд.
+    time.sleep(1.5)
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if phone_status(phone_id) == 1:
+            break
+        time.sleep(2)
+    else:
+        raise KaRegisterError("DuoPlus: телефон не вернулся в статус 1 после смены прокси")
+
+    deadline = time.time() + 48
+    while time.time() < deadline:
+        ip = adb(phone_id, "curl -s --max-time 12 http://api.ipify.org").strip()
+        if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+            log(f"DuoPlus: телефон реально выходит с {ip}")
+            return ip, duoplus_proxy_id
+        time.sleep(3)
+    raise KaRegisterError("DuoPlus: телефон не ответил curl после смены прокси")
+
+
+# ============================================================
+# Регистрация в приложении Kleinanzeigen
+# ============================================================
+def generate_password(length=14):
+    """Пароль KA: заглавные, строчные, цифры и спецсимволы."""
+    specials = "!@#$*?+="
+    pools = [string.ascii_uppercase, string.ascii_lowercase, string.digits, specials]
+    chars = [secrets.choice(pool) for pool in pools]
+    alphabet = string.ascii_letters + string.digits + specials
+    chars += [secrets.choice(alphabet) for _ in range(max(0, length - len(chars)))]
+    random.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def nick_for(email):
+    """Ник (Profilname) — как в тестах: часть до точки, иначе весь логин."""
+    local = (email or "").split("@", 1)[0]
+    return local.split(".", 1)[0] or local
+
+
+def _open_register_form(phone_id, log):
+    for _ in range(8):
+        items = _snap(phone_id)
+        accept = _find(items, text="Alle akzeptieren")
+        if accept:
+            _tap(phone_id, accept[0], wait=4.0)
+            log("приложение: приняли согласие на трекинг")
+            continue
+        if _find(items, text="Meins") or _find(items, text="Registrieren"):
+            break
+        time.sleep(2)
+    items = _snap(phone_id)
+    if _find(items, text="Meins"):
+        _tap(phone_id, _find(items, text="Meins")[0], wait=2.5)
+        items = _wait_snap(phone_id, ["Registrieren", "Einloggen"], tries=8)
+    reg = _find(items, text="Registrieren")
+    if not reg:
+        show = "; ".join(i["text"] for i in items if i["text"])[:300]
+        raise KaRegisterError(f"в приложении нет кнопки «Registrieren» ({show})")
+    _tap(phone_id, reg[0], wait=3.0)
+    items = _wait_snap(phone_id, ["Privat"], tries=10)
+    if not _find(items, text="Privat"):
+        raise KaRegisterError("не открылась форма регистрации Kleinanzeigen")
+    return items
+
+
+def _fill_form(phone_id, email, nick, password, log):
+    items = _snap(phone_id)
+    privat = _find(items, text="Privat")
+    if privat and privat[0]["checked"] != "true":
+        _tap(phone_id, privat[0], wait=2.0)
+        items = _snap(phone_id)
+
+    edits = [n for n in items if n["cls"].endswith("EditText")]
+    if len(edits) < 3:
+        raise KaRegisterError("в форме регистрации не нашлись поля")
+    # 1. Профиль (ник)
+    _tap(phone_id, edits[0], wait=1.2)
+    adb(phone_id, f"input text '{nick}'")
+    time.sleep(0.6)
+    adb(phone_id, "input keyevent 4")
+    time.sleep(1.0)
+    items = _snap(phone_id)
+    close = _find(items, contains="Abbrechen")
+    if close:
+        _tap(phone_id, close[0], wait=0.8)
+        items = _snap(phone_id)
+
+    # 2. Почта (чистим возможный предзаполненный адрес)
+    edits = [n for n in items if n["cls"].endswith("EditText")]
+    email_item = None
+    for item in edits:
+        if "@" in item["text"] or "mail" in item["text"].lower():
+            email_item = item
+            break
+    if email_item is None:
+        email_item = edits[1]
+    _tap(phone_id, email_item, wait=1.2)
+    adb(phone_id, "input keycombination 113 29")
+    time.sleep(0.4)
+    adb(phone_id, "input keyevent 67")
+    time.sleep(0.5)
+    adb(phone_id, f"input text '{email}'")
+    time.sleep(0.6)
+    adb(phone_id, "input keyevent 4")
+    time.sleep(1.0)
+    items = _snap(phone_id)
+
+    # 3. Пароль
+    edits = [n for n in items if n["cls"].endswith("EditText")]
+    password_item = None
+    for item in edits:
+        if "Passwort" in item["text"] or item is edits[-1]:
+            password_item = item
+    if password_item is None:
+        password_item = edits[-1]
+    _tap(phone_id, password_item, wait=1.2)
+    adb(phone_id, f"input text '{password}'")
+    time.sleep(0.6)
+    adb(phone_id, "input keyevent 4")
+    time.sleep(1.2)
+    items = _snap(phone_id)
+    edits = [n for n in items if n["cls"].endswith("EditText")]
+    values = [n["text"] for n in edits]
+    log(f"форма заполнена: {values}")
+    if len(edits) < 3 or edits[1]["text"] != email or edits[0]["text"] != nick:
+        raise KaRegisterError(f"форма заполнилась неверно: {values}")
+    return items
+
+
+def register_in_app(phone_id, email, nick, password, log=_log_default):
+    """Чистит приложение, заполняет форму и отправляет регистрацию."""
+    log(f"приложение: чистим данные и запускаем для {email}")
+    adb(phone_id, "am force-stop com.ebay.kleinanzeigen")
+    adb(phone_id, "pm clear com.ebay.kleinanzeigen")
+    time.sleep(1.0)
+    adb(phone_id, "monkey -p com.ebay.kleinanzeigen -c android.intent.category.LAUNCHER 1")
+    time.sleep(5.0)
+    _open_register_form(phone_id, log)
+    items = _fill_form(phone_id, email, nick, password, log)
+    button = _find(items, text="Registrieren")
+    if not button:
+        raise KaRegisterError("не нашлась кнопка «Registrieren» для отправки")
+    _tap(phone_id, button[0], wait=1.0)
+    log("приложение: нажали «Registrieren», ждём подтверждения…")
+    items = _wait_snap(
+        phone_id,
+        ["Schön, dass du da bist", "Bestätige", "gesendet", "Fehler", "ungültig",
+         "bereits", "vergeben", "existiert"],
+        tries=14, delay=1.5,
+    )
+    blob = _blob(items)
+    low = blob.lower()
+    ok = any(k.lower() in low for k in ("schön, dass du da bist", "bestätige", "gesendet"))
+    bad = any(k.lower() in low for k in ("fehler", "ungültig", "bereits", "vergeben", "existiert"))
+    if not ok or bad and "schön, dass du da bist" not in low:
+        snippet = " | ".join(i["text"] for i in items if i["text"])[:300]
+        raise KaRegisterError(f"приложение не подтвердило регистрацию: {snippet}")
+    log("приложение: регистрация отправлена, экран подтверждения получен")
+    return True
+
+
+# ============================================================
+# Почта: ждём письмо со ссылкой подтверждения
+# ============================================================
+def _imap_connect(address, password):
+    host = mailbox.host_for(address)
+    if not host:
+        raise KaRegisterError(f"неизвестный почтовый сервер для {address}")
+    imap = imaplib.IMAP4_SSL(host, 993, timeout=35)
+    imap.login(address, password)
+    return imap
+
+
+def mailbox_max_uid(address, password):
+    imap = _imap_connect(address, password)
+    try:
+        status, _ = imap.select("INBOX", readonly=True)
+        if status != "OK":
+            raise KaRegisterError(f"не удалось открыть INBOX {address}")
+        status, data = imap.uid("SEARCH", None, "ALL")
+        uids = []
+        for chunk in data or []:
+            for part in (chunk or b"").split():
+                if part.isdigit():
+                    uids.append(int(part))
+        return max(uids) if uids else 0
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _fetch_and_parse(imap, uid):
+    status, data = imap.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    if status != "OK" or not data:
+        return None
+    raw = None
+    for part in data:
+        if isinstance(part, tuple) and len(part) >= 2:
+            raw = part[1]
+            break
+    if not raw:
+        return None
+    try:
+        return mailbox.parse_message(raw, uid)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _search_folder_uids(imap, folder, last_uid=0):
+    try:
+        status, _ = imap.select(folder, readonly=True)
+        if status != "OK":
+            return []
+        query = f"UID {last_uid + 1}:*" if last_uid else "ALL"
+        status, data = imap.uid("SEARCH", None, query)
+        uids = []
+        for chunk in data or []:
+            for part in (chunk or b"").split():
+                if part.isdigit():
+                    uid = int(part)
+                    if not last_uid or uid > last_uid:
+                        uids.append(uid)
+        return sorted(uids)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def wait_registration_email(address, password, inbox_uid_before, *, timeout=210, log=_log_default):
+    """Ждёт письмо KA со ссылкой подтверждения. Возвращает (parsed, folder)."""
+    imap = _imap_connect(address, password)
+    started = time.time()
+    spam_checked = False
+    try:
+        imap.select("INBOX", readonly=True)
+        while time.time() - started < timeout:
+            try:
+                imap.noop()
+            except Exception:  # noqa: BLE001
+                pass
+            for uid in _search_folder_uids(imap, "INBOX", inbox_uid_before):
+                item = _fetch_and_parse(imap, uid)
+                if item and item.get("registration_links"):
+                    log(f"письмо KA пришло в INBOX (UID {uid}) за {time.time() - started:.1f} с")
+                    return item, "INBOX"
+            # Если в INBOX пусто — заглядываем в папки спама.
+            if not spam_checked and time.time() - started > 35:
+                spam_checked = True
+                try:
+                    status, folders = imap.list()
+                    names = []
+                    for raw_name in folders or []:
+                        text = raw_name.decode("utf-8", "replace") if isinstance(raw_name, bytes) else str(raw_name)
+                        low = text.lower()
+                        if "spam" in low or "junk" in low:
+                            match = re.search(r'"([^"]+)"\s*$', text)
+                            name = (match.group(1) if match else text.split()[-1]).strip('"')
+                            if name:
+                                names.append(name)
+                    for folder in names:
+                        for uid in _search_folder_uids(imap, folder, 0)[-8:]:
+                            item = _fetch_and_parse(imap, uid)
+                            if item and item.get("registration_links"):
+                                log(f"письмо KA пришло в «{folder}» (UID {uid}) за {time.time() - started:.1f} с")
+                                return item, folder
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    imap.select("INBOX", readonly=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(4)
+        return None, ""
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ============================================================
+# Сохранение аккаунта на сайте
+# ============================================================
+def save_account(*, owner_id, email, email_password, nick, account_password,
+                 proxy, geo, phone_id, mail, folder, inbox_uid_before, log=_log_default):
+    now = datetime.utcnow()
+    existing = Account.query.filter(func.lower(Account.email) == email.lower()).first()
+    if existing is not None:
+        log(f"аккаунт {email} уже есть на сайте (id {existing.id}) — не дублируем")
+        return existing
+
+    links = mail.get("registration_links") or []
+    link = mail.get("registration_link") or (links[0] if links else "")
+    uid = int(mail.get("uid") or 0)
+    mail_uid_last = uid if folder == "INBOX" else inbox_uid_before
+    plz = (geo or {}).get("plz") or ""
+    exit_ip = (geo or {}).get("ip") or ""
+    comment = (
+        f"Ссылка создана автоматически {now:%d.%m.%Y %H:%M} (DuoPlus {phone_id}). "
+        f"Прокси регистрации: {proxy.one_line}; exit IP {exit_ip}; PLZ {plz or '—'}."
+    )
+    account = Account(
+        reg_date=now.date(),
+        reg_time=now.strftime("%H:%M"),
+        email=email,
+        email_password=email_password,
+        nick=nick,
+        account_password=account_password,
+        status="Anmelden",
+        cost_amount=1.0,
+        email_charge=AccountEmailCharge(amount=0.50),
+        created_by=owner_id,
+        comment=comment,
+        auto_link=True,
+        auto_link_at=now,
+        reg_plz=plz or None,
+        reg_proxy=proxy.one_line,
+        mail_uid_last=mail_uid_last,
+        mail_checked_at=now,
+    )
+    db.session.add(account)
+    db.session.flush()
+
+    # Та же прокси, с которой отправлялась ссылка, закрепляется за аккаунтом:
+    # профиль AdsPower потом создаётся именно с ней.
+    proxy.status = "busy"
+    proxy.account_id = account.id
+    proxy.assigned_at = now
+    proxy.note = (
+        f"рег. KA {now:%d.%m.%Y}; exit {exit_ip}; PLZ {plz or '—'}"
+    )[:255]
+
+    db.session.add(MailMessage(
+        account_id=account.id,
+        uid=uid,
+        sender=(mail.get("sender") or "")[:255],
+        subject=(mail.get("subject") or "")[:255],
+        received_at=mail.get("received_at"),
+        snippet=mail.get("snippet"),
+        links=json.dumps(mail.get("links") or [], ensure_ascii=False),
+        kind=mail.get("kind") or "registration",
+        registration_link=link or None,
+        registration_links=json.dumps(links, ensure_ascii=False),
+        registration_stage=mail.get("registration_stage") or None,
+        is_read=False,
+        is_notified=True,
+    ))
+    db.session.add(StatusHistory(
+        account_id=account.id,
+        old_status=None,
+        new_status=account.status,
+        changed_by=owner_id,
+        changed_by_username="DuoPlus",
+    ))
+
+    owner = db.session.get(User, owner_id)
+    db.session.add(Log(
+        user_id=owner_id,
+        username=(owner.username if owner else "system"),
+        action="ka_auto_register",
+        target=email,
+        details=(
+            f"Ссылка создана автоматически (DuoPlus {phone_id}); "
+            f"ник {nick}; прокси {proxy.one_line}; exit {exit_ip}; "
+            f"PLZ {plz or '—'}; ссылка {link}"
+        )[:500],
+    ))
+    db.session.commit()
+    log(f"СОХРАНЁН аккаунт #{account.id} {email}: ник {nick}, PLZ {plz or '—'}, прокси #{proxy.id}")
+    return account
+
+
+# ============================================================
+# Полный цикл по одной почте
+# ============================================================
+def register_email(email, email_password, owner_id=1, phone_id=None,
+                   log=_log_default, max_proxy_tries=3, mail_timeout=210):
+    phone_id = phone_id or (current_app.config.get("DUOPLUS_PHONE_ID") or "").strip()
+    if not phone_id:
+        raise KaRegisterError("DUOPLUS_PHONE_ID не задан в окружении")
+
+    existing = Account.query.filter(func.lower(Account.email) == email.lower()).first()
+    if existing is not None:
+        log(f"{email}: уже есть на сайте (id {existing.id}), пропускаем")
+        return {"status": "skipped", "account_id": existing.id, "email": email}
+
+    ensure_phone_on(phone_id, log=log)
+    try:
+        inbox_uid_before = mailbox_max_uid(email, email_password)
+    except Exception as error:  # noqa: BLE001
+        raise KaRegisterError(f"почта {email}: не удалось войти по IMAP ({error})") from error
+    log(f"{email}: почта доступна, последний UID {inbox_uid_before}")
+
+    tried = set()
+    for attempt in range(1, max_proxy_tries + 1):
+        proxy = None
+        # Берём свободную прокси (уже проверенную внутри choose_free_proxy).
+        candidates = (
+            Proxy.query.filter_by(owner_id=owner_id, status="free")
+            .order_by(Proxy.id.asc()).all()
+        )
+        geo = None
+        for cand in candidates:
+            if cand.id in tried:
+                continue
+            checked, reason = check_proxy_for_registration(cand)
+            if checked is None:
+                cand.status = "dead"
+                cand.note = (reason or "не прошла проверку для KA")[:255]
+                db.session.commit()
+                log(f"прокси #{cand.id} {cand.address} отбракована: {reason}")
+                continue
+            proxy, geo = cand, checked
+            break
+        if proxy is None:
+            raise KaRegisterError("в пуле не осталось подходящих свободных прокси")
+        tried.add(proxy.id)
+        log(
+            f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
+            f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
+        )
+
+        try:
+            actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
+            if actual_ip != geo["ip"]:
+                # Выход телефона не совпал с проверкой — уточняем гео по факту.
+                log(f"прокси #{proxy.id}: телефон вышел с {actual_ip}, ожидали {geo['ip']} — уточняю PLZ")
+                actual_geo = geo_ip(actual_ip)
+                if (actual_geo.get("countryCode") or "").upper() == "DE":
+                    geo = {
+                        "ip": actual_ip,
+                        "plz": actual_geo.get("zip") or "",
+                        "city": actual_geo.get("city") or geo.get("city") or "",
+                        "region": actual_geo.get("regionName") or "",
+                        "isp": actual_geo.get("isp") or "",
+                    }
+                else:
+                    raise KaRegisterError(
+                        f"телефон вышел не в Германию: {actual_ip} ({actual_geo.get('countryCode')})"
+                    )
+
+            nick = nick_for(email)
+            ka_password = generate_password()
+            started = time.time()
+            register_in_app(phone_id, email, nick, ka_password, log=log)
+            log(f"{email}: ждём письмо KA (до {mail_timeout} с)…")
+            mail, folder = wait_registration_email(
+                email, email_password, inbox_uid_before,
+                timeout=mail_timeout, log=log,
+            )
+            if mail is None:
+                raise KaRegisterError(f"письмо KA не пришло за {mail_timeout} с")
+            elapsed = time.time() - started
+            account = save_account(
+                owner_id=owner_id, email=email, email_password=email_password,
+                nick=nick, account_password=ka_password, proxy=proxy, geo=geo,
+                phone_id=phone_id, mail=mail, folder=folder,
+                inbox_uid_before=inbox_uid_before, log=log,
+            )
+            link = mail.get("registration_link") or ""
+            log(f"{email}: ГОТОВО за {elapsed:.1f} с; ссылка: {link[:120]}")
+            return {
+                "status": "created", "account_id": account.id, "email": email,
+                "nick": nick, "password": ka_password, "plz": geo.get("plz") or "",
+                "exit_ip": geo.get("ip") or "", "proxy_id": proxy.id,
+                "proxy": proxy.one_line, "link": link,
+                "mail_seconds": round(elapsed, 1),
+                "duoplus_proxy_id": duoplus_proxy_id,
+            }
+        except Exception as error:  # noqa: BLE001
+            submitted = "регистрация отправлена" in str(error) or "не пришло" in str(error)
+            log(f"{email}: попытка {attempt} не удалась: {error}")
+            proxy.status = "dead"
+            proxy.note = f"рег. KA не удалась: {str(error)[:180]}"[:255]
+            db.session.commit()
+            if submitted and "письмо KA не пришло" in str(error):
+                # Регистрация в приложении уже отправлена, но письма нет —
+                # почту пропускаем (как просили), идём к следующей.
+                return {"status": "no_mail", "email": email, "error": str(error),
+                        "proxy_id": proxy.id, "password": ka_password, "nick": nick}
+            if attempt >= max_proxy_tries:
+                return {"status": "failed", "email": email, "error": str(error)}
+            continue
+    return {"status": "failed", "email": email, "error": "попытки закончились"}

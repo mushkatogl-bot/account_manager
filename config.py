@@ -109,3 +109,10 @@ class Config:
     KA_CHANNEL_ID = os.environ.get("KA_CHANNEL_ID", "").strip()
     # Кому можно присылать ссылки (id через запятую). Пусто — TELEGRAM_OWNER_ID.
     KA_BOT_ALLOWED_IDS = os.environ.get("KA_BOT_ALLOWED_IDS", "").strip()
+
+    # --- DuoPlus: облачный телефон для автоматической регистрации KA ---
+    DUOPLUS_API_URL = os.environ.get(
+        "DUOPLUS_API_URL", "https://openapi.duoplus.cn"
+    ).rstrip("/")
+    DUOPLUS_API_KEY = os.environ.get("DUOPLUS_API_KEY", "").strip()
+    DUOPLUS_PHONE_ID = os.environ.get("DUOPLUS_PHONE_ID", "").strip()

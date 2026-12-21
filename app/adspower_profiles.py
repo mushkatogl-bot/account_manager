@@ -129,7 +129,16 @@ def create_for_account(account, actor=None):
             "сначала разберитесь с ним, чтобы не было дубля"
         )
 
-    proxy = proxies.take_free(account, owner_id=owner_id)
+    # Если аккаунту уже закреплена прокси (например, с ней отправлялась
+    # ссылка регистрации KA), профиль создаём именно с ней, а не с новой из пула.
+    proxy = account.proxy_record
+    if proxy is not None:
+        proxy.status = "busy"
+        proxy.account_id = account.id
+        if proxy.assigned_at is None:
+            proxy.assigned_at = datetime.utcnow()
+    else:
+        proxy = proxies.take_free(account, owner_id=owner_id)
     if proxy is None:
         raise ProfileError(
             "В пуле не осталось свободных прокси — загрузите новые"

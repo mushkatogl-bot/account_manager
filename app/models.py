@@ -176,6 +176,13 @@ class Account(db.Model):
     # Комментарий для покупателя: показывается в карточке аккаунта в боте.
     buyer_note = db.Column(db.Text, nullable=True)
 
+    # --- Автоматическая регистрация KA через облачный телефон DuoPlus ---
+    # Ссылка подтверждения создана скриптом; PLZ и прокси на момент регистрации.
+    auto_link = db.Column(db.Boolean, default=False, nullable=False)
+    auto_link_at = db.Column(db.DateTime, nullable=True)
+    reg_plz = db.Column(db.String(16), nullable=True)
+    reg_proxy = db.Column(db.String(255), nullable=True)
+
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     creator = db.relationship("User", foreign_keys=[created_by], lazy=True)

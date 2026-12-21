@@ -1024,6 +1024,12 @@ def account_json(acc_id):
         ],
         "comment": a.comment or "",
         "buyer_note": a.buyer_note or "",
+        "auto_link": bool(a.auto_link),
+        "auto_link_at": (
+            a.auto_link_at.strftime("%d.%m.%Y %H:%M") if a.auto_link_at else ""
+        ),
+        "reg_plz": a.reg_plz or "",
+        "reg_proxy": a.reg_proxy or "",
         "cost_amount": a.cost_amount if a.cost_amount is not None else "",
         "created_by": a.created_by or 0,
         "creator_username": a.creator_username,
