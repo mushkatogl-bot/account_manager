@@ -73,6 +73,18 @@
             {% endif %}
             · <a href="{{ url_for('adspower_views.anyip_status') }}" target="_blank">JSON статуса</a>
         </div>
+        <div class="d-flex gap-2 flex-wrap mt-2">
+            <span class="small text-muted align-self-center">Экспорт <code>host:port:user:pass</code>:</span>
+            <a class="btn btn-sm btn-outline-secondary"
+               href="{{ url_for('adspower_views.proxy_export', pool='reg', status='free') }}"
+               target="_blank">свободные</a>
+            <a class="btn btn-sm btn-outline-secondary"
+               href="{{ url_for('adspower_views.proxy_export', pool='reg', status='busy') }}"
+               target="_blank">занятые</a>
+            <a class="btn btn-sm btn-outline-secondary"
+               href="{{ url_for('adspower_views.proxy_export', pool='reg') }}"
+               target="_blank">все</a>
+        </div>
     </div>
 </div>
 {% endif %}

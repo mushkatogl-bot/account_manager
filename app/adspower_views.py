@@ -614,6 +614,34 @@ def _anyip_status_data(force=False):
     return data
 
 
+@bp.route("/proxies/registration/export", methods=["GET"])
+@login_required
+def proxy_export():
+    """Список прокси текстом в формате host:port:user:pass (как у Макса)."""
+    if not _admin_only():
+        abort(403)
+    pool = "reg" if request.args.get("pool") == "reg" else "ads"
+    status = (request.args.get("status") or "").strip().lower()
+    query = Proxy.query.filter_by(owner_id=current_user.id, purpose=pool)
+    if status in ("free", "busy", "dead", "used"):
+        query = query.filter_by(status=status)
+    rows = query.order_by(Proxy.id.asc()).all()
+    lines = [
+        f"{proxy.host}:{proxy.port}:{proxy.username or ''}:{proxy.password or ''}"
+        for proxy in rows
+    ]
+    return (
+        "\n".join(lines) + ("\n" if lines else ""),
+        200,
+        {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Disposition": (
+                f"inline; filename=proxies_{pool}_{status or 'all'}.txt"
+            ),
+        },
+    )
+
+
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])
 @login_required
 def proxy_status(proxy_id):

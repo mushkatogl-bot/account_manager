@@ -45,7 +45,7 @@ def credentials():
         raise AnyIPError(
             "ANYIP_USER / ANYIP_PASSWORD не заданы в окружении сервера"
         )
-    host = str(_cfg("ANYIP_HOST", "portal.anyip.io")).strip() or "portal.anyip.io"
+    host = str(_cfg("ANYIP_HOST", "portal-ru.anyip.io")).strip() or "portal-ru.anyip.io"
     port = int(str(_cfg("ANYIP_PORT", "1080")).strip() or 1080)
     return user, password, host, port
 

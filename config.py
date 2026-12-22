@@ -136,7 +136,7 @@ class Config:
     # для генерации сессий: подставляем уникальный session_* на каждый аккаунт.
     ANYIP_USER = os.environ.get("ANYIP_USER", "").strip()
     ANYIP_PASSWORD = os.environ.get("ANYIP_PASSWORD", "").strip()
-    ANYIP_HOST = os.environ.get("ANYIP_HOST", "portal.anyip.io").strip()
+    ANYIP_HOST = os.environ.get("ANYIP_HOST", "portal-ru.anyip.io").strip()
     ANYIP_PORT = os.environ.get("ANYIP_PORT", "1080").strip()
     ANYIP_ASN = os.environ.get("ANYIP_ASN", "3320").strip()
     ANYIP_SESSION_MINUTES = os.environ.get(
