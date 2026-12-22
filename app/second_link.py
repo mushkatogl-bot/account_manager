@@ -2,7 +2,7 @@
 
 После регистрации первое письмо «Aktiviere dein Konto…» приходит сразу, а
 второе («Schließe deine Registrierung ab», stage=reminder) даёт ссылку, по
-которой можно завершить создание аккаунта в течение 24 часов. Здесь:
+которой можно завершить создание аккаунта в течение 48 часов. Здесь:
 выборка последней такой ссылки, расчёт оставшегося времени, подписанный
 URL для стартовой вкладки AdsPower с задержкой.
 """
@@ -16,7 +16,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from app import db
 from app.models import MailMessage
 
-LINK_TTL_HOURS = 24
+LINK_TTL_HOURS = 48
 TOKEN_SALT = "ka-second-link"
 
 
@@ -44,7 +44,7 @@ def reminder_for(account_id, *, now=None, limit=1):
 
 
 def reminder_info(message, *, now=None):
-    """Сведения о второй ссылке: срок 24 ч с момента прихода письма."""
+    """Сведения о второй ссылке: срок 48 ч с момента прихода письма."""
     if message is None or not (message.registration_link or "").strip():
         return {
             "url": "", "at": None, "deadline": None, "left_seconds": 0,

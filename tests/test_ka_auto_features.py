@@ -175,9 +175,9 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     assert "data-second-link-seconds=" in html
     data = admin_client.get(f"/account/{account_id}/json").get_json()
     assert data["second_link"].endswith("uuid=test-2")
-    assert 22 * 3600 < data["second_link_left_seconds"] <= 24 * 3600
+    assert 46 * 3600 < data["second_link_left_seconds"] <= 48 * 3600
     assert data["second_link_active"] is True
-    print("OK: админ видит вторую ссылку в модалке и подсветку с таймером 24 ч")
+    print("OK: админ видит вторую ссылку в модалке и подсветку с таймером 48 ч")
 
     user_client = app.test_client(); _login(user_client, USER_ID)
     user_html = user_client.get("/?tab=pending").data.decode("utf-8", "replace")
