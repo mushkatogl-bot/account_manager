@@ -20,7 +20,7 @@ from app import create_app, db
 from app.ka_register import (
     NoProxyError,
     power_off_phone,
-    refill_pool_from_api,
+    refill_pool,
     register_existing_account,
 )
 from app.models import Account, Log, Proxy
@@ -88,27 +88,36 @@ def run():
                 phone_id = phone_ids[phone_index % len(phone_ids)]
                 phone_index += 1
                 log.info("Автоотправка: беру аккаунт #%s %s, телефон %s", account_id, email, phone_id)
-                # Перед включением телефона добираем пул прокси через API,
-                # если свободных стало мало.
+                # Перед включением телефона добираем пул прокси (AnyIP
+                # residential DE по умолчанию), если свободных стало мало.
                 try:
                     owner_id = account.created_by or 1
                     free_count = Proxy.query.filter_by(
                         owner_id=owner_id, purpose="reg", status="free"
                     ).count()
                     min_free = int(app.config.get("GHOSTX_MIN_FREE", 5) or 5)
-                    if free_count < min_free and (app.config.get("GHOSTX_API_KEY") or "").strip():
+                    provider = (app.config.get("REGISTER_PROXY_PROVIDER") or "anyip").lower()
+                    provider_ready = (
+                        bool((app.config.get("ANYIP_USER") or "").strip())
+                        if provider in ("anyip", "residential", "res")
+                        else bool((app.config.get("GHOSTX_API_KEY") or "").strip())
+                    )
+                    if free_count < min_free and provider_ready:
+                        batch = (
+                            int(app.config.get("ANYIP_REFILL_BATCH", 100) or 100)
+                            if provider in ("anyip", "residential", "res")
+                            else int(app.config.get("GHOSTX_REFILL_BATCH", 20) or 20)
+                        )
                         log.info(
-                            "Пул регистрации: свободных %s < %s — генерирую через GhostX API",
-                            free_count, min_free,
+                            "Пул регистрации: свободных %s < %s — генерирую %s (%s шт.)",
+                            free_count, min_free, provider, batch,
                         )
-                        refill = refill_pool_from_api(
-                            owner_id,
-                            quantity=int(app.config.get("GHOSTX_REFILL_BATCH", 20) or 20),
-                            log=log.info,
+                        refill = refill_pool(
+                            owner_id, quantity=batch, log=log.info,
                         )
-                        log.info("GhostX: добавлено уникальных %s", refill.get("added"))
+                        log.info("%s: добавлено уникальных %s", provider, refill.get("added"))
                 except Exception as error:  # noqa: BLE001
-                    log.warning("GhostX: не удалось пополнить пул: %s", error)
+                    log.warning("Пул регистрации: не удалось пополнить: %s", error)
                 try:
                     # register_existing_account сам включит телефон, только
                     # если в пуле регистрации есть свободная прокси.

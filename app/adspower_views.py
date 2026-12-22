@@ -495,6 +495,10 @@ def _proxy_pool_page(pool):
         errors=errors,
         pool=pool,
         pool_endpoint=endpoint,
+        anyip_api_ready=bool(
+            (current_app.config.get("ANYIP_API_KEY") or "").strip()
+            and (current_app.config.get("ANYIP_TEAM_ID") or "").strip()
+        ),
     )
 
 
@@ -516,30 +520,68 @@ def proxy_pool_registration():
 @bp.route("/proxies/registration/generate", methods=["POST"])
 @login_required
 def proxy_pool_generate():
-    """Генерирует Mobile Premium DE через GhostX API и добавляет уникальные."""
+    """Пополняет пул регистрации: AnyIP residential DE или GhostX mobile."""
     if not _admin_only():
         abort(403)
     from app import ka_register
 
-    quantity = request.form.get("quantity", 20, type=int) or 20
-    quantity = max(1, min(quantity, 100))
+    quantity = request.form.get("quantity", 100, type=int) or 100
+    quantity = max(1, min(quantity, 500))
+    provider = (request.form.get("provider") or "").strip().lower()
+    if not provider:
+        provider = (current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip").lower()
+    label = "AnyIP" if provider in ("anyip", "residential", "res") else "GhostX"
     try:
-        result = ka_register.refill_pool_from_api(
-            current_user.id, quantity=quantity,
+        result = ka_register.refill_pool(
+            current_user.id, quantity=quantity, provider=provider,
             log=lambda message: current_app.logger.info("%s", message),
         )
     except Exception as error:  # noqa: BLE001 — показываем текст в интерфейсе
-        current_app.logger.warning("GhostX refill failed: %s", error)
-        flash(f"Не удалось сгенерировать прокси: {error}", "danger")
+        current_app.logger.warning("%s refill failed: %s", label, error)
+        flash(f"{label}: не удалось сгенерировать прокси: {error}", "danger")
         return redirect(url_for("adspower_views.proxy_pool_registration"))
 
     flash(
-        f"GhostX: сгенерировано {result.get('generated', 0)}, "
+        f"{label}: сгенерировано {result.get('generated', 0)}, "
         f"добавлено уникальных {result.get('added', 0)}, "
         f"пропущено {result.get('skipped', 0)}.",
         "success" if result.get("added") else "warning",
     )
+    db.session.add(Log(
+        user_id=current_user.id, username=current_user.username,
+        action="proxies_generate", target=f"pool_reg:{label}",
+        details=f"сгенерировано {result.get('generated', 0)}, добавлено {result.get('added', 0)}",
+    ))
+    db.session.commit()
     return redirect(url_for("adspower_views.proxy_pool_registration"))
+
+
+@bp.route("/proxies/anyip", methods=["GET"])
+@login_required
+def anyip_status():
+    """Тариф, расход трафика и профили AnyIP через REST API."""
+    if not _admin_only():
+        abort(403)
+    from app import anyip
+
+    data = {"configured": bool((current_app.config.get("ANYIP_USER") or "").strip())}
+    data["credentials"] = data["configured"]
+    data["api_key"] = bool((current_app.config.get("ANYIP_API_KEY") or "").strip())
+    data["team_id"] = bool((current_app.config.get("ANYIP_TEAM_ID") or "").strip())
+    data["provider"] = (current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip")
+    data["errors"] = {}
+    if data["api_key"] and data["team_id"]:
+        for name, getter in (
+            ("subscription", anyip.subscription),
+            ("usage", anyip.usage),
+            ("profiles", lambda: anyip.list_proxy_profiles(limit=10)),
+            ("accounts", lambda: anyip.list_proxy_accounts(limit=10)),
+        ):
+            try:
+                data[name] = getter()
+            except Exception as error:  # noqa: BLE001
+                data["errors"][name] = str(error)
+    return jsonify(data)
 
 
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])

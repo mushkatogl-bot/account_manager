@@ -861,32 +861,28 @@ def revive_pool_with_refresh(owner_id, purpose="reg", limit=40, workers=4,
     return revived, still
 
 
-def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default, workers=6):
-    """Генерирует Mobile Premium DE через GhostX API и добавляет уникальные.
+def _probe_and_store(owner_id, lines, label, log=_log_default, workers=6,
+                     default_type="socks5", note_prefix=""):
+    """Проверяет строки прокси (DE + Kleinanzeigen) и кладёт в пул регистрации.
 
-    Каждая сгенерированная строка проверяется (DE + Kleinanzeigen). В пул
-    попадают только рабочие прокси с уникальным exit IP; дубли и ошибки
-    пропускаются. Ключ API берётся из окружения, в базу не пишется.
+    В пул попадают только рабочие прокси с уникальным exit IP; дубли и
+    ошибки пропускаются.
     """
     from types import SimpleNamespace
-    from app import ghostx
     from app import proxies as proxy_utils
 
-    quantity = int(quantity or current_app.config.get("GHOSTX_REFILL_BATCH", 20))
-    country = (country or current_app.config.get("GHOSTX_COUNTRY", "DE") or "DE").upper()
-    lines, data = ghostx.generate_mobile_premium_de(quantity, country=country)
     parsed = []
     for line in lines:
-        item = proxy_utils.parse_line(line, default_type="socks5")
+        item = proxy_utils.parse_line(line, default_type=default_type)
         if item:
             parsed.append(item)
-    log(f"GhostX: сгенерировано {len(lines)} строк, разобрано {len(parsed)}")
+    log(f"{label}: сгенерировано {len(lines)} строк, разобрано {len(parsed)}")
     if not parsed:
         return {"generated": len(lines), "added": 0, "skipped": 0, "unique_ips": []}
 
     def probe(item):
         obj = SimpleNamespace(
-            proxy_type=item.get("proxy_type") or "socks5",
+            proxy_type=item.get("proxy_type") or default_type,
             host=item["host"], port=item["port"],
             username=item.get("username"), password=item.get("password"),
         )
@@ -923,7 +919,8 @@ def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default
         occupied.add(ip)
         proxy = Proxy(
             owner_id=owner_id, purpose="reg", status="free",
-            note=f"exit {ip}; {geo.get('city') or ''} PLZ {geo.get('plz') or ''}"[:255],
+            note=(f"{note_prefix}exit {ip}; {geo.get('city') or ''} "
+                  f"PLZ {geo.get('plz') or ''}")[:255],
             **item,
         )
         db.session.add(proxy)
@@ -933,15 +930,64 @@ def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default
         })
     db.session.commit()
     log(
-        f"GhostX: добавлено рабочих уникальных {len(added)}, пропущено {len(skipped)} "
-        f"(из {len(parsed)})"
+        f"{label}: добавлено рабочих уникальных {len(added)}, пропущено "
+        f"{len(skipped)} (из {len(parsed)})"
     )
     return {
         "generated": len(lines), "added": len(added), "skipped": len(skipped),
         "unique_ips": [item["ip"] for item in added],
         "proxies": added,
-        "note": (data.get("note") or ""),
     }
+
+
+def refill_pool_from_anyip(owner_id, quantity=None, log=_log_default, workers=8):
+    """Генерирует Residential DE AnyIP (Telekom AS3320) и добавляет уникальные.
+
+    Сессии создаются локально: один proxy-пользователь AnyIP + уникальный
+    ``session_*`` на каждый аккаунт. API-ключ для этого не нужен.
+    """
+    from app import anyip
+
+    quantity = int(quantity or current_app.config.get("ANYIP_REFILL_BATCH", 100))
+    lines = anyip.generate_residential_de(quantity)
+    return _probe_and_store(
+        owner_id, lines, "AnyIP", log=log, workers=workers,
+        default_type="http", note_prefix="anyip DE ",
+    )
+
+
+def refill_pool(owner_id, quantity=None, log=_log_default, workers=None, provider=None):
+    """Пополняет пул регистрации выбранным провайдером."""
+    provider = (
+        provider or current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip"
+    ).strip().lower()
+    if provider in ("anyip", "residential", "res"):
+        return refill_pool_from_anyip(
+            owner_id, quantity=quantity, log=log, workers=workers or 8
+        )
+    return refill_pool_from_api(
+        owner_id, quantity=quantity, log=log, workers=workers or 6
+    )
+
+
+def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default, workers=6):
+    """Генерирует Mobile Premium DE через GhostX API и добавляет уникальные.
+
+    Каждая сгенерированная строка проверяется (DE + Kleinanzeigen). В пул
+    попадают только рабочие прокси с уникальным exit IP; дубли и ошибки
+    пропускаются. Ключ API берётся из окружения, в базу не пишется.
+    """
+    from app import ghostx
+
+    quantity = int(quantity or current_app.config.get("GHOSTX_REFILL_BATCH", 20))
+    country = (country or current_app.config.get("GHOSTX_COUNTRY", "DE") or "DE").upper()
+    lines, data = ghostx.generate_mobile_premium_de(quantity, country=country)
+    result = _probe_and_store(
+        owner_id, lines, "GhostX", log=log, workers=workers,
+        default_type="socks5", note_prefix="ghostx ",
+    )
+    result["note"] = data.get("note") or ""
+    return result
 
 
 def _pick_registration_proxy(owner_id, purpose, tried, log):

@@ -130,6 +130,29 @@ class Config:
     # воркер сам добирает пул через API.
     GHOSTX_REFILL_BATCH = int(os.environ.get("GHOSTX_REFILL_BATCH", "20"))
     GHOSTX_MIN_FREE = int(os.environ.get("GHOSTX_MIN_FREE", "5"))
+
+    # --- AnyIP: residential DE (Telekom AS3320), sticky-сессии как у Макса ---
+    # ANYIP_USER/ANYIP_PASSWORD — proxy-пользователь из дашборда, его хватает
+    # для генерации сессий: подставляем уникальный session_* на каждый аккаунт.
+    ANYIP_USER = os.environ.get("ANYIP_USER", "").strip()
+    ANYIP_PASSWORD = os.environ.get("ANYIP_PASSWORD", "").strip()
+    ANYIP_HOST = os.environ.get("ANYIP_HOST", "portal.anyip.io").strip()
+    ANYIP_PORT = os.environ.get("ANYIP_PORT", "1080").strip()
+    ANYIP_ASN = os.environ.get("ANYIP_ASN", "3320").strip()
+    ANYIP_SESSION_MINUTES = os.environ.get(
+        "ANYIP_SESSION_MINUTES", "10080"
+    ).strip()
+    # REST API (тариф, трафик, профили): ключ и team id из dashboard.anyip.io
+    ANYIP_API_URL = os.environ.get(
+        "ANYIP_API_URL", "https://dashboard.anyip.io"
+    ).rstrip("/")
+    ANYIP_API_KEY = os.environ.get("ANYIP_API_KEY", "").strip()
+    ANYIP_TEAM_ID = os.environ.get("ANYIP_TEAM_ID", "").strip()
+    ANYIP_REFILL_BATCH = int(os.environ.get("ANYIP_REFILL_BATCH", "100"))
+    # Чем пополнять пул регистрации: anyip (residential DE) или ghostx (mobile).
+    REGISTER_PROXY_PROVIDER = os.environ.get(
+        "REGISTER_PROXY_PROVIDER", "anyip"
+    ).strip().lower()
     # Сколько ждать письмо KA после регистрации в приложении (секунды).
     # Если за это время не пришло — меняем прокси и пробуем снова.
     KA_AUTO_MAIL_TIMEOUT = int(os.environ.get("KA_AUTO_MAIL_TIMEOUT", "90"))

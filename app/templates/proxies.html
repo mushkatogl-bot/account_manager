@@ -30,22 +30,40 @@
 
 <div class="card mb-4">
     <div class="card-body">
-        <h5 class="card-title">⚡ Автопополнение через GhostX API</h5>
+        <h5 class="card-title">⚡ Автопополнение пула</h5>
         <p class="small text-muted mb-2">
-            Генерирует мобильные премиум-прокси Германии <strong>без Windows-отпечатка</strong>
-            (с Windows все логины выходят через один IP). В пул попадают только рабочие прокси
-            с уникальным exit IP и доступом к Kleinanzeigen.
+            <strong>AnyIP Residential DE</strong> — домашние IP Deutsche Telekom (ASN 3320),
+            sticky-сессия до 7 дней, у каждого аккаунта свой IP. На таких прокси, как у Макса,
+            аккаунты не ловят блок при входе.
+            <br>
+            <strong>GhostX Mobile</strong> — мобильные премиум DE (использовать только если
+            AnyIP недоступен: на входе в профиль KA часто ловит блок).
+            В пул попадают только рабочие прокси с уникальным exit IP и доступом к Kleinanzeigen.
         </p>
         <form method="post" action="{{ url_for('adspower_views.proxy_pool_generate') }}"
               class="d-flex gap-2 align-items-end flex-wrap">
             <div>
+                <label class="form-label small mb-1" for="gx-provider">Провайдер</label>
+                <select class="form-select form-select-sm" id="gx-provider" name="provider"
+                        style="width:230px;">
+                    <option value="anyip" selected>AnyIP · Residential DE (Telekom)</option>
+                    <option value="ghostx">GhostX · Mobile Premium DE</option>
+                </select>
+            </div>
+            <div>
                 <label class="form-label small mb-1" for="gx-quantity">Сколько прокси сгенерировать</label>
-                <input type="number" id="gx-quantity" name="quantity" min="1" max="100" value="20"
+                <input type="number" id="gx-quantity" name="quantity" min="1" max="500" value="100"
                        class="form-control form-control-sm" style="width:120px;">
             </div>
             <button type="submit" class="btn btn-sm btn-success">Сгенерировать и добавить</button>
             <span class="form-text m-0">Трафик списывается по факту использования прокси.</span>
         </form>
+        <div class="small text-muted mt-2">
+            API AnyIP: <a href="{{ url_for('adspower_views.anyip_status') }}" target="_blank">статус и расход</a>
+            {% if not anyip_api_ready %}
+            · ключ ещё не задан (нужен <code>ANYIP_API_KEY</code> из dashboard.anyip.io)
+            {% endif %}
+        </div>
     </div>
 </div>
 {% endif %}
