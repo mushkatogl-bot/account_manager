@@ -27,6 +27,27 @@
     После успешной регистрации прокси закрепляется за созданным аккаунтом и используется для профиля Ads Browser.
     Пул доступен только администратору. Поддерживаются HTTP и SOCKS5.
 </div>
+
+<div class="card mb-4">
+    <div class="card-body">
+        <h5 class="card-title">⚡ Автопополнение через GhostX API</h5>
+        <p class="small text-muted mb-2">
+            Генерирует мобильные премиум-прокси Германии <strong>без Windows-отпечатка</strong>
+            (с Windows все логины выходят через один IP). В пул попадают только рабочие прокси
+            с уникальным exit IP и доступом к Kleinanzeigen.
+        </p>
+        <form method="post" action="{{ url_for('adspower_views.proxy_pool_generate') }}"
+              class="d-flex gap-2 align-items-end flex-wrap">
+            <div>
+                <label class="form-label small mb-1" for="gx-quantity">Сколько прокси сгенерировать</label>
+                <input type="number" id="gx-quantity" name="quantity" min="1" max="100" value="20"
+                       class="form-control form-control-sm" style="width:120px;">
+            </div>
+            <button type="submit" class="btn btn-sm btn-success">Сгенерировать и добавить</button>
+            <span class="form-text m-0">Трафик списывается по факту использования прокси.</span>
+        </form>
+    </div>
+</div>
 {% endif %}
 
 {% if message %}<div class="alert alert-success py-2">{{ message }}</div>{% endif %}

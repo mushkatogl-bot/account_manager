@@ -861,6 +861,89 @@ def revive_pool_with_refresh(owner_id, purpose="reg", limit=40, workers=4,
     return revived, still
 
 
+def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default, workers=6):
+    """Генерирует Mobile Premium DE через GhostX API и добавляет уникальные.
+
+    Каждая сгенерированная строка проверяется (DE + Kleinanzeigen). В пул
+    попадают только рабочие прокси с уникальным exit IP; дубли и ошибки
+    пропускаются. Ключ API берётся из окружения, в базу не пишется.
+    """
+    from types import SimpleNamespace
+    from app import ghostx
+    from app import proxies as proxy_utils
+
+    quantity = int(quantity or current_app.config.get("GHOSTX_REFILL_BATCH", 20))
+    country = (country or current_app.config.get("GHOSTX_COUNTRY", "DE") or "DE").upper()
+    lines, data = ghostx.generate_mobile_premium_de(quantity, country=country)
+    parsed = []
+    for line in lines:
+        item = proxy_utils.parse_line(line, default_type="socks5")
+        if item:
+            parsed.append(item)
+    log(f"GhostX: сгенерировано {len(lines)} строк, разобрано {len(parsed)}")
+    if not parsed:
+        return {"generated": len(lines), "added": 0, "skipped": 0, "unique_ips": []}
+
+    def probe(item):
+        obj = SimpleNamespace(
+            proxy_type=item.get("proxy_type") or "socks5",
+            host=item["host"], port=item["port"],
+            username=item.get("username"), password=item.get("password"),
+        )
+        geo, reason = check_proxy_for_registration(obj)
+        return item.get("username"), geo, reason
+
+    results = {}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+        futures = {executor.submit(probe, item): item.get("username") for item in parsed}
+        for future, username in futures.items():
+            try:
+                _, geo, reason = future.result()
+            except Exception as error:  # noqa: BLE001
+                geo, reason = None, f"{type(error).__name__}"
+            results[username] = (geo, reason)
+
+    occupied = used_registration_ips(owner_id, "reg")
+    for free_proxy in Proxy.query.filter_by(owner_id=owner_id, status="free", purpose="reg").all():
+        match = _EXIT_IP_RE.search(free_proxy.note or "")
+        if match:
+            occupied.add(match.group(1))
+
+    added, skipped = [], []
+    for item in parsed:
+        geo, reason = results.get(item.get("username"), (None, "нет результата"))
+        if geo is None:
+            skipped.append(f"{item.get('username')}: {reason}")
+            continue
+        ip = (geo.get("ip") or "").strip()
+        if not ip or ip in occupied:
+            skipped.append(f"{item.get('username')}: дубль {ip or '?'}")
+            continue
+        occupied.add(ip)
+        proxy = Proxy(
+            owner_id=owner_id, purpose="reg", status="free",
+            note=f"exit {ip}; {geo.get('city') or ''} PLZ {geo.get('plz') or ''}"[:255],
+            **item,
+        )
+        db.session.add(proxy)
+        added.append({
+            "username": item.get("username"), "ip": ip,
+            "plz": geo.get("plz") or "", "city": geo.get("city") or "",
+        })
+    db.session.commit()
+    log(
+        f"GhostX: добавлено рабочих уникальных {len(added)}, пропущено {len(skipped)} "
+        f"(из {len(parsed)})"
+    )
+    return {
+        "generated": len(lines), "added": len(added), "skipped": len(skipped),
+        "unique_ips": [item["ip"] for item in added],
+        "proxies": added,
+        "note": (data.get("note") or ""),
+    }
+
+
 def _pick_registration_proxy(owner_id, purpose, tried, log):
     """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
 

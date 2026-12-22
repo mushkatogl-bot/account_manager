@@ -5,7 +5,7 @@ from datetime import datetime
 
 import time
 
-from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
 from app import adspower, adspower_profiles, db, proxies
@@ -511,6 +511,35 @@ def proxy_pool_registration():
     if not _admin_only():
         abort(403)
     return _proxy_pool_page("reg")
+
+
+@bp.route("/proxies/registration/generate", methods=["POST"])
+@login_required
+def proxy_pool_generate():
+    """Генерирует Mobile Premium DE через GhostX API и добавляет уникальные."""
+    if not _admin_only():
+        abort(403)
+    from app import ka_register
+
+    quantity = request.form.get("quantity", 20, type=int) or 20
+    quantity = max(1, min(quantity, 100))
+    try:
+        result = ka_register.refill_pool_from_api(
+            current_user.id, quantity=quantity,
+            log=lambda message: current_app.logger.info("%s", message),
+        )
+    except Exception as error:  # noqa: BLE001 — показываем текст в интерфейсе
+        current_app.logger.warning("GhostX refill failed: %s", error)
+        flash(f"Не удалось сгенерировать прокси: {error}", "danger")
+        return redirect(url_for("adspower_views.proxy_pool_registration"))
+
+    flash(
+        f"GhostX: сгенерировано {result.get('generated', 0)}, "
+        f"добавлено уникальных {result.get('added', 0)}, "
+        f"пропущено {result.get('skipped', 0)}.",
+        "success" if result.get("added") else "warning",
+    )
+    return redirect(url_for("adspower_views.proxy_pool_registration"))
 
 
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])

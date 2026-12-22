@@ -116,6 +116,16 @@ class Config:
     ).rstrip("/")
     DUOPLUS_API_KEY = os.environ.get("DUOPLUS_API_KEY", "").strip()
     DUOPLUS_PHONE_ID = os.environ.get("DUOPLUS_PHONE_ID", "").strip()
+    # --- GhostX Proxy API: мобильные премиум-прокси DE для регистрации KA ---
+    GHOSTX_API_URL = os.environ.get(
+        "GHOSTX_API_URL", "https://api.ghostxproxy.com/v1"
+    ).rstrip("/")
+    GHOSTX_API_KEY = os.environ.get("GHOSTX_API_KEY", "").strip()
+    GHOSTX_COUNTRY = os.environ.get("GHOSTX_COUNTRY", "DE").strip().upper()
+    # Сколько генерировать за один раз и ниже какого свободного остатка
+    # воркер сам добирает пул через API.
+    GHOSTX_REFILL_BATCH = int(os.environ.get("GHOSTX_REFILL_BATCH", "20"))
+    GHOSTX_MIN_FREE = int(os.environ.get("GHOSTX_MIN_FREE", "5"))
     # Сколько ждать письмо KA после регистрации в приложении (секунды).
     # Если за это время не пришло — меняем прокси и пробуем снова.
     KA_AUTO_MAIL_TIMEOUT = int(os.environ.get("KA_AUTO_MAIL_TIMEOUT", "90"))
