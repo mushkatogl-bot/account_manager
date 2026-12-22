@@ -116,6 +116,10 @@ class Config:
     ).rstrip("/")
     DUOPLUS_API_KEY = os.environ.get("DUOPLUS_API_KEY", "").strip()
     DUOPLUS_PHONE_ID = os.environ.get("DUOPLUS_PHONE_ID", "").strip()
+    # Можно несколько облачных телефонов через запятую — воркер чередует их.
+    DUOPLUS_PHONE_IDS = os.environ.get(
+        "DUOPLUS_PHONE_IDS", os.environ.get("DUOPLUS_PHONE_ID", "")
+    ).strip()
     # --- GhostX Proxy API: мобильные премиум-прокси DE для регистрации KA ---
     GHOSTX_API_URL = os.environ.get(
         "GHOSTX_API_URL", "https://api.ghostxproxy.com/v1"

@@ -57,12 +57,18 @@ def _mark_failed(account_id, message):
 def run():
     app = create_app()
     with app.app_context():
-        phone_id = (app.config.get("DUOPLUS_PHONE_ID") or "").strip()
-        if not phone_id:
-            log.error("DUOPLUS_PHONE_ID не задан — воркеру нечем регистрировать")
+        raw_phones = (
+            app.config.get("DUOPLUS_PHONE_IDS")
+            or app.config.get("DUOPLUS_PHONE_ID")
+            or ""
+        )
+        phone_ids = [item.strip() for item in str(raw_phones).split(",") if item.strip()]
+        if not phone_ids:
+            log.error("DUOPLUS_PHONE_IDS/DUOPLUS_PHONE_ID не заданы — воркеру нечем регистрировать")
             return
-        log.info("Воркер автоотправки запущен, телефон %s", phone_id)
-        phone_awake = False
+        log.info("Воркер автоотправки запущен, телефоны: %s", ", ".join(phone_ids))
+        awake = set()
+        phone_index = 0
         while True:
             try:
                 account = (
@@ -71,15 +77,17 @@ def run():
                     .first()
                 )
                 if account is None:
-                    if phone_awake:
+                    for phone_id in list(awake):
                         power_off_phone(phone_id, log=log.info)
-                        phone_awake = False
+                    awake.clear()
                     db.session.remove()
                     time.sleep(POLL_SECONDS)
                     continue
 
                 account_id, email = account.id, account.email
-                log.info("Автоотправка: беру аккаунт #%s %s", account_id, email)
+                phone_id = phone_ids[phone_index % len(phone_ids)]
+                phone_index += 1
+                log.info("Автоотправка: беру аккаунт #%s %s, телефон %s", account_id, email, phone_id)
                 # Перед включением телефона добираем пул прокси через API,
                 # если свободных стало мало.
                 try:
@@ -108,7 +116,7 @@ def run():
                         account_id, phone_id=phone_id, log=log.info, purpose="reg",
                         mail_timeout=int(app.config.get("KA_AUTO_MAIL_TIMEOUT", 90)),
                     )
-                    phone_awake = True
+                    awake.add(phone_id)
                     status = (result or {}).get("status")
                     log.info("Автоотправка #%s %s: %s", account_id, email, status)
                     if status != "created":
@@ -121,13 +129,13 @@ def run():
                     # не снимаем аккаунт с очереди, ждём новые прокси.
                     log.info("Автоотправка #%s ждёт прокси в пуле регистрации: %s", account_id, error)
                     power_off_phone(phone_id, log=log.info)
-                    phone_awake = False
+                    awake.discard(phone_id)
                     db.session.rollback()
                     db.session.remove()
                     time.sleep(NO_PROXY_SLEEP)
                     continue
                 except Exception as error:  # noqa: BLE001
-                    phone_awake = True
+                    awake.add(phone_id)
                     log.exception("Автоотправка #%s не удалась: %s", account_id, error)
                     _mark_failed(account_id, str(error))
                 db.session.remove()
