@@ -410,7 +410,7 @@ def test_register_existing_account_updates_same_row():
                       nick=None, status="online", created_by=ADMIN_ID, comment="заметка")
         db.session.add(acc); db.session.commit()
         acc_id = acc.id
-        reg_proxy = Proxy(owner_id=ADMIN_ID, proxy_type="socks5", host="reg2.example",
+        reg_proxy = Proxy(owner_id=ADMIN_ID, proxy_type="http", host="reg2.example",
                           port="1080", username="u", password="p", purpose="reg", status="free")
         db.session.add(reg_proxy); db.session.commit()
         proxy_id = reg_proxy.id

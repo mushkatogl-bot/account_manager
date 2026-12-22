@@ -21,10 +21,12 @@ from datetime import datetime  # noqa: E402
 
 from app import create_app, db  # noqa: E402
 from app import adspower, adspower_profiles, ka_register  # noqa: E402
-from app.models import MailMessage, Proxy, User  # noqa: E402
+from app.models import Account, MailMessage, Proxy, User  # noqa: E402
 
 app = create_app()
 app.testing = True
+# Проверка прокси ходит в интернет — в тестах не нужна.
+app.config["PROXY_VALIDATE"] = False
 
 
 def test_password_and_nick():
@@ -124,12 +126,78 @@ def test_save_account_and_ads_proxy():
         assert other.status == "free" and other.account_id is None
 
 
+def test_socks5_reg_proxy_replaced_for_ads_profile():
+    """Старый SOCKS5-прокси регистрации не тащим в AdsPower-профиль.
+
+    По статистике 22.12 SOCKS5 (proxyany/старый AnyIP) давал «Gesperrt»,
+    поэтому при создании профиля он меняется на свободный HTTP из reg-пула.
+    """
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").first()
+        account = Account(
+            created_by=admin.id, reg_date=datetime(2026, 12, 21).date(),
+            email="socks5-old@gmx.de", email_password="ep",
+            account_password="ap", status="Anmelden",
+        )
+        db.session.add(account)
+        db.session.flush()
+        old = Proxy(
+            owner_id=admin.id, purpose="reg", proxy_type="socks5",
+            host="mp.proxyany.com", port="8000", status="busy",
+            account_id=account.id,
+        )
+        fresh = Proxy(
+            owner_id=admin.id, purpose="reg", proxy_type="http",
+            host="portal-ru.anyip.io", port="1080", status="free",
+        )
+        db.session.add_all([old, fresh])
+        db.session.commit()
+
+        calls = {}
+        original = {
+            "configured": adspower.configured,
+            "find_profile": adspower.find_profile,
+            "build_fingerprint": adspower.build_fingerprint,
+            "group_id_by_name": adspower.group_id_by_name,
+            "create_profile": adspower.create_profile,
+        }
+        try:
+            adspower.configured = lambda owner_id=None: True
+
+            def _not_found(name, owner_id=None):
+                raise adspower.ProfileNotFound("no")
+
+            adspower.find_profile = _not_found
+            adspower.build_fingerprint = lambda: {"f": 1}
+            adspower.group_id_by_name = lambda name, owner_id=None: "grp1"
+
+            def _create(**kwargs):
+                calls.update(kwargs)
+                return "prof-socks"
+
+            adspower.create_profile = _create
+            profile_id = adspower_profiles.create_for_account(account)
+        finally:
+            for name, func in original.items():
+                setattr(adspower, name, func)
+
+        assert profile_id == "prof-socks"
+        assert calls["proxy_config"]["proxy_type"] == "http"
+        assert calls["proxy_config"]["proxy_host"] == "portal-ru.anyip.io"
+        db.session.refresh(old)
+        db.session.refresh(fresh)
+        assert old.status == "dead" and old.account_id is None
+        assert fresh.status == "busy" and fresh.account_id == account.id
+
+
 if __name__ == "__main__":
     try:
         test_password_and_nick()
         print("OK: пароль и ник")
         test_save_account_and_ads_proxy()
         print("OK: сохранение аккаунта, привязка прокси и AdsPower")
+        test_socks5_reg_proxy_replaced_for_ads_profile()
+        print("OK: SOCKS5-прокси регистрации заменена на HTTP для профиля")
         print("Тесты авторегистрации KA пройдены")
     finally:
         with app.app_context():

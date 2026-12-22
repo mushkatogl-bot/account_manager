@@ -26,7 +26,7 @@ import requests
 from flask import current_app
 from sqlalchemy import func
 
-from app import db, mailbox
+from app import db, mailbox, proxies
 from app.models import (
     Account,
     AccountEmailCharge,
@@ -1004,19 +1004,19 @@ def _reserve_registration_proxy(owner_id, purpose, tried, log, account_id=None):
 
     Телефонов может быть несколько, и регистрации идут параллельно: без
     блокировки два потока взяли бы одну и ту же прокси (и один IP на два
-    аккаунта). ``_pick_registration_proxy`` под замком + сразу busy.
+    аккаунта). Держим локальный замок и дополнительно занимаем строку
+    атомарно в базе — это защищает и от гонки между процессами/воркерами.
     """
     with _PROXY_RESERVE_LOCK:
-        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
-        if proxy is None:
-            return None, None
-        proxy.status = "busy"
-        if account_id is not None:
-            proxy.account_id = account_id
-        if proxy.assigned_at is None:
-            proxy.assigned_at = datetime.utcnow()
-        db.session.commit()
-        return proxy, geo
+        for _ in range(5):
+            proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
+            if proxy is None:
+                return None, None
+            if proxies.claim(proxy, account_id, commit=True):
+                return proxy, geo
+            tried.add(proxy.id)
+            log(f"прокси #{proxy.id} заняла параллельная регистрация — беру следующую")
+        return None, None
 
 
 def registration_proxy_sources(owner_id, purpose="reg"):
@@ -1075,17 +1075,25 @@ def free_registration_proxy_count(owner_id, purpose="reg", *, reg_only=False):
         sources = [(oid, pool) for oid, pool in sources if pool == "reg"]
     total = 0
     for source_owner, source_pool in sources:
-        total += Proxy.query.filter_by(
-            owner_id=source_owner, status="free", purpose=source_pool
-        ).count()
+        total += (
+            Proxy.query.filter_by(
+                owner_id=source_owner, status="free", purpose=source_pool
+            )
+            .filter(Proxy.proxy_type == "http")
+            .count()
+        )
     return total
 
 
 def has_free_registration_proxy(owner_id, purpose="reg"):
     for source_owner, source_pool in registration_proxy_sources(owner_id, purpose):
-        if Proxy.query.filter_by(
-            owner_id=source_owner, status="free", purpose=source_pool
-        ).first():
+        if (
+            Proxy.query.filter_by(
+                owner_id=source_owner, status="free", purpose=source_pool
+            )
+            .filter(Proxy.proxy_type == "http")
+            .first()
+        ):
             return True
     return False
 
@@ -1108,6 +1116,9 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             Proxy.query.filter_by(
                 owner_id=source_owner, status="free", purpose=source_pool
             )
+            # Регистрация — только HTTP: SOCKS5 (proxyany и старый AnyIP)
+            # на практике приводит к блокировке нового аккаунта.
+            .filter(Proxy.proxy_type == "http")
             .order_by(Proxy.id.asc())
             .all()
         )

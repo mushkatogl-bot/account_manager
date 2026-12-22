@@ -1012,6 +1012,53 @@ def test_recreate_ignores_deleted_group():
     print("OK: воссоздание не использует id удалённой группы")
 
 
+def test_proxy_claim_is_atomic_and_http_only():
+    """Одна прокси не может достаться двум аккаунтам, а рег-пул только HTTP."""
+    with app.app_context():
+        acc1 = _add_account("claim1@example.com")
+        acc2 = _add_account("claim2@example.com")
+        db.session.commit()
+
+        socks = Proxy(
+            owner_id=_admin().id, purpose="reg", proxy_type="socks5",
+            host="socks.example", port="1080", status="free",
+        )
+        http = Proxy(
+            owner_id=_admin().id, purpose="reg", proxy_type="http",
+            host="http.example", port="1080", status="free",
+        )
+        db.session.add_all([socks, http])
+        db.session.commit()
+
+        chosen = proxies.take_free(
+            acc1, validate=False, purpose="reg", http_only=True
+        )
+        assert chosen is not None and chosen.id == http.id
+        assert chosen.status == "busy" and chosen.account_id == acc1.id
+
+        # Повторно занять ту же строку нельзя — так ловится гонка
+        # параллельных запросов на создание профиля.
+        assert proxies.claim(chosen, acc2.id) is False
+
+        # Второму аккаунту HTTP-прокси уже не осталось: SOCKS5 не берём.
+        assert proxies.take_free(
+            acc2, validate=False, purpose="reg", http_only=True
+        ) is None
+
+        second = Proxy(
+            owner_id=_admin().id, purpose="reg", proxy_type="http",
+            host="http2.example", port="1080", status="free",
+        )
+        db.session.add(second)
+        db.session.commit()
+        picked = proxies.take_free(
+            acc2, validate=False, purpose="reg", http_only=True
+        )
+        assert picked is not None and picked.id == second.id
+        assert picked.account_id == acc2.id
+    print("OK: прокси занимается атомарно, SOCKS5 в регистрацию не берётся")
+
+
 def test_all_routes_exist():
     """Все кнопки карточки должны иметь живой маршрут.
 
@@ -1045,6 +1092,7 @@ if __name__ == "__main__":
         test_proxy_parsing()
         test_proxy_import_dedup()
         test_proxy_type_import_and_change()
+        test_proxy_claim_is_atomic_and_http_only()
         test_create_profile()
         test_create_requires_proxy()
         test_create_refuses_duplicate()

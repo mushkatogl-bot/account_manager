@@ -20,6 +20,7 @@ import re
 from datetime import datetime
 
 from flask import current_app
+from sqlalchemy import update
 
 from app import db
 from app.models import Proxy
@@ -218,7 +219,36 @@ def check_proxy(proxy, attempts=2):
     return False, ip, reason
 
 
-def take_free(account, validate=True, max_tries=None, owner_id=None, purpose="ads"):
+def claim(proxy, account_id, *, commit=False):
+    """Атомарно закрепляет прокси за аккаунтом.
+
+    Статус проверяет сама база (``UPDATE ... WHERE status='free'``), а не
+    Python-код. Поэтому два параллельных запроса (например, быстрое создание
+    нескольких профилей AdsPower) не могут получить одну и ту же прокси:
+    второй увидит, что строка уже не ``free``, и возьмёт следующую.
+
+    Возвращает True, если прокси удалось занять именно этому вызову.
+    """
+    now = datetime.utcnow()
+    result = db.session.execute(
+        update(Proxy)
+        .where(Proxy.id == proxy.id, Proxy.status == "free")
+        .values(status="busy", account_id=account_id, assigned_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        return False
+    # Синхронизируем объект в текущей сессии с тем, что записали в базу.
+    proxy.status = "busy"
+    proxy.account_id = account_id
+    proxy.assigned_at = now
+    if commit:
+        db.session.commit()
+    return True
+
+
+def take_free(account, validate=True, max_tries=None, owner_id=None,
+              purpose="ads", http_only=False):
     """Выдаёт аккаунту свободную прокси и помечает её занятой.
 
     Берёт только из пула владельца аккаунта: у каждого свой. ``purpose`` —
@@ -226,6 +256,12 @@ def take_free(account, validate=True, max_tries=None, owner_id=None, purpose="ad
     Если ``validate`` — берём не первую попавшуюся, а первую, которая
     реально открывает Kleinanzeigen. Неподходящие помечаем ``dead``,
     чтобы больше не выдавались.
+
+    ``http_only`` — брать только HTTP-прокси (для регистрации KA: SOCKS5
+    любой точки входа уже приводил к блокировке аккаунта).
+
+    Занятие атомарное: параллельный запрос на ту же строку получит отказ и
+    возьмёт следующую свободную.
 
     Возвращает Proxy или None, если подходящих нет.
     """
@@ -239,42 +275,42 @@ def take_free(account, validate=True, max_tries=None, owner_id=None, purpose="ad
     if owner_id is None:
         owner_id = account.created_by
 
+    query = Proxy.query.filter_by(
+        status="free", owner_id=owner_id, purpose=purpose or "ads"
+    )
+    if http_only:
+        query = query.filter(Proxy.proxy_type == "http")
     candidates = (
-        Proxy.query.filter_by(
-            status="free", owner_id=owner_id, purpose=purpose or "ads"
-        )
-        .order_by(Proxy.id.asc())
-        .limit(limit)
-        .all()
+        query.order_by(Proxy.id.asc()).limit(limit).all()
     )
     if not candidates:
         return None
 
-    chosen = None
     if validate:
         for candidate in candidates:
             ok, ip, reason = check_proxy(candidate)
-            if ok:
-                chosen = candidate
-                candidate.note = (candidate.note or "")[:200]
-                break
-            candidate.status = "dead"
-            candidate.note = (reason or "не прошла проверку")[:255]
-            current_app.logger.warning(
-                "прокси %s (%s) отбракована: %s",
-                candidate.address, ip or "?", reason,
+            if not ok:
+                candidate.status = "dead"
+                candidate.note = (reason or "не прошла проверку")[:255]
+                db.session.commit()
+                current_app.logger.warning(
+                    "прокси %s (%s) отбракована: %s",
+                    candidate.address, ip or "?", reason,
+                )
+                continue
+            candidate.note = (candidate.note or "")[:200]
+            if claim(candidate, account.id):
+                return candidate
+            # Прокси успел забрать параллельный запрос — пробуем следующую.
+            current_app.logger.info(
+                "прокси %s уже занята параллельным запросом", candidate.address,
             )
-        db.session.commit()
-    else:
-        chosen = candidates[0]
-
-    if chosen is None:
         return None
 
-    chosen.status = "busy"
-    chosen.account_id = account.id
-    chosen.assigned_at = datetime.utcnow()
-    return chosen
+    for candidate in candidates:
+        if claim(candidate, account.id):
+            return candidate
+    return None
 
 
 def release_for_sale(account):

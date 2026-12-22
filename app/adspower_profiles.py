@@ -148,14 +148,27 @@ def build_snapshot(profile, *, fingerprint=None, cookies=None):
 
 def _take_profile_proxy(account, owner_id, validate):
     """Прокси для профиля AdsPower: сначала мобильная из пула регистрации,
-    затем обычный пул Ads (если мобильных не осталось)."""
-    for purpose in ("reg", "ads"):
-        proxy = proxies.take_free(
-            account, validate=validate, owner_id=owner_id, purpose=purpose
-        )
-        if proxy is not None:
-            return proxy
-    return None
+    затем обычный пул Ads (если мобильных не осталось).
+
+    Пул регистрации — только HTTP: SOCKS5-прокси (proxyany, старый AnyIP)
+    на практике приводят к блокировке аккаунта. В обычном пуле HTTP тоже
+    предпочитаем, но у владельца может не быть других.
+    """
+    proxy = proxies.take_free(
+        account, validate=validate, owner_id=owner_id, purpose="reg",
+        http_only=True,
+    )
+    if proxy is not None:
+        return proxy
+    proxy = proxies.take_free(
+        account, validate=validate, owner_id=owner_id, purpose="ads",
+        http_only=True,
+    )
+    if proxy is not None:
+        return proxy
+    return proxies.take_free(
+        account, validate=validate, owner_id=owner_id, purpose="ads"
+    )
 
 
 def create_for_account(account, actor=None):
@@ -191,15 +204,19 @@ def create_for_account(account, actor=None):
     # мобильная — переводим профиль на мобильную (старую списываем).
     old_proxy = account.proxy_record
     replaced_old = None
+    # Для профиля годится только HTTP-прокси регистрации: SOCKS5 (proxyany,
+    # старый пул AnyIP) уже приводил к «Sperrung des Nutzerkontos».
     free_reg_exists = Proxy.query.filter_by(
         owner_id=owner_id, purpose="reg", status="free"
-    ).first() is not None
+    ).filter(Proxy.proxy_type == "http").first() is not None
 
-    if old_proxy is not None and (old_proxy.purpose or "ads") == "reg":
+    if (old_proxy is not None and (old_proxy.purpose or "ads") == "reg"
+            and (old_proxy.proxy_type or "").lower() == "http"):
         proxy = old_proxy
     elif free_reg_exists:
         proxy = proxies.take_free(
-            account, validate=True, owner_id=owner_id, purpose="reg"
+            account, validate=True, owner_id=owner_id, purpose="reg",
+            http_only=True,
         )
         if proxy is not None:
             replaced_old = old_proxy
