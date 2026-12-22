@@ -9,7 +9,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage
+from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage, User
 from app import db, shop, proxies, second_link
 from sqlalchemy import select
 
@@ -1012,6 +1012,89 @@ def account_add_bulk():
         flash("Не разобрано: " + tail, "warning")
 
     return redirect(url_for("routes.index", tab=current_tab))
+
+
+@bp.route("/accounts/bulk/auto-send", methods=["POST"])
+@login_required
+def account_bulk_auto_send():
+    """Ставит выбранные аккаунты в очередь отправки ссылок через облачный телефон.
+
+    Только админ: телефоны DuoPlus общие, а аккаунты могут принадлежать
+    другому пользователю (например, tkach) — владелец аккаунта не меняется.
+    Прокси для регистрации берутся из пула владельца или общего пула админа.
+    """
+    if current_user.role != "admin":
+        return jsonify(
+            ok=False,
+            error="Отправлять ссылки через облачный телефон может только админ",
+        ), 403
+
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids") or []
+    results = []
+    queued = 0
+    skipped = 0
+
+    for raw_id in ids:
+        try:
+            acc_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        account = db.session.get(Account, acc_id)
+        if account is None:
+            results.append({"id": acc_id, "ok": False, "error": "не найден"})
+            continue
+        email = (account.email or "").strip()
+        if account.sold:
+            skipped += 1
+            results.append({
+                "id": acc_id, "ok": True, "skipped": True,
+                "email": email, "note": "аккаунт продан",
+            })
+            continue
+        if account.auto_link:
+            skipped += 1
+            results.append({
+                "id": acc_id, "ok": True, "skipped": True,
+                "email": email, "note": "ссылка уже создана",
+            })
+            continue
+        if not email or not (account.email_password or "").strip():
+            results.append({
+                "id": acc_id, "ok": False, "email": email,
+                "error": "нет почты или пароля почты",
+            })
+            continue
+        if account.auto_send:
+            skipped += 1
+            results.append({
+                "id": acc_id, "ok": True, "skipped": True,
+                "email": email, "note": "уже в очереди",
+            })
+            continue
+
+        account.auto_send = True
+        account.auto_send_at = None
+        account.auto_send_error = None
+        owner = db.session.get(User, account.created_by)
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="ka_auto_send_queued",
+            target=email,
+            details=(
+                f"В очередь автоотправки ссылки через облачный телефон; "
+                f"аккаунт #{account.id}, владелец "
+                f"{owner.username if owner else '—'}"
+            )[:500],
+        ))
+        queued += 1
+        results.append({"id": acc_id, "ok": True, "email": email})
+
+    db.session.commit()
+    return jsonify(
+        ok=True, done=queued, skipped=skipped, total=len(results), results=results
+    )
 
 
 # ============================================================

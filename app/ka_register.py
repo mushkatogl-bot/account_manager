@@ -1019,20 +1019,105 @@ def _reserve_registration_proxy(owner_id, purpose, tried, log, account_id=None):
         return proxy, geo
 
 
+def registration_proxy_sources(owner_id, purpose="reg"):
+    """Откуда можно брать прокси для регистрации KA.
+
+    Для пула регистрации (``purpose='reg'``) — не только пул владельца
+    аккаунта, но и общий пул регистрации админов (у админа телефоны и
+    AnyIP-аккаунт общие), а если свободных там нет — обычные пулы (``ads``)
+    владельца и админов: это те же самые AnyIP-прокси. Для остальных пулов
+    источники не смешиваются.
+    """
+    pool = (purpose or "reg").strip() or "reg"
+    if pool != "reg":
+        return [(owner_id, pool)] if owner_id else []
+    admin_ids = [
+        row[0] for row in
+        db.session.query(User.id)
+        .filter(User.role == "admin")
+        .order_by(User.id.asc())
+        .all()
+    ]
+    sources = []
+
+    def add(source_owner, source_pool):
+        if source_owner and (source_owner, source_pool) not in sources:
+            sources.append((source_owner, source_pool))
+
+    # 1) родной пул регистрации владельца аккаунта
+    add(owner_id, "reg")
+    # 2) общий пул регистрации админов
+    for admin_id in admin_ids:
+        add(admin_id, "reg")
+    # 3) запасной вариант — обычные пулы (там те же AnyIP)
+    add(owner_id, "ads")
+    for admin_id in admin_ids:
+        add(admin_id, "ads")
+    return sources
+
+
+def registration_refill_owner(owner_id):
+    """В чей пул регистрации доливать прокси: в общий пул админа."""
+    admin_id = (
+        db.session.query(User.id)
+        .filter(User.role == "admin")
+        .order_by(User.id.asc())
+        .limit(1)
+        .scalar()
+    )
+    return admin_id or owner_id
+
+
+def free_registration_proxy_count(owner_id, purpose="reg", *, reg_only=False):
+    """Сколько свободных прокси доступно для регистрации из всех источников."""
+    sources = registration_proxy_sources(owner_id, purpose)
+    if reg_only and (purpose or "reg") == "reg":
+        sources = [(oid, pool) for oid, pool in sources if pool == "reg"]
+    total = 0
+    for source_owner, source_pool in sources:
+        total += Proxy.query.filter_by(
+            owner_id=source_owner, status="free", purpose=source_pool
+        ).count()
+    return total
+
+
+def has_free_registration_proxy(owner_id, purpose="reg"):
+    for source_owner, source_pool in registration_proxy_sources(owner_id, purpose):
+        if Proxy.query.filter_by(
+            owner_id=source_owner, status="free", purpose=source_pool
+        ).first():
+            return True
+    return False
+
+
 def _pick_registration_proxy(owner_id, purpose, tried, log):
     """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
 
-    Exit IP не должен повторять уже использованные/проваленные IP пула.
-    Если IP дублируется, но у прокси есть refresh-ссылка — сначала пробуем
-    сменить IP, чтобы не выбрасывать прокси.
+    Для регистрации смотрим пул владельца, общий пул админов и (запасным
+    вариантом) обычные пулы — прокси там те же AnyIP.
+    Exit IP не должен повторять уже использованные/проваленные IP этих
+    пулов. Если IP дублируется, но у прокси есть refresh-ссылка — сначала
+    пробуем сменить IP, чтобы не выбрасывать прокси.
     """
     pool = purpose or "reg"
-    candidates = (
-        Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=pool)
-        .order_by(Proxy.id.asc())
-        .all()
-    )
-    used_ips = used_registration_ips(owner_id, pool)
+    sources = registration_proxy_sources(owner_id, pool)
+    candidates = []
+    seen = set()
+    for source_owner, source_pool in sources:
+        rows = (
+            Proxy.query.filter_by(
+                owner_id=source_owner, status="free", purpose=source_pool
+            )
+            .order_by(Proxy.id.asc())
+            .all()
+        )
+        for row in rows:
+            if row.id not in seen:
+                seen.add(row.id)
+                candidates.append(row)
+    used_ips = set()
+    for source_owner, source_pool in sources:
+        used_ips |= used_registration_ips(source_owner, source_pool)
     for cand in candidates:
         if cand.id in tried:
             continue
@@ -1274,7 +1359,8 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
         raise KaRegisterError("DUOPLUS_PHONE_ID не задан в окружении")
 
     # Если пул регистрации пуст — не включаем телефон зря (он платный).
-    if not Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=purpose).first():
+    # Смотрим и общий пул админа: аккаунт может принадлежать другому человеку.
+    if not has_free_registration_proxy(owner_id, purpose):
         raise NoProxyError("в пуле регистрации нет свободных прокси")
 
     # Почту и прокси проверяем ДО включения облачного телефона: телефон

@@ -26,7 +26,7 @@ from urllib.parse import quote  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import create_app, db, adspower, adspower_profiles, ka_register, proxies, second_link  # noqa: E402
-from app.models import Account, MailMessage, Proxy, User  # noqa: E402
+from app.models import Account, Log, MailMessage, Proxy, User  # noqa: E402
 
 app = create_app()
 app.testing = True
@@ -319,6 +319,165 @@ def test_register_existing_account_updates_same_row():
             setattr(ka_register, name, func)
 
 
+def test_admin_queues_existing_accounts_of_other_owner():
+    """Админ может отправить ссылки для аккаунтов другого владельца (tkach)."""
+    with app.app_context():
+        owner_id = _user("tkach_like", "user")
+        waiting = Account(
+            reg_date=datetime.utcnow().date(), email="tkach.waiting@gmx.de",
+            email_password="mailpass", account_password="", nick="tkachnick",
+            status="Anmelden", created_by=owner_id,
+        )
+        linked = Account(
+            reg_date=datetime.utcnow().date(), email="tkach.linked@gmx.de",
+            email_password="mailpass", account_password="ap", status="Anmelden",
+            created_by=owner_id, auto_link=True,
+        )
+        sold = Account(
+            reg_date=datetime.utcnow().date(), email="tkach.sold@gmx.de",
+            email_password="mailpass", account_password="ap", status="online",
+            created_by=owner_id, sold=True, sold_price=10,
+        )
+        db.session.add_all([waiting, linked, sold])
+        db.session.commit()
+        waiting_id, linked_id, sold_id = waiting.id, linked.id, sold.id
+
+    user_client = app.test_client()
+    _login(user_client, USER_ID)
+    resp = user_client.post("/accounts/bulk/auto-send", json={"ids": [waiting_id]})
+    assert resp.status_code == 403, resp.status_code
+    html_user = user_client.get("/?tab=pending&user_filter=all").data.decode("utf-8", "replace")
+    assert 'onclick="bulkAutoSend()"' not in html_user
+    print("OK: обычному пользователю кнопка и маршрут отправки ссылок недоступны")
+
+    admin_client = app.test_client()
+    _login(admin_client, ADMIN_ID)
+    html_admin = admin_client.get("/?tab=pending&user_filter=all").data.decode("utf-8", "replace")
+    assert 'onclick="bulkAutoSend()"' in html_admin and "Отправить ссылки" in html_admin
+
+    resp = admin_client.post(
+        "/accounts/bulk/auto-send",
+        json={"ids": [waiting_id, linked_id, sold_id]},
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["ok"] and data["done"] == 1 and data["skipped"] == 2, data
+    with app.app_context():
+        acc = db.session.get(Account, waiting_id)
+        assert acc.auto_send is True and acc.auto_send_error is None
+        assert acc.created_by == owner_id, "владелец аккаунта не должен меняться"
+        assert db.session.get(Account, linked_id).auto_send is False
+        assert db.session.get(Account, sold_id).auto_send is False
+        log = Log.query.filter_by(
+            action="ka_auto_send_queued", target="tkach.waiting@gmx.de"
+        ).first()
+        assert log is not None and "tkach_like" in (log.details or "")
+    print("OK: админ ставит чужие аккаунты в очередь, владелец сохраняется")
+
+    resp = admin_client.post("/accounts/bulk/auto-send", json={"ids": [waiting_id]})
+    data = resp.get_json()
+    assert data["skipped"] == 1 and data["done"] == 0, data
+    print("OK: повторно уже стоящий в очереди аккаунт пропускается")
+
+
+def test_registration_proxy_from_shared_pools():
+    """Регистрация чужого аккаунта берёт прокси из общего пула админа,
+    а если там пусто — из обычного пула владельца (те же AnyIP)."""
+    with app.app_context():
+        owner_id = _user("tkach_pool", "user")
+        acc = Account(
+            reg_date=datetime.utcnow().date(), email="tkach.pool@gmx.de",
+            email_password="mailpass", account_password="", nick=None,
+            status="Anmelden", created_by=owner_id,
+        )
+        db.session.add(acc)
+        admin_reg = Proxy(
+            owner_id=ADMIN_ID, proxy_type="http", host="admin-reg.example",
+            port="1080", username="u1", password="p1", purpose="reg",
+            status="free", note="exit 7.7.7.7",
+        )
+        db.session.add_all([acc, admin_reg])
+        db.session.commit()
+        acc_id, admin_reg_id = acc.id, admin_reg.id
+
+    fake_geo = {"ip": "7.7.7.7", "plz": "10115", "city": "Berlin",
+                "region": "", "isp": ""}
+    mail = {
+        "uid": 21, "sender": "Kleinanzeigen <noreply@kleinanzeigen.de>",
+        "subject": "Aktiviere dein Konto bei Kleinanzeigen",
+        "received_at": datetime.utcnow(), "snippet": "ok",
+        "links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=pool"],
+        "kind": "registration",
+        "registration_link": "https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=pool",
+        "registration_links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=pool"],
+        "registration_stage": "first",
+    }
+    originals = {
+        "ensure_phone_on": ka_register.ensure_phone_on,
+        "mailbox_max_uid": ka_register.mailbox_max_uid,
+        "check_proxy_for_registration": ka_register.check_proxy_for_registration,
+        "switch_phone_proxy": ka_register.switch_phone_proxy,
+        "register_in_app": ka_register.register_in_app,
+        "wait_registration_email": ka_register.wait_registration_email,
+    }
+    try:
+        with app.app_context():
+            ka_register.ensure_phone_on = lambda phone_id, log=None: 0.0
+            ka_register.mailbox_max_uid = lambda email, password: 20
+            ka_register.check_proxy_for_registration = lambda proxy: (
+                dict(fake_geo, ip=("8.8.8.8" if getattr(proxy, "host", "") == "tkach-ads.example" else "7.7.7.7")),
+                "",
+            )
+            ka_register.switch_phone_proxy = lambda phone_id, proxy, log=None: ("7.7.7.7", "dp-pool")
+            ka_register.register_in_app = lambda phone_id, email, nick, pwd, log=None: True
+            ka_register.wait_registration_email = lambda email, password, uid, timeout=0, log=None: (mail, "INBOX")
+
+            result = ka_register.register_existing_account(
+                acc_id, owner_id=owner_id, phone_id="NF7pa"
+            )
+            assert result["status"] == "created", result
+            assert result["proxy_id"] == admin_reg_id, result
+            account = db.session.get(Account, acc_id)
+            assert account.created_by == owner_id
+            assert "admin-reg.example" in (account.reg_proxy or "")
+            borrowed = db.session.get(Proxy, admin_reg_id)
+            assert borrowed.status == "busy" and borrowed.account_id == acc_id
+            assert borrowed.owner_id == ADMIN_ID
+            print("OK: чужой аккаунт регистрируется через свободную прокси общего пула админа")
+
+            # В общих пулах регистрации свободных нет — берём ads-прокси владельца
+            second = Account(
+                reg_date=datetime.utcnow().date(), email="tkach.pool2@gmx.de",
+                email_password="mailpass", account_password="", status="Anmelden",
+                created_by=owner_id,
+            )
+            owner_ads = Proxy(
+                owner_id=owner_id, proxy_type="http", host="tkach-ads.example",
+                port="8080", username="u2", password="p2", purpose="ads",
+                status="free", note="exit 8.8.8.8",
+            )
+            db.session.add_all([second, owner_ads])
+            db.session.commit()
+            owner_ads_id, second_id = owner_ads.id, second.id
+
+            picked, geo = ka_register._pick_registration_proxy(owner_id, "reg", set(), lambda *_: None)
+            assert picked is not None and picked.id == owner_ads_id, picked
+            assert picked.purpose == "ads" and picked.owner_id == owner_id
+            assert geo["ip"] == "8.8.8.8", geo
+
+            # Долив идёт в общий пул админа, а не в пул чужого владельца
+            refill_owner = ka_register.registration_refill_owner(owner_id)
+            assert refill_owner != owner_id
+            refill_user = db.session.get(User, refill_owner)
+            assert refill_user is not None and refill_user.role == "admin"
+            assert ka_register.free_registration_proxy_count(owner_id, "reg", reg_only=True) == 0
+            assert ka_register.free_registration_proxy_count(owner_id, "reg") >= 1
+            print("OK: запасной вариант — обычный пул владельца; пополняется общий пул админа")
+    finally:
+        for name, func in originals.items():
+            setattr(ka_register, name, func)
+
+
 def test_anmelden_becomes_online_on_profile_or_cookies():
     with app.app_context():
         first = Account(reg_date=datetime.utcnow().date(), email="flow.profile@gmx.de",
@@ -379,6 +538,8 @@ if __name__ == "__main__":
         test_registration_proxy_pool_isolated()
         test_second_link_admin_highlight_modal_and_delay_page()
         test_register_existing_account_updates_same_row()
+        test_admin_queues_existing_accounts_of_other_owner()
+        test_registration_proxy_from_shared_pools()
         test_anmelden_becomes_online_on_profile_or_cookies()
         print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")
     finally:

@@ -164,6 +164,9 @@
         <button type="button" class="btn btn-sm btn-outline-success" onclick="bulkAds('create')">Создать профили</button>
         <button type="button" class="btn btn-sm btn-outline-primary" onclick="bulkAds('pull')">Обновить куки</button>
         <button type="button" class="btn btn-sm btn-outline-danger" onclick="bulkAds('snapshot-delete')">Собрать и удалить</button>
+        {% if current_user.role == 'admin' %}
+        <button type="button" class="btn btn-sm btn-outline-info" onclick="bulkAutoSend()">☁️ Отправить ссылки</button>
+        {% endif %}
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="bulkClear()">Снять</button>
     </div>
     <span class="ms-3 small text-muted" id="bulk-status"></span>
@@ -2035,6 +2038,46 @@ async function bulkAds(action) {
         if (action === "create" || action === "snapshot-delete") {
             setTimeout(() => location.reload(), 800);
         }
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        if (status) status.textContent = "";
+    }
+}
+
+
+async function bulkAutoSend() {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+
+    if (!confirm(`Отправить ссылки через облачный телефон для ${ids.length} аккаунтов?\n\n` +
+                 "Аккаунты встанут в очередь: телефон зарегистрирует почту в Kleinanzeigen " +
+                 "и получит ссылку. Чужие аккаунты (например, tkach) тоже можно — " +
+                 "владелец останется прежним.")) return;
+
+    const status = document.getElementById("bulk-status");
+    if (status) status.textContent = "Ставлю в очередь…";
+
+    try {
+        const res = await fetch("/accounts/bulk/auto-send", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || "Не удалось поставить в очередь");
+            if (status) status.textContent = "";
+            return;
+        }
+        const failed = (data.results || []).filter(r => !r.ok);
+        if (status) status.textContent = `В очереди: ${data.done}` +
+            (data.skipped ? `, пропущено: ${data.skipped}` : "");
+        if (failed.length) {
+            alert(`В очереди: ${data.done}.\nНе получилось:\n` +
+                failed.map(r => `${r.email || ("#" + r.id)}: ${r.error}`).join("\n"));
+        }
+        bulkClear();
+        setTimeout(() => location.reload(), 700);
     } catch (error) {
         alert("Ошибка связи с сайтом: " + error);
         if (status) status.textContent = "";

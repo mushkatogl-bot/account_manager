@@ -25,11 +25,13 @@ from datetime import datetime
 from app import create_app, db
 from app.ka_register import (
     NoProxyError,
+    free_registration_proxy_count,
     power_off_phone,
     refill_pool,
     register_existing_account,
+    registration_refill_owner,
 )
-from app.models import Account, Log, Proxy
+from app.models import Account, Log
 
 logging.basicConfig(
     level=logging.INFO,
@@ -106,11 +108,14 @@ class PhoneWorker(threading.Thread):
 
 
 def _refill_if_needed(app, owner_id):
-    """Добирает пул регистрации, если свободных прокси мало."""
+    """Добирает общий пул регистрации, если свободных прокси мало.
+
+    Аккаунты могут принадлежать разным владельцам (например, tkach), но
+    прокси для регистрации общие: считаем свободные по всем пулам
+    регистрации, а пополняем общий пул админа.
+    """
     try:
-        free_count = Proxy.query.filter_by(
-            owner_id=owner_id, purpose="reg", status="free"
-        ).count()
+        free_count = free_registration_proxy_count(owner_id, "reg", reg_only=True)
         min_free = int(app.config.get("GHOSTX_MIN_FREE", 5) or 5)
         provider = (app.config.get("REGISTER_PROXY_PROVIDER") or "anyip").lower()
         provider_ready = (
@@ -125,9 +130,10 @@ def _refill_if_needed(app, owner_id):
             if provider in ("anyip", "residential", "res")
             else int(app.config.get("GHOSTX_REFILL_BATCH", 20) or 20)
         )
+        target_owner = registration_refill_owner(owner_id)
         log.info("Пул регистрации: свободных %s < %s — генерирую %s (%s шт.)",
                  free_count, min_free, provider, batch)
-        refill = refill_pool(owner_id, quantity=batch, log=log.info)
+        refill = refill_pool(target_owner, quantity=batch, log=log.info)
         log.info("%s: добавлено уникальных %s", provider, refill.get("added"))
     except Exception as error:  # noqa: BLE001
         log.warning("Пул регистрации: не удалось пополнить: %s", error)
