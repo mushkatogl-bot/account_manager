@@ -862,14 +862,16 @@ def revive_pool_with_refresh(owner_id, purpose="reg", limit=40, workers=4,
 
 
 def _probe_and_store(owner_id, lines, label, log=_log_default, workers=6,
-                     default_type="socks5", note_prefix=""):
-    """Проверяет строки прокси (DE + Kleinanzeigen) и кладёт в пул регистрации.
+                     default_type="socks5", note_prefix="", purpose="reg"):
+    """Проверяет строки прокси (DE + Kleinanzeigen) и кладёт в нужный пул.
 
     В пул попадают только рабочие прокси с уникальным exit IP; дубли и
     ошибки пропускаются.
     """
     from types import SimpleNamespace
     from app import proxies as proxy_utils
+
+    pool = purpose or "reg"
 
     parsed = []
     for line in lines:
@@ -900,8 +902,8 @@ def _probe_and_store(owner_id, lines, label, log=_log_default, workers=6,
                 geo, reason = None, f"{type(error).__name__}"
             results[username] = (geo, reason)
 
-    occupied = used_registration_ips(owner_id, "reg")
-    for free_proxy in Proxy.query.filter_by(owner_id=owner_id, status="free", purpose="reg").all():
+    occupied = used_registration_ips(owner_id, pool)
+    for free_proxy in Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=pool).all():
         match = _EXIT_IP_RE.search(free_proxy.note or "")
         if match:
             occupied.add(match.group(1))
@@ -918,7 +920,7 @@ def _probe_and_store(owner_id, lines, label, log=_log_default, workers=6,
             continue
         occupied.add(ip)
         proxy = Proxy(
-            owner_id=owner_id, purpose="reg", status="free",
+            owner_id=owner_id, purpose=pool, status="free",
             note=(f"{note_prefix}exit {ip}; {geo.get('city') or ''} "
                   f"PLZ {geo.get('plz') or ''}")[:255],
             **item,
@@ -940,7 +942,8 @@ def _probe_and_store(owner_id, lines, label, log=_log_default, workers=6,
     }
 
 
-def refill_pool_from_anyip(owner_id, quantity=None, log=_log_default, workers=8):
+def refill_pool_from_anyip(owner_id, quantity=None, log=_log_default, workers=8,
+                           purpose="reg"):
     """Генерирует Residential DE AnyIP (Telekom AS3320) и добавляет уникальные.
 
     Сессии создаются локально: один proxy-пользователь AnyIP + уникальный
@@ -952,18 +955,20 @@ def refill_pool_from_anyip(owner_id, quantity=None, log=_log_default, workers=8)
     lines = anyip.generate_residential_de(quantity)
     return _probe_and_store(
         owner_id, lines, "AnyIP", log=log, workers=workers,
-        default_type="http", note_prefix="anyip DE ",
+        default_type="http", note_prefix="anyip DE ", purpose=purpose,
     )
 
 
-def refill_pool(owner_id, quantity=None, log=_log_default, workers=None, provider=None):
-    """Пополняет пул регистрации выбранным провайдером."""
+def refill_pool(owner_id, quantity=None, log=_log_default, workers=None, provider=None,
+                purpose="reg"):
+    """Пополняет пул выбранным провайдером (reg — регистрация, ads — обычный)."""
     provider = (
         provider or current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip"
     ).strip().lower()
     if provider in ("anyip", "residential", "res"):
         return refill_pool_from_anyip(
-            owner_id, quantity=quantity, log=log, workers=workers or 8
+            owner_id, quantity=quantity, log=log, workers=workers or 8,
+            purpose=purpose,
         )
     return refill_pool_from_api(
         owner_id, quantity=quantity, log=log, workers=workers or 6
