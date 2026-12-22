@@ -35,6 +35,11 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
+# curl_cffi подставляет UA своего отпечатка сам. Если задать свой User-Agent,
+# Datadome видит несовпадение заголовка и TLS и отдаёт 403 — поэтому здесь
+# только язык.
+CFFI_HEADERS = {"Accept-Language": "de-DE,de;q=0.9"}
+
 # Chrome-отпечаток: chrome131 у Vinted уже палится, chrome124 проходит.
 IMPERSONATE = "chrome124"
 # Datadome иногда отвечает 403 «на всякий случай» — повторяем с другим
@@ -101,7 +106,7 @@ def _fetch(url, proxy=None, timeout=35, attempts=FETCH_ATTEMPTS):
         if _cffi is not None:
             try:
                 last = _cffi.get(
-                    url, impersonate=impersonate, headers=HEADERS,
+                    url, impersonate=impersonate, headers=CFFI_HEADERS,
                     proxies=proxies, timeout=timeout, allow_redirects=True,
                 )
                 last_error = None

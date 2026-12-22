@@ -162,3 +162,9 @@ class Config:
     KA_AUTO_MAIL_TIMEOUT = int(os.environ.get("KA_AUTO_MAIL_TIMEOUT", "90"))
     # Задержка перед открытием второй ссылки в стартовой вкладке AdsPower (сек).
     ADS_LINK_DELAY_SECONDS = int(os.environ.get("ADS_LINK_DELAY_SECONDS", "60"))
+    # Открывать ли вторую ссылку в стартовой вкладке профиля AdsPower.
+    # По умолчанию НЕТ: KA блокирует аккаунт при таком открытии — грузим
+    # только главную страницу Kleinanzeigen.
+    ADS_OPEN_SECOND_LINK = os.environ.get(
+        "ADS_OPEN_SECOND_LINK", "0"
+    ).strip().lower() in ("1", "true", "yes", "on")

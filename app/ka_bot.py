@@ -161,7 +161,7 @@ def download_image(url, timeout=25):
     """Скачивает фото объявления к себе (Telegram сам картинки не берёт)."""
     headers = dict(ka_parser.HEADERS)
     if "vinted" in (url or ""):
-        headers = dict(vinted_parser.HEADERS)
+        headers = dict(vinted_parser.CFFI_HEADERS)
     if vinted_parser._cffi is not None and "vinted" in (url or ""):
         try:
             response = vinted_parser._cffi.get(

@@ -106,7 +106,14 @@ def mark_logged_in(account, *, reason=""):
 
 
 def _startup_tabs(account):
-    """Стартовые вкладки профиля: вторая ссылка регистрации (если пришла)."""
+    """Стартовые вкладки профиля AdsPower.
+
+    Открываем только главную Kleinanzeigen. Вторую ссылку в профиле не
+    дёргаем: KA на такое открытие реагирует блокировкой аккаунта. Ссылка
+    остаётся в карточке — её можно открыть вручную, когда нужно.
+    """
+    if not current_app.config.get("ADS_OPEN_SECOND_LINK"):
+        return [KLEINANZEIGEN_HOME]
     try:
         from app import second_link
 
@@ -114,7 +121,7 @@ def _startup_tabs(account):
     except Exception:  # noqa: BLE001 — вкладка не должна ломать создание профиля
         current_app.logger.exception("не удалось подготовить стартовую вкладку %s", account.email)
         tab = ""
-    return [tab] if tab else None
+    return [tab] if tab else [KLEINANZEIGEN_HOME]
 
 
 def build_snapshot(profile, *, fingerprint=None, cookies=None):

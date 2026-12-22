@@ -236,8 +236,8 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     finally:
         for name, func in original.items():
             setattr(adspower, name, func)
-    assert calls.get("tabs") and calls["tabs"][0].startswith("https://example.test/go/second-link/")
-    print("OK: профиль AdsPower получает стартовую вкладку со второй ссылкой (с задержкой)")
+    assert calls.get("tabs") == ["https://www.kleinanzeigen.de/"], calls.get("tabs")
+    print("OK: профиль AdsPower открывает только главную Kleinanzeigen (без второй ссылки)")
 
     # adspower.create_profile кладёт tabs в payload (openfb_urls)
     captured = {}
