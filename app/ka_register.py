@@ -721,6 +721,26 @@ def _exit_ip_fast(proxy, timeout=22):
     return ""
 
 
+def refresh_proxy_ip(proxy, log=_log_default, wait=8):
+    """Меняет exit IP прокси по ссылке из квадратных скобок (stats_url).
+
+    Провайдер отвечает «IP changed: new connections use a new IP», но новый
+    IP появляется не мгновенно — ждём wait секунд и перечитываем exit IP.
+    Возвращает новый IP или пустую строку.
+    """
+    url = (proxy.stats_url or "").strip()
+    if not url:
+        return ""
+    try:
+        response = requests.get(url, timeout=35, headers={"User-Agent": UA})
+        log(f"прокси #{proxy.id}: смена IP → HTTP {response.status_code} {response.text[:100]}")
+    except Exception as error:  # noqa: BLE001
+        log(f"прокси #{proxy.id}: смена IP не удалась ({type(error).__name__})")
+        return ""
+    time.sleep(max(1, int(wait)))
+    return _exit_ip_fast(proxy)
+
+
 def dedupe_registration_pool(owner_id, purpose="reg", log=_log_default, workers=10):
     """Проверяет exit IP свободных прокси пула регистрации и оставляет
     свободными только уникальные: один exit IP = одна прокси. Дубли и IP,
@@ -772,10 +792,81 @@ def dedupe_registration_pool(owner_id, purpose="reg", log=_log_default, workers=
     return {"checked": len(free), "kept": kept, "killed": killed, "unique_ips": unique_ips}
 
 
+def revive_pool_with_refresh(owner_id, purpose="reg", limit=40, workers=4,
+                             log=_log_default, wait=8):
+    """Оживляет dead-прокси, у которых есть refresh-ссылка.
+
+    Меняет IP пачкой (параллельно), оставляет free только те, у кого после
+    смены получился уникальный exit IP. Возвращает (revived, still_dead).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool = purpose or "reg"
+    rows = (
+        Proxy.query.filter(
+            Proxy.owner_id == owner_id,
+            Proxy.purpose == pool,
+            Proxy.status == "dead",
+            Proxy.stats_url.isnot(None),
+            Proxy.stats_url != "",
+        )
+        .order_by(Proxy.id.asc())
+        .limit(max(1, int(limit)))
+        .all()
+    )
+    if not rows:
+        return 0, 0
+    occupied = used_registration_ips(owner_id, pool)
+    # Уже свободные уникальные IP тоже занимаем, чтобы оживлённые не дублировали их.
+    for free_proxy in Proxy.query.filter_by(owner_id=owner_id, status="free", purpose=pool).all():
+        match = _EXIT_IP_RE.search(free_proxy.note or "")
+        if match:
+            occupied.add(match.group(1))
+    new_ips = {}
+
+    def work(proxy):
+        url = (proxy.stats_url or "").strip()
+        try:
+            response = requests.get(url, timeout=35, headers={"User-Agent": UA})
+            ok = response.status_code < 400 and '"ok": true' in (response.text or "").lower()
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            return proxy.id, ""
+        time.sleep(max(1, int(wait)))
+        return proxy.id, _exit_ip_fast(proxy)
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as executor:
+        futures = {executor.submit(work, proxy): proxy.id for proxy in rows}
+        for future, proxy_id in futures.items():
+            try:
+                pid, ip = future.result()
+            except Exception:  # noqa: BLE001
+                pid, ip = proxy_id, ""
+            new_ips[pid] = ip or ""
+
+    revived, still = 0, 0
+    for proxy in rows:
+        ip = new_ips.get(proxy.id) or ""
+        if ip and ip not in occupied:
+            occupied.add(ip)
+            proxy.status = "free"
+            proxy.note = f"exit {ip} (после смены IP)"[:255]
+            revived += 1
+        else:
+            proxy.note = f"exit {ip or '?'} дубль после смены IP — не уникальный"[:255]
+            still += 1
+    db.session.commit()
+    log(f"Оживление пула: обработано {len(rows)}, оживлено {revived}, остались dead {still}")
+    return revived, still
+
+
 def _pick_registration_proxy(owner_id, purpose, tried, log):
     """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
 
     Exit IP не должен повторять уже использованные/проваленные IP пула.
+    Если IP дублируется, но у прокси есть refresh-ссылка — сначала пробуем
+    сменить IP, чтобы не выбрасывать прокси.
     """
     pool = purpose or "reg"
     candidates = (
@@ -796,11 +887,31 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             continue
         ip = (checked.get("ip") or "").strip()
         if ip and ip in used_ips:
-            cand.status = "dead"
-            cand.note = f"exit {ip} уже использован — берём прокси с другим IP"[:255]
-            db.session.commit()
-            log(f"прокси #{cand.id} {cand.address}: exit {ip} уже использован, пропускаем")
-            continue
+            if (cand.stats_url or "").strip():
+                new_ip = ""
+                for _ in range(2):
+                    new_ip = refresh_proxy_ip(cand, log=log)
+                    if not new_ip:
+                        break
+                    checked, reason = check_proxy_for_registration(cand)
+                    if checked is None:
+                        break
+                    ip = (checked.get("ip") or "").strip()
+                    if ip and ip not in used_ips:
+                        break
+                if not ip or ip in used_ips:
+                    cand.status = "dead"
+                    cand.note = f"exit {ip or '?'} дубль даже после смены IP"[:255]
+                    db.session.commit()
+                    log(f"прокси #{cand.id} {cand.address}: дубль остался после смены IP, пропускаем")
+                    continue
+                log(f"прокси #{cand.id}: IP сменён на {ip}, используем")
+            else:
+                cand.status = "dead"
+                cand.note = f"exit {ip} уже использован — берём прокси с другим IP"[:255]
+                db.session.commit()
+                log(f"прокси #{cand.id} {cand.address}: exit {ip} уже использован, пропускаем")
+                continue
         return cand, checked
     return None, None
 
