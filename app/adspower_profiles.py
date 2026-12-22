@@ -179,20 +179,41 @@ def create_for_account(account, actor=None):
             "сначала разберитесь с ним, чтобы не было дубля"
         )
 
-    # Если аккаунту уже закреплена прокси (например, с ней отправлялась
-    # ссылка регистрации KA), профиль создаём именно с ней, а не с новой из пула.
-    proxy = account.proxy_record
-    if proxy is not None:
-        proxy.status = "busy"
-        proxy.account_id = account.id
-        if proxy.assigned_at is None:
-            proxy.assigned_at = datetime.utcnow()
+    # Если аккаунту уже закреплена мобильная прокси регистрации — используем
+    # её. Если закреплена старая обычная прокси, но в пуле есть свободная
+    # мобильная — переводим профиль на мобильную (старую списываем).
+    old_proxy = account.proxy_record
+    replaced_old = None
+    free_reg_exists = Proxy.query.filter_by(
+        owner_id=owner_id, purpose="reg", status="free"
+    ).first() is not None
+
+    if old_proxy is not None and (old_proxy.purpose or "ads") == "reg":
+        proxy = old_proxy
+    elif free_reg_exists:
+        proxy = proxies.take_free(
+            account, validate=True, owner_id=owner_id, purpose="reg"
+        )
+        if proxy is not None:
+            replaced_old = old_proxy
+            if old_proxy is not None:
+                old_proxy.status = "dead"
+                old_proxy.account_id = None
+                old_proxy.assigned_at = None
+                old_proxy.note = "заменена: профиль переведён на мобильную регистрацию"[:255]
+        else:
+            proxy = old_proxy or _take_profile_proxy(account, owner_id, True)
     else:
-        proxy = _take_profile_proxy(account, owner_id, True)
+        proxy = old_proxy or _take_profile_proxy(account, owner_id, True)
+
     if proxy is None:
         raise ProfileError(
             "В пуле не осталось свободных прокси — загрузите новые"
         )
+    proxy.status = "busy"
+    proxy.account_id = account.id
+    if proxy.assigned_at is None:
+        proxy.assigned_at = datetime.utcnow()
 
     fingerprint = adspower.build_fingerprint()
     group_id = _group(owner_id)
@@ -210,10 +231,16 @@ def create_for_account(account, actor=None):
             owner_id=owner_id,
         )
     except Exception:
-        # Профиль не создался — прокси возвращаем в пул.
+        # Профиль не создался — новую прокси возвращаем в пул, старую
+        # (если это была замена) возвращаем аккаунту.
         proxy.status = "free"
         proxy.account_id = None
         proxy.assigned_at = None
+        if replaced_old is not None:
+            replaced_old.status = "busy"
+            replaced_old.account_id = account.id
+            if replaced_old.assigned_at is None:
+                replaced_old.assigned_at = datetime.utcnow()
         db.session.commit()
         raise
 
