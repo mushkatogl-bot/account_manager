@@ -59,10 +59,19 @@
             <span class="form-text m-0">Трафик списывается по факту использования прокси.</span>
         </form>
         <div class="small text-muted mt-2">
-            API AnyIP: <a href="{{ url_for('adspower_views.anyip_status') }}" target="_blank">статус и расход</a>
-            {% if not anyip_api_ready %}
-            · ключ ещё не задан (нужен <code>ANYIP_API_KEY</code> из dashboard.anyip.io)
+            {% if anyip and anyip.api_key and anyip.plan %}
+            <span class="badge bg-dark">AnyIP {{ anyip.plan }}</span>
+            трафика: <strong>{{ '%.2f'|format(anyip.used_gb) }} GB</strong>
+            из {{ '%.0f'|format(anyip.quota_gb) }} GB
+            · осталось <strong>{{ '%.2f'|format(anyip.remaining_gb) }} GB</strong>
+            · proxy-аккаунты: {{ anyip.accounts }}
+            {% if anyip.valid_until %}· оплачен до {{ anyip.valid_until[:10] }}{% endif %}
+            {% elif anyip and anyip.errors.get('usage') %}
+            <span class="text-danger">API AnyIP: {{ anyip.errors.get('usage') }}</span>
+            {% else %}
+            API AnyIP: ключ ещё не задан (нужен <code>ANYIP_API_KEY</code> из dashboard.anyip.io)
             {% endif %}
+            · <a href="{{ url_for('adspower_views.anyip_status') }}" target="_blank">JSON статуса</a>
         </div>
     </div>
 </div>

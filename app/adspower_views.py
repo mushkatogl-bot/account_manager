@@ -499,6 +499,7 @@ def _proxy_pool_page(pool):
             (current_app.config.get("ANYIP_API_KEY") or "").strip()
             and (current_app.config.get("ANYIP_TEAM_ID") or "").strip()
         ),
+        anyip=_anyip_status_data() if pool == "reg" else None,
     )
 
 
@@ -562,26 +563,55 @@ def anyip_status():
     """Тариф, расход трафика и профили AnyIP через REST API."""
     if not _admin_only():
         abort(403)
+    return jsonify(_anyip_status_data())
+
+
+_ANYIP_CACHE = {"at": None, "data": None}
+
+
+def _anyip_status_data(force=False):
+    """Тариф/расход AnyIP. Кэш на 2 минуты, чтобы не дёргать API на каждый рендер."""
+    from datetime import datetime, timedelta
     from app import anyip
 
-    data = {"configured": bool((current_app.config.get("ANYIP_USER") or "").strip())}
-    data["credentials"] = data["configured"]
-    data["api_key"] = bool((current_app.config.get("ANYIP_API_KEY") or "").strip())
-    data["team_id"] = bool((current_app.config.get("ANYIP_TEAM_ID") or "").strip())
-    data["provider"] = (current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip")
-    data["errors"] = {}
+    now = datetime.utcnow()
+    cached = _ANYIP_CACHE.get("data")
+    if (
+        not force
+        and cached is not None
+        and _ANYIP_CACHE.get("at")
+        and now - _ANYIP_CACHE["at"] < timedelta(minutes=2)
+    ):
+        return cached
+
+    data = {
+        "configured": bool((current_app.config.get("ANYIP_USER") or "").strip()),
+        "api_key": bool((current_app.config.get("ANYIP_API_KEY") or "").strip()),
+        "team_id": bool((current_app.config.get("ANYIP_TEAM_ID") or "").strip()),
+        "provider": (current_app.config.get("REGISTER_PROXY_PROVIDER") or "anyip"),
+        "errors": {},
+    }
     if data["api_key"] and data["team_id"]:
-        for name, getter in (
-            ("subscription", anyip.subscription),
-            ("usage", anyip.usage),
-            ("profiles", lambda: anyip.list_proxy_profiles(limit=10)),
-            ("accounts", lambda: anyip.list_proxy_accounts(limit=10)),
-        ):
-            try:
-                data[name] = getter()
-            except Exception as error:  # noqa: BLE001
-                data["errors"][name] = str(error)
-    return jsonify(data)
+        try:
+            sub = anyip.subscription()
+            use = anyip.usage()
+            gb = lambda value: round((value or 0) / 1024 ** 3, 2)  # noqa: E731
+            data.update({
+                "plan": (sub.get("plan") or {}).get("name") or "",
+                "valid_until": sub.get("valid_until") or "",
+                "used_gb": gb(use.get("consumption_bytes")),
+                "quota_gb": gb(use.get("quota_bytes")),
+                "remaining_gb": gb(use.get("remaining_bytes")),
+                "accounts": (
+                    f"{use.get('proxy_accounts_used') or 0}/"
+                    f"{use.get('proxy_account_quota') or 0}"
+                ),
+            })
+        except Exception as error:  # noqa: BLE001
+            data["errors"]["usage"] = str(error)[:200]
+    _ANYIP_CACHE["at"] = now
+    _ANYIP_CACHE["data"] = data
+    return data
 
 
 @bp.route("/proxies/<int:proxy_id>/status", methods=["POST"])
