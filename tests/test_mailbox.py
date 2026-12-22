@@ -366,6 +366,34 @@ def test_only_pending_tab_and_test_email():
     print("OK: опрашиваются «Ожидание» и «В работе», тестовый адрес ограничивает")
 
 
+def test_sold_account_mail_until_blocked():
+    """Проданные: живой опрашиваем (ловим товар), заблокированный — нет."""
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").one()
+        app.config["MAIL_POLL_TABS"] = "pending,working,sold"
+        app.config["MAIL_SOLD_EVERY_MINUTES"] = 60
+        alive = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="sold-alive@example.com", email_password="p",
+            account_password="a", status="TOP online", sold=True,
+        )
+        blocked = Account(
+            created_by=admin.id, reg_date=date(2026, 1, 1),
+            email="sold-blocked@example.com", email_password="p",
+            account_password="a", status="Gesperrt", sold=True,
+        )
+        db.session.add_all([alive, blocked])
+        db.session.commit()
+        try:
+            ready = {a.email for a in mailpoll.poll_accounts()}
+            assert "sold-alive@example.com" in ready, ready
+            assert "sold-blocked@example.com" not in ready, ready
+        finally:
+            app.config["MAIL_POLL_TABS"] = "pending"
+            app.config["MAIL_SOLD_EVERY_MINUTES"] = 180
+    print("OK: проданный живой аккаунт опрашивается, заблокированный — нет")
+
+
 def test_host_detection():
     assert mailbox.host_for("a@gmx.de") == "imap.gmx.net"
     assert mailbox.host_for("a@web.de") == "imap.web.de"
@@ -704,6 +732,7 @@ if __name__ == "__main__":
         test_receipt_confirms_ticket()
         test_blocked_mail_sets_gesperrt()
         test_sold_account_only_listing_notified()
+        test_sold_account_mail_until_blocked()
         test_owner_chat_for_message()
         test_cycle_stops_on_mass_auth_failures()
         test_check_login_detects_short_password()

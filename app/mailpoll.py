@@ -77,6 +77,14 @@ def poll_tabs():
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
+def _blocked_status(account):
+    """Аккаунт закрыт Клязом (Gesperrt / ALL gesperrt / «заблокирован»)."""
+    status = (account.status or "").strip().lower()
+    if not status:
+        return False
+    return "gesperrt" in status or "blocked" in status or "заблок" in status
+
+
 def poll_accounts():
     """Аккаунты, которые надо опросить прямо сейчас."""
     tabs = poll_tabs()
@@ -124,9 +132,10 @@ def poll_accounts():
         if is_sold:
             if "sold" not in tabs:
                 continue
-            # Пришло уведомление о блокировке — ящик проданного аккаунта
-            # больше не нужен.
-            if account.id in blocked_accounts:
+            # Проданный аккаунт опрашиваем, пока он жив: нужно ловить новые
+            # объявления (товар). Как только Кляз закрыл аккаунт — письма
+            # больше не нужны, ящик не трогаем.
+            if account.id in blocked_accounts or _blocked_status(account):
                 continue
             interval = timedelta(minutes=sold_every)
         else:
