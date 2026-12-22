@@ -1245,7 +1245,15 @@ def account_json(acc_id):
     }
     if current_user.role == "admin":
         info = second_link.reminder_info(second_link.reminder_for(a.id))
+        first = second_link.first_link_for(a.id)
+        first_at = (first.received_at or first.created_at) if first else None
         result.update({
+            "first_link": (
+                (first.registration_link or "").strip() if first else ""
+            ),
+            "first_link_at": (
+                first_at.strftime("%d.%m.%Y %H:%M") if first_at else ""
+            ),
             "second_link": info["url"],
             "second_link_at": (
                 info["at"].strftime("%d.%m.%Y %H:%M") if info["at"] else ""

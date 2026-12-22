@@ -283,6 +283,56 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     print("OK: adspower.create_profile передаёт tabs в API")
 
 
+def test_first_link_shown_in_admin_modal():
+    """Админ видит в карточке и первую ссылку регистрации, рядом со второй."""
+    with app.app_context():
+        account = Account(
+            reg_date=datetime.utcnow().date(), email="first.link@gmx.de",
+            email_password="mp", account_password="Kx7!pQ2#vL9m", nick="nick",
+            status="online", created_by=ADMIN_ID,
+        )
+        db.session.add(account); db.session.flush()
+        db.session.add_all([
+            MailMessage(
+                account_id=account.id, uid=60,
+                sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+                subject="Aktiviere dein Konto bei Kleinanzeigen",
+                kind="registration", registration_stage="first",
+                registration_link="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=first-1",
+                registration_links='["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=first-1"]',
+                received_at=datetime.utcnow() - timedelta(hours=2), is_notified=True,
+            ),
+            MailMessage(
+                account_id=account.id, uid=61,
+                sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+                subject="Schließe deine Registrierung ab",
+                kind="registration", registration_stage="reminder",
+                registration_link="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=second-1",
+                registration_links='["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=second-1"]',
+                received_at=datetime.utcnow() - timedelta(hours=1), is_notified=True,
+            ),
+        ])
+        db.session.commit()
+        account_id = account.id
+
+    admin_client = app.test_client(); _login(admin_client, ADMIN_ID)
+    html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert 'id="e_first_link"' in html and "Первая ссылка на регистрацию" in html
+    assert "copyFirstLink()" in html
+    data = admin_client.get(f"/account/{account_id}/json").get_json()
+    assert data["first_link"].endswith("uuid=first-1"), data.get("first_link")
+    assert data["first_link_at"], data.get("first_link_at")
+    assert data["second_link"].endswith("uuid=second-1")
+    print("OK: админ видит первую ссылку рядом со второй в карточке аккаунта")
+
+    user_client = app.test_client(); _login(user_client, USER_ID)
+    user_data = user_client.get(f"/account/{account_id}/json").get_json()
+    assert "first_link" not in user_data and "second_link" not in user_data
+    user_html = user_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert 'id="e_first_link"' not in user_html
+    print("OK: обычному пользователю первая ссылка в карточке недоступна")
+
+
 def test_register_existing_account_updates_same_row():
     with app.app_context():
         acc = Account(reg_date=datetime(2020, 1, 1).date(), email="existing.reg@gmx.de",
@@ -561,6 +611,7 @@ if __name__ == "__main__":
         test_bulk_auto_send_only_admin()
         test_registration_proxy_pool_isolated()
         test_second_link_admin_highlight_modal_and_delay_page()
+        test_first_link_shown_in_admin_modal()
         test_register_existing_account_updates_same_row()
         test_admin_queues_existing_accounts_of_other_owner()
         test_registration_proxy_from_shared_pools()

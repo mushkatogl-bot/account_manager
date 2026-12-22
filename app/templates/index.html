@@ -803,9 +803,18 @@
             </div>
 
             {% if current_user.role == 'admin' %}
-            <!-- ВТОРАЯ ССЫЛКА РЕГИСТРАЦИИ (видна только админу) -->
+            <!-- ПЕРВАЯ И ВТОРАЯ ССЫЛКИ РЕГИСТРАЦИИ (видны только админу) -->
             <div class="col-12" id="e_second_link_block">
               <hr>
+              <label class="form-label" for="e_first_link">📩 Первая ссылка на регистрацию
+                <span class="text-muted small">(письмо «Aktiviere dein Konto…»)</span></label>
+              <div class="input-group input-group-sm mb-2">
+                <input type="text" id="e_first_link" class="form-control font-monospace" readonly
+                       placeholder="первая ссылка ещё не приходила">
+                <a id="e_first_link_open" class="btn btn-outline-primary disabled" href="#" target="_blank" rel="noopener">Открыть</a>
+                <button type="button" class="btn btn-outline-secondary" onclick="copyFirstLink()">Копировать</button>
+              </div>
+              <div class="form-text" id="e_first_link_hint"></div>
               <label class="form-label" for="e_second_link">⏰ Вторая ссылка на регистрацию
                 <span class="text-muted small">(письмо «Schließe deine Registrierung ab»)</span></label>
               <div class="input-group input-group-sm">
@@ -1473,6 +1482,27 @@ async function openAccount(id) {
     document.getElementById("e_comment").value = data.comment;
     document.getElementById("e_buyer_note").value = data.buyer_note || "";
 
+    const firstInput = document.getElementById("e_first_link");
+    if (firstInput) {
+        const firstLink = data.first_link || "";
+        firstInput.value = firstLink;
+        const firstOpen = document.getElementById("e_first_link_open");
+        if (firstOpen) {
+            firstOpen.classList.toggle("disabled", !firstLink);
+            firstOpen.href = firstLink || "#";
+        }
+        const firstHint = document.getElementById("e_first_link_hint");
+        if (firstHint) {
+            if (!firstLink) {
+                firstHint.textContent = "Первая ссылка ещё не приходила.";
+            } else if (data.first_link_at) {
+                firstHint.textContent = `Пришла ${data.first_link_at}`;
+            } else {
+                firstHint.textContent = "";
+            }
+        }
+    }
+
     const secondInput = document.getElementById("e_second_link");
     if (secondInput) {
         const link = data.second_link || "";
@@ -1560,8 +1590,8 @@ function formatSecondLinkLeft(seconds) {
     return hours ? `${hours} ч ${String(minutes).padStart(2, "0")} мин` : `${minutes} мин`;
 }
 
-function copySecondLink() {
-    const input = document.getElementById("e_second_link");
+function copyLinkInput(inputId, hintId) {
+    const input = document.getElementById(inputId);
     if (!input || !input.value) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(input.value).catch(() => {});
@@ -1569,8 +1599,16 @@ function copySecondLink() {
         input.select();
         document.execCommand("copy");
     }
-    const hint = document.getElementById("e_second_link_hint");
+    const hint = document.getElementById(hintId);
     if (hint) hint.textContent = "Ссылка скопирована";
+}
+
+function copyFirstLink() {
+    copyLinkInput("e_first_link", "e_first_link_hint");
+}
+
+function copySecondLink() {
+    copyLinkInput("e_second_link", "e_second_link_hint");
 }
 
 async function saveCookies() {

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from flask import current_app
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy import or_
 
 from app import db
 from app.models import MailMessage
@@ -41,6 +42,42 @@ def reminder_for(account_id, *, now=None, limit=1):
     if limit == 1:
         return rows[0] if rows else None
     return rows
+
+
+def first_link_for(account_id, *, limit=1):
+    """Письма с первой ссылкой регистрации («Aktiviere dein Konto…»).
+
+    Старые письма могли сохраниться без ``registration_stage`` — считаем их
+    первыми, если этап не равен ``reminder``.
+    """
+    query = (
+        MailMessage.query
+        .filter(
+            MailMessage.account_id == account_id,
+            MailMessage.kind == "registration",
+            or_(
+                MailMessage.registration_stage == "first",
+                MailMessage.registration_stage.is_(None),
+                MailMessage.registration_stage == "",
+            ),
+            MailMessage.registration_link.isnot(None),
+            MailMessage.registration_link != "",
+        )
+        .order_by(
+            db.func.coalesce(MailMessage.received_at, MailMessage.created_at).desc(),
+            MailMessage.id.desc(),
+        )
+        .limit(limit)
+    )
+    rows = query.all()
+    if limit == 1:
+        return rows[0] if rows else None
+    return rows
+
+
+def first_link_for_account(account_id):
+    message = first_link_for(account_id)
+    return message.registration_link.strip() if message and message.registration_link else ""
 
 
 def reminder_info(message, *, now=None):
