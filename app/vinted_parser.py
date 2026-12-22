@@ -37,6 +37,10 @@ HEADERS = {
 
 # Chrome-отпечаток: chrome131 у Vinted уже палится, chrome124 проходит.
 IMPERSONATE = "chrome124"
+# Datadome иногда отвечает 403 «на всякий случай» — повторяем с другим
+# отпечатком, обычно второй-третий запрос отдаёт страницу.
+IMPERSONATES = ("chrome124", "safari17_0", "chrome120")
+FETCH_ATTEMPTS = 3
 
 _LD_RE = re.compile(
     r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S | re.I
@@ -84,26 +88,43 @@ def extract_link(text):
     return match.group(0).rstrip(").,;!?»\"")
 
 
-def _fetch(url, proxy=None, timeout=35):
+def _fetch(url, proxy=None, timeout=35, attempts=FETCH_ATTEMPTS):
+    """Скачивает страницу Vinted с повторами и сменой TLS-отпечатка."""
+    import time
+
     proxy = proxy or (_cfg("VINTED_PROXY") or "").strip() or None
     proxies = {"http": proxy, "https": proxy} if proxy else None
-    if _cffi is not None:
-        try:
-            return _cffi.get(
-                url, impersonate=IMPERSONATE, headers=HEADERS,
-                proxies=proxies, timeout=timeout, allow_redirects=True,
-            )
-        except Exception as error:  # noqa: BLE001 — пробуем обычный requests
-            last = error
-    else:
-        last = None
-    try:
-        return requests.get(
-            url, headers=HEADERS, proxies=proxies, timeout=timeout,
-            allow_redirects=True,
-        )
-    except requests.RequestException as error:
-        raise VintedParseError(f"Vinted недоступен ({type(error).__name__})") from error
+    last = None
+    last_error = None
+    for attempt in range(max(1, int(attempts))):
+        impersonate = IMPERSONATES[attempt % len(IMPERSONATES)]
+        if _cffi is not None:
+            try:
+                last = _cffi.get(
+                    url, impersonate=impersonate, headers=HEADERS,
+                    proxies=proxies, timeout=timeout, allow_redirects=True,
+                )
+                last_error = None
+            except Exception as error:  # noqa: BLE001 — пробуем ещё раз
+                last, last_error = None, error
+        else:
+            try:
+                last = requests.get(
+                    url, headers=HEADERS, proxies=proxies, timeout=timeout,
+                    allow_redirects=True,
+                )
+                last_error = None
+            except requests.RequestException as error:
+                last, last_error = None, error
+        if last is not None and int(getattr(last, "status_code", 0) or 0) in (200, 404):
+            return last
+        if attempt + 1 < attempts:
+            time.sleep(1.2 * (attempt + 1))
+    if last is not None:
+        return last
+    raise VintedParseError(
+        f"Vinted недоступен ({type(last_error).__name__ if last_error else 'сеть'})"
+    )
 
 
 def _json_ld(html):
