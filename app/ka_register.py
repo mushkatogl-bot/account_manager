@@ -17,6 +17,7 @@ import random
 import re
 import secrets
 import string
+import threading
 import time
 from datetime import datetime
 from urllib.parse import quote
@@ -995,6 +996,29 @@ def refill_pool_from_api(owner_id, quantity=None, country=None, log=_log_default
     return result
 
 
+_PROXY_RESERVE_LOCK = threading.Lock()
+
+
+def _reserve_registration_proxy(owner_id, purpose, tried, log, account_id=None):
+    """Выбирает свободную прокси и сразу бронирует её.
+
+    Телефонов может быть несколько, и регистрации идут параллельно: без
+    блокировки два потока взяли бы одну и ту же прокси (и один IP на два
+    аккаунта). ``_pick_registration_proxy`` под замком + сразу busy.
+    """
+    with _PROXY_RESERVE_LOCK:
+        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
+        if proxy is None:
+            return None, None
+        proxy.status = "busy"
+        if account_id is not None:
+            proxy.account_id = account_id
+        if proxy.assigned_at is None:
+            proxy.assigned_at = datetime.utcnow()
+        db.session.commit()
+        return proxy, geo
+
+
 def _pick_registration_proxy(owner_id, purpose, tried, log):
     """Свободная прокси из пула регистрации, прошедшая проверку DE/KA.
 
@@ -1168,7 +1192,7 @@ def register_email(email, email_password, owner_id=1, phone_id=None,
 
     tried = set()
     for attempt in range(1, max_proxy_tries + 1):
-        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
+        proxy, geo = _reserve_registration_proxy(owner_id, purpose, tried, log)
         if proxy is None:
             raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
         tried.add(proxy.id)
@@ -1266,7 +1290,7 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
     tried = set()
     phone_ready = False
     for attempt in range(1, max_proxy_tries + 1):
-        proxy, geo = _pick_registration_proxy(owner_id, purpose, tried, log)
+        proxy, geo = _reserve_registration_proxy(owner_id, purpose, tried, log, account.id)
         if proxy is None:
             raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
         tried.add(proxy.id)
