@@ -139,6 +139,18 @@ def build_snapshot(profile, *, fingerprint=None, cookies=None):
     }
 
 
+def _take_profile_proxy(account, owner_id, validate):
+    """Прокси для профиля AdsPower: сначала мобильная из пула регистрации,
+    затем обычный пул Ads (если мобильных не осталось)."""
+    for purpose in ("reg", "ads"):
+        proxy = proxies.take_free(
+            account, validate=validate, owner_id=owner_id, purpose=purpose
+        )
+        if proxy is not None:
+            return proxy
+    return None
+
+
 def create_for_account(account, actor=None):
     """Создаёт профиль под аккаунт и занимает прокси из пула.
 
@@ -176,7 +188,7 @@ def create_for_account(account, actor=None):
         if proxy.assigned_at is None:
             proxy.assigned_at = datetime.utcnow()
     else:
-        proxy = proxies.take_free(account, owner_id=owner_id)
+        proxy = _take_profile_proxy(account, owner_id, True)
     if proxy is None:
         raise ProfileError(
             "В пуле не осталось свободных прокси — загрузите новые"
@@ -334,7 +346,7 @@ def replace_proxy(account, *, validate=None):
         db.session.commit()
 
     try:
-        new = proxies.take_free(account, validate=validate, owner_id=owner_id)
+        new = _take_profile_proxy(account, owner_id, validate)
     except Exception:
         if old is not None:
             old.status = "busy"
@@ -625,9 +637,9 @@ def recreate_for_account(account, actor=None):
     if not config:
         config = _config_from_snapshot(snapshot)
     if not config:
-        # Ни старой прокси, ни записи в пуле — берём свободную.
-        from app import proxies
-        fresh = proxies.take_free(account, owner_id=owner_id)
+        # Ни старой прокси, ни записи в пуле — берём свободную: сначала
+        # мобильную регистрационную, потом обычную.
+        fresh = _take_profile_proxy(account, owner_id, True)
         if fresh is None:
             raise ProfileError(
                 "Нечем воссоздавать: в пуле не осталось свободных прокси. "

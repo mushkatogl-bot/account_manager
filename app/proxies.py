@@ -218,10 +218,11 @@ def check_proxy(proxy, attempts=2):
     return False, ip, reason
 
 
-def take_free(account, validate=True, max_tries=None, owner_id=None):
+def take_free(account, validate=True, max_tries=None, owner_id=None, purpose="ads"):
     """Выдаёт аккаунту свободную прокси и помечает её занятой.
 
-    Берёт только из пула владельца аккаунта: у каждого свой.
+    Берёт только из пула владельца аккаунта: у каждого свой. ``purpose`` —
+    ``ads`` (обычный пул) или ``reg`` (мобильные прокси регистрации KA).
     Если ``validate`` — берём не первую попавшуюся, а первую, которая
     реально открывает Kleinanzeigen. Неподходящие помечаем ``dead``,
     чтобы больше не выдавались.
@@ -239,7 +240,9 @@ def take_free(account, validate=True, max_tries=None, owner_id=None):
         owner_id = account.created_by
 
     candidates = (
-        Proxy.query.filter_by(status="free", owner_id=owner_id, purpose="ads")
+        Proxy.query.filter_by(
+            status="free", owner_id=owner_id, purpose=purpose or "ads"
+        )
         .order_by(Proxy.id.asc())
         .limit(limit)
         .all()
