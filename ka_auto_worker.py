@@ -1,11 +1,15 @@
-"""Фоновый воркер автоматической отправки ссылок через облачный телефон.
+"""Фоновый воркер автоматической отправки ссылок через облачные телефоны.
 
 Берёт аккаунты с ``Account.auto_send = True`` (галка «Добавить через
 облачный телефон» в модалке массового добавления), регистрирует их почты в
-приложении Kleinanzeigen на облачном телефоне DuoPlus, используя прокси из
+приложении Kleinanzeigen на облачных телефонах DuoPlus, используя прокси из
 отдельного пула ``purpose='reg'``, ждёт письмо и сохраняет результат в тот
-же аккаунт. Когда очередь пуста — выключает телефон, чтобы не платить за
-простой. Появление новых аккаунтов в очереди снова включает телефон.
+же аккаунт.
+
+Телефонов может быть несколько: на каждый запускается свой поток, поэтому
+два аккаунта регистрируются одновременно. Когда очередь пуста — телефоны
+выключаются, чтобы не платить за простой; появление новых аккаунтов снова
+их включает.
 
 Запуск: /srv/account_manager/venv/bin/python ka_auto_worker.py
 """
@@ -13,6 +17,8 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
+import threading
 import time
 from datetime import datetime
 
@@ -54,6 +60,79 @@ def _mark_failed(account_id, message):
     db.session.commit()
 
 
+class PhoneWorker(threading.Thread):
+    """Один телефон = один поток: берёт задачи из очереди и регистрирует."""
+
+    def __init__(self, app, phone_id, tasks, results, mail_timeout):
+        super().__init__(daemon=True, name=f"duoplus-{phone_id}")
+        self.app = app
+        self.phone_id = phone_id
+        self.tasks = tasks
+        self.results = results
+        self.mail_timeout = mail_timeout
+
+    def run(self):
+        with self.app.app_context():
+            while True:
+                account_id = self.tasks.get()
+                if account_id is None:
+                    self.tasks.task_done()
+                    return
+                try:
+                    result = register_existing_account(
+                        account_id, phone_id=self.phone_id, log=log.info,
+                        purpose="reg", mail_timeout=self.mail_timeout,
+                    )
+                    status = (result or {}).get("status") or "?"
+                    log.info("Автоотправка #%s (%s): %s", account_id, self.phone_id, status)
+                    self.results.put((account_id, self.phone_id, "ok", result))
+                except NoProxyError as error:
+                    log.info("Автоотправка #%s ждёт прокси в пуле регистрации: %s",
+                             account_id, error)
+                    self.results.put((account_id, self.phone_id, "no_proxy", str(error)))
+                except Exception as error:  # noqa: BLE001 — один аккаунт не роняет поток
+                    log.exception("Автоотправка #%s не удалась: %s", account_id, error)
+                    try:
+                        db.session.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.results.put((account_id, self.phone_id, "error", str(error)))
+                finally:
+                    try:
+                        db.session.remove()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.tasks.task_done()
+
+
+def _refill_if_needed(app, owner_id):
+    """Добирает пул регистрации, если свободных прокси мало."""
+    try:
+        free_count = Proxy.query.filter_by(
+            owner_id=owner_id, purpose="reg", status="free"
+        ).count()
+        min_free = int(app.config.get("GHOSTX_MIN_FREE", 5) or 5)
+        provider = (app.config.get("REGISTER_PROXY_PROVIDER") or "anyip").lower()
+        provider_ready = (
+            bool((app.config.get("ANYIP_USER") or "").strip())
+            if provider in ("anyip", "residential", "res")
+            else bool((app.config.get("GHOSTX_API_KEY") or "").strip())
+        )
+        if free_count >= min_free or not provider_ready:
+            return
+        batch = (
+            int(app.config.get("ANYIP_REFILL_BATCH", 100) or 100)
+            if provider in ("anyip", "residential", "res")
+            else int(app.config.get("GHOSTX_REFILL_BATCH", 20) or 20)
+        )
+        log.info("Пул регистрации: свободных %s < %s — генерирую %s (%s шт.)",
+                 free_count, min_free, provider, batch)
+        refill = refill_pool(owner_id, quantity=batch, log=log.info)
+        log.info("%s: добавлено уникальных %s", provider, refill.get("added"))
+    except Exception as error:  # noqa: BLE001
+        log.warning("Пул регистрации: не удалось пополнить: %s", error)
+
+
 def run():
     app = create_app()
     with app.app_context():
@@ -66,17 +145,67 @@ def run():
         if not phone_ids:
             log.error("DUOPLUS_PHONE_IDS/DUOPLUS_PHONE_ID не заданы — воркеру нечем регистрировать")
             return
-        log.info("Воркер автоотправки запущен, телефоны: %s", ", ".join(phone_ids))
+        mail_timeout = int(app.config.get("KA_AUTO_MAIL_TIMEOUT", 90))
+        log.info(
+            "Воркер автоотправки запущен, телефоны (%s потоков): %s",
+            len(phone_ids), ", ".join(phone_ids),
+        )
+
+        tasks = queue.Queue()
+        results = queue.Queue()
+        workers = {}
+        in_flight = {}          # account_id -> phone_id
         awake = set()
-        phone_index = 0
+        cooldown_until = 0.0    # пауза, если пул прокси пуст
+
+        def start_worker(phone_id):
+            worker = PhoneWorker(app, phone_id, tasks, results, mail_timeout)
+            worker.start()
+            workers[phone_id] = worker
+
+        for phone_id in phone_ids:
+            start_worker(phone_id)
+
         while True:
             try:
-                account = (
+                # 1. Разбираем результаты выполненных задач.
+                while True:
+                    try:
+                        account_id, phone_id, kind, payload = results.get_nowait()
+                    except queue.Empty:
+                        break
+                    in_flight.pop(account_id, None)
+                    if kind == "ok":
+                        awake.add(phone_id)
+                        continue
+                    if kind == "no_proxy":
+                        cooldown_until = time.time() + NO_PROXY_SLEEP
+                        power_off_phone(phone_id, log=log.info)
+                        awake.discard(phone_id)
+                        continue
+                    awake.add(phone_id)
+                    _mark_failed(account_id, payload)
+
+                # 2. Перезапускаем умершие потоки.
+                for phone_id in phone_ids:
+                    worker = workers.get(phone_id)
+                    if worker is None or not worker.is_alive():
+                        log.warning("Поток телефона %s не работает — перезапускаю", phone_id)
+                        start_worker(phone_id)
+
+                # 3. Если очередь пуста — выключаем телефоны и ждём.
+                if time.time() < cooldown_until:
+                    db.session.remove()
+                    time.sleep(POLL_SECONDS)
+                    continue
+
+                pending = (
                     Account.query.filter_by(auto_send=True)
                     .order_by(Account.id.asc())
-                    .first()
+                    .all()
                 )
-                if account is None:
+                available = [acc for acc in pending if acc.id not in in_flight]
+                if not pending and not in_flight:
                     for phone_id in list(awake):
                         power_off_phone(phone_id, log=log.info)
                     awake.clear()
@@ -84,69 +213,15 @@ def run():
                     time.sleep(POLL_SECONDS)
                     continue
 
-                account_id, email = account.id, account.email
-                phone_id = phone_ids[phone_index % len(phone_ids)]
-                phone_index += 1
-                log.info("Автоотправка: беру аккаунт #%s %s, телефон %s", account_id, email, phone_id)
-                # Перед включением телефона добираем пул прокси (AnyIP
-                # residential DE по умолчанию), если свободных стало мало.
-                try:
-                    owner_id = account.created_by or 1
-                    free_count = Proxy.query.filter_by(
-                        owner_id=owner_id, purpose="reg", status="free"
-                    ).count()
-                    min_free = int(app.config.get("GHOSTX_MIN_FREE", 5) or 5)
-                    provider = (app.config.get("REGISTER_PROXY_PROVIDER") or "anyip").lower()
-                    provider_ready = (
-                        bool((app.config.get("ANYIP_USER") or "").strip())
-                        if provider in ("anyip", "residential", "res")
-                        else bool((app.config.get("GHOSTX_API_KEY") or "").strip())
-                    )
-                    if free_count < min_free and provider_ready:
-                        batch = (
-                            int(app.config.get("ANYIP_REFILL_BATCH", 100) or 100)
-                            if provider in ("anyip", "residential", "res")
-                            else int(app.config.get("GHOSTX_REFILL_BATCH", 20) or 20)
-                        )
-                        log.info(
-                            "Пул регистрации: свободных %s < %s — генерирую %s (%s шт.)",
-                            free_count, min_free, provider, batch,
-                        )
-                        refill = refill_pool(
-                            owner_id, quantity=batch, log=log.info,
-                        )
-                        log.info("%s: добавлено уникальных %s", provider, refill.get("added"))
-                except Exception as error:  # noqa: BLE001
-                    log.warning("Пул регистрации: не удалось пополнить: %s", error)
-                try:
-                    # register_existing_account сам включит телефон, только
-                    # если в пуле регистрации есть свободная прокси.
-                    result = register_existing_account(
-                        account_id, phone_id=phone_id, log=log.info, purpose="reg",
-                        mail_timeout=int(app.config.get("KA_AUTO_MAIL_TIMEOUT", 90)),
-                    )
-                    awake.add(phone_id)
-                    status = (result or {}).get("status")
-                    log.info("Автоотправка #%s %s: %s", account_id, email, status)
-                    if status != "created":
-                        _mark_failed(
-                            account_id,
-                            (result or {}).get("error") or f"статус: {status}",
-                        )
-                except NoProxyError as error:
-                    # Пул регистрации пуст (или все прокси отбракованы) —
-                    # не снимаем аккаунт с очереди, ждём новые прокси.
-                    log.info("Автоотправка #%s ждёт прокси в пуле регистрации: %s", account_id, error)
-                    power_off_phone(phone_id, log=log.info)
-                    awake.discard(phone_id)
-                    db.session.rollback()
-                    db.session.remove()
-                    time.sleep(NO_PROXY_SLEEP)
-                    continue
-                except Exception as error:  # noqa: BLE001
-                    awake.add(phone_id)
-                    log.exception("Автоотправка #%s не удалась: %s", account_id, error)
-                    _mark_failed(account_id, str(error))
+                # 4. Раздаём свободным телефонам по одному аккаунту.
+                free_phones = [pid for pid in phone_ids if pid not in in_flight.values()]
+                for phone_id, account in zip(free_phones, available):
+                    # Один раз на пачку: при необходимости добираем прокси.
+                    _refill_if_needed(app, account.created_by or 1)
+                    in_flight[account.id] = phone_id
+                    log.info("Автоотправка: беру аккаунт #%s %s, телефон %s",
+                             account.id, account.email, phone_id)
+                    tasks.put(account.id)
                 db.session.remove()
                 time.sleep(2)
             except Exception:  # noqa: BLE001
