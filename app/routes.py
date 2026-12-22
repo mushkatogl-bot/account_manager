@@ -869,6 +869,21 @@ def account_add_bulk():
     # В этом режиме дата регистрации и пароль не обязательны: дата ставится
     # при фактической регистрации, пароль генерируется для каждого аккаунта.
     auto_send = request.form.get("auto_send") == "on" and current_user.role == "admin"
+    # Кому будут принадлежать аккаунты: по умолчанию — себе. Админ может
+    # сразу добавить пачку другому пользователю (например, tkach), и тогда
+    # ссылки через облачный телефон запишутся в его аккаунты.
+    target_owner = current_user
+    owner_raw = (request.form.get("owner_id") or "").strip()
+    if current_user.role == "admin" and owner_raw:
+        try:
+            owner_id = int(owner_raw)
+        except ValueError:
+            owner_id = current_user.id
+        owner = db.session.get(User, owner_id)
+        if owner is None:
+            flash("Пользователь-владелец не найден", "danger")
+            return redirect(url_for("routes.index", tab=current_tab))
+        target_owner = owner
 
     if not accounts_text.strip():
         flash("Вставьте список почт с паролями!", "danger")
@@ -945,7 +960,7 @@ def account_add_bulk():
             cost_amount=cost_amount,
             email_charge=AccountEmailCharge(amount=0.50),
             buyer_note=buyer_note,
-            created_by=current_user.id,
+            created_by=target_owner.id,
         )
         a.is_on_pc = is_on_pc
         a.auto_send = auto_send
@@ -990,12 +1005,18 @@ def account_add_bulk():
                 f"Добавлено {len(created)}: "
                 + ", ".join(a.email for a in created[:25])
                 + ("…" if len(created) > 25 else "")
+                + (
+                    f"; владелец {target_owner.username}"
+                    if target_owner.id != current_user.id else ""
+                )
                 + ("; ☁️ автоотправка через облачный телефон" if auto_send else "")
             ),
         ))
     db.session.commit()
 
     message = f"Добавлено аккаунтов: {len(created)}"
+    if target_owner.id != current_user.id:
+        message += f" (владелец: {target_owner.username})"
     if skipped:
         message += f", пропущено (уже есть): {len(skipped)}"
     if errors:

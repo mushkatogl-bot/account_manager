@@ -74,25 +74,49 @@ def test_bulk_auto_send_only_admin():
         assert all(a.account_password == "" for a in rows)
         print("OK: админ — галка «через облачный телефон» ставит в очередь без даты и пароля (Anmelden)")
 
+    # Админ может сразу добавить пачку другому владельцу (tkach) — аккаунты
+    # создаются у него и ссылки уходят через облачный телефон.
+    with app.app_context():
+        OWNER_ID = _user("bulk_tkach", "user")
+    resp = client.post("/account/add-bulk", data={
+        "accounts_text": "auto.tkach1@gmx.de:mailpass4\nauto.tkach2@gmx.de:mailpass5\n",
+        "status": "online", "current_tab": "pending", "auto_send": "on",
+        "owner_id": str(OWNER_ID),
+    })
+    assert resp.status_code == 302
+    with app.app_context():
+        rows = Account.query.filter(
+            Account.email.in_(["auto.tkach1@gmx.de", "auto.tkach2@gmx.de"])
+        ).all()
+        assert len(rows) == 2 and all(a.auto_send for a in rows)
+        assert all(a.created_by == OWNER_ID for a in rows), [a.created_by for a in rows]
+        assert all(a.status == "Anmelden" for a in rows)
+        print("OK: админ выбирает владельца пачки — аккаунты создаются у tkach и идут в очередь")
+        tkach_id = OWNER_ID
+
     client2 = app.test_client()
     _login(client2, USER_ID)
     resp = client2.post("/account/add-bulk", data={
         "reg_date": "2026-12-21", "account_password": "SharedPass1!",
         "accounts_text": "auto.user@gmx.de:mailpass3\n",
         "status": "online", "current_tab": "pending", "auto_send": "on",
+        "owner_id": str(tkach_id),
     })
     assert resp.status_code == 302
     with app.app_context():
         acc = Account.query.filter_by(email="auto.user@gmx.de").one()
         assert acc.auto_send is False
-        print("OK: обычному пользователю галка недоступна (auto_send не ставится)")
+        assert acc.created_by == USER_ID, "обычный пользователь не может назначить другого владельца"
+        print("OK: обычному пользователю галка недоступна, чужого владельца он не назначит (auto_send не ставится)")
 
-    # В модалке массового добавления галка есть у админа и скрыта у пользователя
+    # В модалке массового добавления галка и выбор владельца есть у админа и скрыты у пользователя
     html_admin = client.get("/?tab=pending").data.decode("utf-8", "replace")
     html_user = client2.get("/?tab=pending").data.decode("utf-8", "replace")
     assert 'name="auto_send"' in html_admin
     assert 'name="auto_send"' not in html_user
-    print("OK: чекбокс auto_send в модалке виден только админу")
+    assert 'name="owner_id"' in html_admin and "bulk_tkach" in html_admin
+    assert 'name="owner_id"' not in html_user
+    print("OK: чекбокс auto_send и выбор владельца в модалке видны только админу")
 
 
 def test_registration_proxy_pool_isolated():

@@ -657,6 +657,21 @@
             </div>
 
             {% if current_user.role == 'admin' %}
+            <div class="col-md-6">
+              <label class="form-label" for="bulk_owner_id">{{ account_icon('user') }} Чьи аккаунты (владелец)</label>
+              <select name="owner_id" id="bulk_owner_id" class="form-select">
+                <option value="{{ current_user.id }}" selected>{{ current_user.username }} — я</option>
+                {% for u in users_for_filter %}
+                  {% if u.id != current_user.id %}
+                  <option value="{{ u.id }}">{{ u.username }}</option>
+                  {% endif %}
+                {% endfor %}
+              </select>
+              <div class="form-text">
+                Аккаунты создадутся у выбранного пользователя (например, tkach) и появятся на его странице.
+                При отправке через облачный телефон прокси берутся из его пула или общего пула админа.
+              </div>
+            </div>
             <div class="col-12">
               <div class="form-check am-cloud-phone-check">
                 <input class="form-check-input" type="checkbox" name="auto_send" id="bulk_auto_send">
@@ -666,10 +681,10 @@
                 </label>
               </div>
               <div class="form-text">
-                Аккаунты создадутся как обычно, а фоновый воркер сам зарегистрирует почты в приложении Kleinanzeigen
-                на облачном телефоне DuoPlus. Прокси берутся из отдельного
+                Аккаунты создадутся у выбранного владельца, а фоновый воркер сам зарегистрирует почты в приложении Kleinanzeigen
+                на облачном телефоне DuoPlus. Прокси берутся из пула регистрации владельца, общего
                 <a href="{{ url_for('adspower_views.proxy_pool_registration') }}" target="_blank">пула «Для регистрации»</a>
-                (сейчас свободно: <strong>{{ reg_free_count or 0 }}</strong>). Дата и время регистрации, ник и пароль KA
+                или обычного пула (сейчас свободно в общем пуле: <strong>{{ reg_free_count or 0 }}</strong>). Дата и время регистрации, ник и пароль KA
                 проставятся автоматически при приходе письма; письма и ссылки сохранятся в аккаунте.
               </div>
             </div>
