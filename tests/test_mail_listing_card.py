@@ -91,10 +91,36 @@ def test_card_falls_back_when_parse_fails():
     print("OK: если страница не разобралась — сработает старая текстовая карточка")
 
 
+def test_listing_goes_to_channel_not_support():
+    """Рабочий (не проданный) аккаунт: объявление всё равно идёт в канал."""
+    with app.app_context():
+        message = db.session.get(MailMessage, MESSAGE_ID)
+        message.is_notified = False
+        db.session.commit()
+        sent = []
+
+        def fake_send(text, chat=None):
+            sent.append((chat, text))
+            return True
+
+        with mock.patch.object(shopbot.mailbot, "configured", return_value=True), \
+                mock.patch.object(shopbot.mailbot, "send", side_effect=fake_send), \
+                mock.patch.object(shopbot, "_post_listing_card", return_value=True) as card, \
+                mock.patch.object(shopbot.mailpoll, "pending_notifications",
+                                  return_value=[message]):
+            shopbot.notify_mail()
+
+    assert card.called, "карточка объявления не опубликована"
+    assert card.call_args.args[2] == "-1003739073630", card.call_args.args
+    assert not any("Ответ ТП" in text for _chat, text in sent), sent
+    print("OK: объявление рабочего аккаунта уходит в канал, а не в «Ответ ТП»")
+
+
 if __name__ == "__main__":
     try:
         test_card_uses_email_and_parser()
         test_card_falls_back_when_parse_fails()
+        test_listing_goes_to_channel_not_support()
         print("Все тесты карточки из почты прошли")
     finally:
         with app.app_context():
