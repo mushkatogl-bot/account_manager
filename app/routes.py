@@ -30,6 +30,19 @@ def account_status_options():
     return ACCOUNT_STATUSES
 
 
+# Кому, кроме админа, показывать первую и вторую ссылки регистрации в
+# карточке аккаунта и подсвечивать вторую ссылку в списке.
+REGISTRATION_LINK_VIEWERS = {"tkach", "max"}
+
+
+def _can_view_registration_links(user):
+    """Доступ к блокам ссылок регистрации: админу всегда, tkach и MAX — тоже."""
+    if (getattr(user, "role", "") or "").lower() == "admin":
+        return True
+    username = (getattr(user, "username", "") or "").strip().lower()
+    return username in REGISTRATION_LINK_VIEWERS
+
+
 @bp.app_template_global()
 def shop_block_reason(account):
     missing = []
@@ -364,6 +377,7 @@ def index():
 
     # --- Права ---
     is_admin = (current_user.role == "admin")
+    can_view_registration_links = _can_view_registration_links(current_user)
     can_view_others = is_admin or current_user.can_view_others
     can_edit_others = is_admin or current_user.can_edit_others
 
@@ -476,15 +490,15 @@ def index():
         query = query.options(selectinload(Account.shop_orders), selectinload(Account.email_charge))
     all_accounts = query.all()
 
-    # --- Вторая ссылка регистрации (письмо-напоминание) — только админу ---
+    # --- Вторая ссылка регистрации (письмо-напоминание) ---
     # Подсвечиваем аккаунт, если вторая ссылка пришла и 48 часов с момента
-    # прихода письма ещё не истекли.
+    # прихода письма ещё не истекли. Видят админ, tkach и MAX.
     for account in all_accounts:
         account.second_link_active = False
         account.second_link_left_seconds = 0
         account.second_link_at = None
         account.second_link_url = ""
-    if is_admin and all_accounts:
+    if can_view_registration_links and all_accounts:
         now_utc = datetime.utcnow()
         ids = [account.id for account in all_accounts]
         reminder_rows = (
@@ -578,6 +592,7 @@ def index():
         users_for_filter=users_for_filter,
         can_view_others=can_view_others,
         can_edit_others=can_edit_others,
+        can_view_links=can_view_registration_links,
         work=work, working=working, pending=pending, sold=sold, invalid=invalid,
         work_count=len(work), working_count=len(working), pending_count=len(pending),
         sold_count=len(sold), invalid_count=len(invalid), shop=shop, shop_count=len(shop),
@@ -1243,7 +1258,7 @@ def account_json(acc_id):
         "creator_username": a.creator_username,
         "restricted": False,
     }
-    if current_user.role == "admin":
+    if _can_view_registration_links(current_user) and (is_admin or is_owner):
         info = second_link.reminder_info(second_link.reminder_for(a.id))
         first = second_link.first_link_for(a.id)
         first_at = (first.received_at or first.created_at) if first else None

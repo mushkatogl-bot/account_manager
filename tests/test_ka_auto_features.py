@@ -333,6 +333,76 @@ def test_first_link_shown_in_admin_modal():
     print("OK: обычному пользователю первая ссылка в карточке недоступна")
 
 
+def test_links_visible_for_tkach_and_max_only():
+    """Ссылки регистрации (обе) видны админу, tkach и MAX; остальным — нет."""
+    viewers = {}
+    with app.app_context():
+        # Имена важны для проверки доступа — создаём пользователей с точными именами
+        for username in ("tkach", "MAX", "plain_user"):
+            user = User.query.filter_by(username=username).first()
+            if user is None:
+                user = User(
+                    username=username, password_hash=generate_password_hash("pass"),
+                    role="user", ads_enabled=False, paypal_enabled=False,
+                    must_change_password=False,
+                )
+                db.session.add(user)
+                db.session.flush()
+            account = Account(
+                reg_date=datetime.utcnow().date(), email=f"links.{username.lower()}@gmx.de",
+                email_password="mp", account_password="Kx7!pQ2#vL9m", nick="nick",
+                status="online", created_by=user.id,
+            )
+            db.session.add(account)
+            db.session.flush()
+            db.session.add_all([
+                MailMessage(
+                    account_id=account.id, uid=70,
+                    sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+                    subject="Aktiviere dein Konto bei Kleinanzeigen",
+                    kind="registration", registration_stage="first",
+                    registration_link="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=fl-first",
+                    registration_links='["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=fl-first"]',
+                    received_at=datetime.utcnow() - timedelta(hours=2), is_notified=True,
+                ),
+                MailMessage(
+                    account_id=account.id, uid=71,
+                    sender="Kleinanzeigen <noreply@kleinanzeigen.de>",
+                    subject="Schließe deine Registrierung ab",
+                    kind="registration", registration_stage="reminder",
+                    registration_link="https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=fl-second",
+                    registration_links='["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=fl-second"]',
+                    received_at=datetime.utcnow() - timedelta(hours=1), is_notified=True,
+                ),
+            ])
+            viewers[username] = (user.id, account.id)
+        db.session.commit()
+
+    for username in ("tkach", "MAX"):
+        uid, account_id = viewers[username]
+        client = app.test_client()
+        _login(client, uid)
+        html = client.get("/?tab=pending").data.decode("utf-8", "replace")
+        assert 'id="e_first_link"' in html and 'id="e_second_link"' in html
+        assert "data-second-link-seconds=" in html and "⏰ 2-я ссылка" in html
+        data = client.get(f"/account/{account_id}/json").get_json()
+        assert data["first_link"].endswith("uuid=fl-first"), data.get("first_link")
+        assert data["first_link_at"], data.get("first_link_at")
+        assert data["second_link"].endswith("uuid=fl-second"), data.get("second_link")
+        assert data["second_link_active"] is True
+        print(f"OK: {username} видит обе ссылки и подсветку второй ссылки")
+
+    uid, account_id = viewers["plain_user"]
+    client = app.test_client()
+    _login(client, uid)
+    html = client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert 'id="e_first_link"' not in html and 'id="e_second_link"' not in html
+    assert "data-second-link-seconds=" not in html and "⏰ 2-я ссылка" not in html
+    data = client.get(f"/account/{account_id}/json").get_json()
+    assert "first_link" not in data and "second_link" not in data
+    print("OK: остальным пользователям обе ссылки по-прежнему не видны")
+
+
 def test_register_existing_account_updates_same_row():
     with app.app_context():
         acc = Account(reg_date=datetime(2020, 1, 1).date(), email="existing.reg@gmx.de",
@@ -612,6 +682,7 @@ if __name__ == "__main__":
         test_registration_proxy_pool_isolated()
         test_second_link_admin_highlight_modal_and_delay_page()
         test_first_link_shown_in_admin_modal()
+        test_links_visible_for_tkach_and_max_only()
         test_register_existing_account_updates_same_row()
         test_admin_queues_existing_accounts_of_other_owner()
         test_registration_proxy_from_shared_pools()

@@ -199,7 +199,7 @@
                 {% for a in rows %}
                 {% set can_open = (a.created_by == current_user.id) or can_edit_others %}
                 <tr style="cursor:{% if can_open %}pointer{% else %}default{% endif %};"
-    class="account-row {% if a.needs_review %}table-warning{% endif %}{% if current_user.role == 'admin' and a.second_link_active %} am-second-link-row{% endif %}"
+    class="account-row {% if a.needs_review %}table-warning{% endif %}{% if can_view_links and a.second_link_active %} am-second-link-row{% endif %}"
     data-acc-id="{{ a.id }}"
     {% if can_open %}onclick="openAccount({{ a.id }})"{% endif %}>
                     <td class="am-bulk-cell" onclick="event.stopPropagation()">
@@ -222,7 +222,7 @@
                             {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
                             {% if a.auto_link %}<span class="am-auto-link" title="Ссылка создана автоматически{% if a.reg_plz %} · PLZ {{ a.reg_plz }}{% endif %}">🤖</span>{% endif %}
-                            {% if current_user.role == 'admin' and a.second_link_active %}
+                            {% if can_view_links and a.second_link_active %}
                             <span class="am-second-link-badge" data-second-link-seconds="{{ a.second_link_left_seconds }}" title="Пришла вторая ссылка на регистрацию {{ a.second_link_at.strftime('%d.%m.%Y %H:%M') }} UTC — осталось 48 ч на создание аккаунта">⏰ 2-я ссылка · осталось <span data-second-link-left>{{ a.second_link_left_seconds|review_time }}</span></span>
                             {% endif %}
                             {% if current_user.role == 'admin' and a.auto_send %}<span class="am-auto-send-badge" title="Ждёт автоотправки ссылки через облачный телефон">☁️ ждёт</span>{% endif %}
@@ -802,8 +802,8 @@
                         placeholder="Виден в карточке аккаунта в боте"></textarea>
             </div>
 
-            {% if current_user.role == 'admin' %}
-            <!-- ПЕРВАЯ И ВТОРАЯ ССЫЛКИ РЕГИСТРАЦИИ (видны только админу) -->
+            {% if can_view_links %}
+            <!-- ПЕРВАЯ И ВТОРАЯ ССЫЛКИ РЕГИСТРАЦИИ (видны админу, tkach и MAX) -->
             <div class="col-12" id="e_second_link_block">
               <hr>
               <label class="form-label" for="e_first_link">📩 Первая ссылка на регистрацию
