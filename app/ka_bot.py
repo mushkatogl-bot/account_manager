@@ -15,6 +15,7 @@ import time
 import requests
 
 from app import ka_parser
+from app import vinted_parser
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +61,15 @@ def esc(value):
     return html.escape(str(value or ""), quote=False)
 
 
+def _cfg(key, default=""):
+    """Настройка из current_app, а вне app context (тесты) — default."""
+    try:
+        from flask import current_app
+        return current_app.config.get(key) or default
+    except Exception:  # noqa: BLE001
+        return default
+
+
 def build_caption(data):
     """Название, цена, дата и ID продавца в HTML (с эмодзи)."""
     parts = []
@@ -80,6 +90,18 @@ def build_caption(data):
     source_email = (data.get("source_email") or "").strip()
     if source_email:
         parts.append(f"📧 <code>{esc(source_email)}</code>")
+    details = []
+    brand = (data.get("brand") or "").strip()
+    size = (data.get("size") or "").strip()
+    condition = (data.get("condition") or "").strip()
+    if brand:
+        details.append(f"Marke: {esc(brand)}")
+    if size:
+        details.append(f"Größe: {esc(size)}")
+    if condition:
+        details.append(f"Zustand: {esc(condition)}")
+    if details:
+        parts.append("🏷️ " + " · ".join(details))
     return "\n\n".join(parts)
 
 
@@ -117,21 +139,54 @@ def _plain_len(html_text):
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
 
+def _webp_to_jpeg(content):
+    """Vinted отдаёт webp. Telegram надёжнее принимает jpeg — конвертируем."""
+    if not content or content[:4] != b"RIFF" or content[8:12] != b"WEBP":
+        return content
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(content)) as image:
+            converted = image.convert("RGB")
+            output = BytesIO()
+            converted.save(output, "JPEG", quality=90)
+            return output.getvalue()
+    except Exception:  # noqa: BLE001 — лучше попробовать как есть
+        return content
+
+
 def download_image(url, timeout=25):
     """Скачивает фото объявления к себе (Telegram сам картинки не берёт)."""
-    try:
-        response = requests.get(url, headers=ka_parser.HEADERS, timeout=timeout)
-    except requests.RequestException as error:
-        log.warning("фото не скачалось %s: %s", (url or "")[:120], error)
-        return None
+    headers = dict(ka_parser.HEADERS)
+    if "vinted" in (url or ""):
+        headers = dict(vinted_parser.HEADERS)
+    if vinted_parser._cffi is not None and "vinted" in (url or ""):
+        try:
+            response = vinted_parser._cffi.get(
+                url, impersonate=vinted_parser.IMPERSONATE, headers=headers,
+                timeout=timeout,
+            )
+        except Exception:  # noqa: BLE001 — пробуем обычный запрос
+            response = None
+    else:
+        response = None
+    if response is None:
+        try:
+            response = requests.get(url, headers=headers, timeout=timeout)
+        except requests.RequestException as error:
+            log.warning("фото не скачалось %s: %s", (url or "")[:120], error)
+            return None
     if response.status_code != 200 or not response.content:
         log.warning("фото %s: HTTP %s", (url or "")[:120], response.status_code)
         return None
-    if len(response.content) > MAX_PHOTO_BYTES:
+    content = _webp_to_jpeg(response.content)
+    if len(content) > MAX_PHOTO_BYTES:
         log.warning("фото %s слишком большое: %s байт",
-                    (url or "")[:120], len(response.content))
+                    (url or "")[:120], len(content))
         return None
-    return response.content
+    return content
 
 
 def _send_text(call, channel_id, text, disable_preview=True):
@@ -216,7 +271,7 @@ def _channel_list(channel_id):
 
 
 def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=None,
-                  extra_channels_provider=None, admin_id=None):
+                  extra_channels_provider=None, admin_id=None, vinted_channel_id=None):
     """Обрабатывает одно обновление. Возвращает распарсенное объявление или None."""
     message = (update or {}).get("message")
     if not message:
@@ -256,36 +311,53 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
 
     if text.strip().startswith("/start") or text.strip().startswith("/help"):
         reply(
-            "Пришли ссылку на объявление Kleinanzeigen — соберу название, цену, "
-            "описание и все фото и опубликую в канал."
+            "Пришли ссылку на объявление Kleinanzeigen или Vinted — соберу "
+            "название, цену, описание и все фото и опубликую в канал."
         )
         return None
 
     link = ka_parser.extract_link(text)
-    if not link:
+    vinted_link = None if link else vinted_parser.extract_link(text)
+    if not link and not vinted_link:
         if text.strip().startswith("/") or (message.get("chat") or {}).get("type") == "private":
-            reply("Пришли ссылку на объявление Kleinanzeigen.")
+            reply("Пришли ссылку на объявление Kleinanzeigen или Vinted.")
         return None
 
-    reply("Разбираю объявление…")
-    try:
-        data = ka_parser.parse_url(link)
-    except ka_parser.KaParseError as error:
-        reply(f"Не получилось: {esc(str(error))}")
-        return None
-
-    base_channels = _channel_list(channel_id)
-    extras = []
-    if extra_channels_provider:
+    if vinted_link:
+        # Vinted публикуем ТОЛЬКО в свой канал: базовые и личные каналы
+        # Kleinanzeigen не трогаем.
+        target = (vinted_channel_id or "").strip() or str(
+            _cfg("VINTED_CHANNEL_ID") or ""
+        ).strip()
+        if not target:
+            reply("Канал для Vinted не настроен (VINTED_CHANNEL_ID).")
+            return None
+        reply("Разбираю объявление Vinted…")
         try:
-            extras = [str(item).strip() for item in
-                      (extra_channels_provider(user_id) or []) if str(item).strip()]
-        except Exception:  # noqa: BLE001
-            log.exception("не удалось получить личные каналы")
-    channels = list(base_channels)
-    for extra in extras:
-        if extra not in channels:
-            channels.append(extra)
+            data = vinted_parser.parse_url(vinted_link)
+        except vinted_parser.VintedParseError as error:
+            reply(f"Не получилось: {esc(str(error))}")
+            return None
+        channels, extras = [target], []
+    else:
+        reply("Разбираю объявление…")
+        try:
+            data = ka_parser.parse_url(link)
+        except ka_parser.KaParseError as error:
+            reply(f"Не получилось: {esc(str(error))}")
+            return None
+
+        channels = _channel_list(channel_id)
+        extras = []
+        if extra_channels_provider:
+            try:
+                extras = [str(item).strip() for item in
+                          (extra_channels_provider(user_id) or []) if str(item).strip()]
+            except Exception:  # noqa: BLE001
+                log.exception("не удалось получить личные каналы")
+        for extra in extras:
+            if extra not in channels:
+                channels.append(extra)
 
     posted = []
     for channel in channels:
@@ -297,11 +369,14 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         return data
 
     # Не владельцу показываем ссылку только на его личный канал: основной
-    # канал для него «невидим».
+    # канал для него «невидим». Vinted-канал видит только админ.
     show_all = admin_id is None or user_id == admin_id
-    visible = posted if show_all else [
-        (channel, msg_id) for channel, msg_id in posted if channel in extras
-    ]
+    if vinted_link:
+        visible = posted if show_all else []
+    else:
+        visible = posted if show_all else [
+            (channel, msg_id) for channel, msg_id in posted if channel in extras
+        ]
 
     photos = len(data.get("images") or [])
     msg = f"✅ Опубликовано: <b>{esc(data.get('title') or '')}</b>"
@@ -411,6 +486,16 @@ def run():
         else:
             log.warning("Канал %s недоступен: добавь бота админом", channel)
 
+    vinted_channel = (current_app.config.get("VINTED_CHANNEL_ID") or "").strip()
+    if vinted_channel:
+        chat = call("getChat", {"chat_id": vinted_channel})
+        if chat:
+            log.info("Канал Vinted: %s (%s)", chat.get("title"), vinted_channel)
+        else:
+            log.warning("Канал Vinted %s недоступен: добавь бота админом", vinted_channel)
+    else:
+        log.warning("VINTED_CHANNEL_ID не задан — ссылки Vinted публиковать некуда")
+
     offset = 0
     while True:
         updates = call("getUpdates", {
@@ -429,6 +514,7 @@ def run():
                     on_channel_forward=_remember_channel,
                     extra_channels_provider=_extra_channels,
                     admin_id=admin_id,
+                    vinted_channel_id=vinted_channel,
                 )
             except Exception:  # noqa: BLE001 — одно сообщение не должно ронять бота
                 log.exception("Ошибка обработки сообщения")

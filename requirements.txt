@@ -17,3 +17,4 @@ openpyxl
 requests>=2.32,<3
 Pillow>=12.2,<13
 PySocks>=1.7
+curl-cffi>=0.7

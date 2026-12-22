@@ -107,6 +107,10 @@ class Config:
     # --- Бот @KL_toVaro4ka_bot: ссылка Kleinanzeigen -> пост в канал ---
     KA_BOT_TOKEN = os.environ.get("KA_BOT_TOKEN", "").strip()
     KA_CHANNEL_ID = os.environ.get("KA_CHANNEL_ID", "").strip()
+    # Отдельный канал для ссылок Vinted (бот @KL_toVaro4ka_bot админ в нём).
+    VINTED_CHANNEL_ID = os.environ.get("VINTED_CHANNEL_ID", "-1004437766990").strip()
+    # Резидентная прокси для запросов к Vinted (пусто — напрямую с сервера).
+    VINTED_PROXY = os.environ.get("VINTED_PROXY", "").strip()
     # Кому можно присылать ссылки (id через запятую). Пусто — TELEGRAM_OWNER_ID.
     KA_BOT_ALLOWED_IDS = os.environ.get("KA_BOT_ALLOWED_IDS", "").strip()
 
