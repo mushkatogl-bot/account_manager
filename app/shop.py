@@ -273,7 +273,19 @@ def handle_event(event):
     Возвращает ('paid'|'ignored'|'duplicate', order|None).
     """
     event_id = str(event.get("id", ""))
-    if not event_id or event.get("type") != "invoice":
+    if not event_id:
+        return "ignored", None
+    if event.get("type") == "personal_cheque":
+        if db.session.get(ShopWebhookEvent, event_id) is not None:
+            return "duplicate", None
+        db.session.add(ShopWebhookEvent(event_id=event_id))
+        from app import referrals
+        result = referrals.handle_cheque_event(event.get("data") or {})
+        # Для неизвестного чека handle_cheque_event не коммитит — фиксируем
+        # событие идемпотентности, чтобы повтор не обрабатывался заново.
+        db.session.commit()
+        return result, None
+    if event.get("type") != "invoice":
         return "ignored", None
 
     if db.session.get(ShopWebhookEvent, event_id) is not None:
@@ -426,6 +438,15 @@ def _mark_paid(order):
         # и блокировки. Ставим на любую оплату, даже если аккаунт уже был
         # помечен проданным вручную.
         schedule_mail_wipe(account, when=order.paid_at)
+
+    # Реферальные 5% начисляются в холд на 48 часов; сбой начисления не
+    # должен мешать оплате и выдаче аккаунта.
+    try:
+        from app import referrals
+        with db.session.begin_nested():
+            referrals.accrue_for_order(order)
+    except Exception:  # noqa: BLE001
+        current_app.logger.exception("referral accrual failed for order %s", order.id)
 
 
 def file_for_order(order):

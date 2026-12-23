@@ -58,6 +58,8 @@ def fake_post(url, timeout=None, json=None, data=None, files=None, **kw):
     method = url.rsplit("/", 1)[-1]
     REQ.append({"method": method, "json": json, "data": data})
     SEQ[0] += 1
+    if method == "getChatMember":
+        return _resp({"ok": True, "result": {"status": "member"}})
     if method == "getFile":
         return _resp({"ok": True, "result": {"file_path": f"photos/{SEQ[0]}.jpg"}})
     return _resp({"ok": True, "result": {"message_id": SEQ[0], "photo": [{"file_id": "f", "file_size": 10}]}})

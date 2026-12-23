@@ -54,6 +54,8 @@ def fake_post(url, timeout=None, json=None, data=None, files=None, **kw):
 
     if method == "getUpdates":
         return FakeResponse({"ok": True, "result": []})
+    if method == "getChatMember":
+        return FakeResponse({"ok": True, "result": {"status": "member"}})
 
     MSG_SEQ[0] += 1
     result = {"message_id": MSG_SEQ[0], "chat": {"id": 777}}
@@ -424,5 +426,57 @@ with app.app_context():
         assert "$45" in caption_of(edit), caption_of(edit)
         assert edit["files"], "перерисованная карточка идёт свежими байтами, не старым file_id"
         print("OK: смена цены ломает кэш по сигнатуре и карточка перерисовывается")
+
+def test_subscription_gate():
+    chat_id = 88001
+    start = {"message": {"chat": {"id": chat_id, "type": "private"},
+                         "from": {"id": chat_id}, "text": "/start"}}
+    check = {"callback_query": query("check_subscription", chat_id=chat_id)}
+    buy = {"callback_query": query(f"buy:{rec_id}", chat_id=chat_id)}
+    state = {"ok": True, "result": {"status": "left"}}
+
+    def telegram(url, **kwargs):
+        if url.endswith("/getChatMember"):
+            assert kwargs["json"]["chat_id"] == "@store_channel"
+            assert kwargs["json"]["user_id"] in (chat_id, 5)
+            return FakeResponse(state)
+        return fake_post(url, **kwargs)
+
+    with app.app_context(), mock.patch.dict(app.config, {
+        "TELEGRAM_CHANNEL_URL": "https://t.me/store_channel",
+        "TELEGRAM_SUBSCRIPTION_CHANNEL_ID": "",
+    }), mock.patch.object(shopbot.requests, "post", telegram), \
+            mock.patch.object(shopbot, "create_order") as create_order:
+        REQ.clear()
+        shopbot.handle_update(start)
+        prompt = last("sendMessage")
+        assert prompt and "подпишись" in prompt["json"]["text"].lower(), prompt
+        buttons = markup_of(prompt)["inline_keyboard"]
+        assert buttons[0][0]["url"] == "https://t.me/store_channel"
+        assert buttons[1][0]["callback_data"] == "check_subscription"
+        assert chat_id not in shopbot.KEYBOARD_SENT
+
+        shopbot.handle_update(buy)
+        create_order.assert_not_called()
+        shopbot.handle_update(check)
+        assert "не найдена" in last("answerCallbackQuery")["json"]["text"]
+
+        state.update(ok=False, description="Forbidden")
+        shopbot.handle_update(check)
+        assert "недоступна" in last("answerCallbackQuery")["json"]["text"]
+
+        state.update(ok=True, result={"status": "member"})
+        shopbot.handle_update(check)
+        assert "подтверждена" in last("answerCallbackQuery")["json"]["text"]
+        assert markup_of(last("editMessageMedia"))["inline_keyboard"][0][0]["callback_data"] == "catalog"
+        assert chat_id in shopbot.KEYBOARD_SENT
+
+        state.update(result={"status": "left"})
+        shopbot.handle_update(buy)
+        create_order.assert_not_called()
+
+
+if __name__ == "__main__":
+    test_subscription_gate()
 
 print("\nPASS: экран меняется на месте, wire-формат корректен, фолбэки работают")

@@ -22,12 +22,27 @@ class Config:
         "XROCKET_BASE_URL", "https://pay.api.xrocket.exchange"
     )
     XROCKET_ASSET = os.environ.get("XROCKET_ASSET", "USDT")
+    # --- Реферальная программа витрины ---
+    REFERRAL_RATE = float(os.environ.get("REFERRAL_RATE", "0.05"))
+    REFERRAL_HOLD_HOURS = int(os.environ.get("REFERRAL_HOLD_HOURS", "48"))
+    REFERRAL_ATTRIBUTION_DAYS = int(os.environ.get("REFERRAL_ATTRIBUTION_DAYS", "90"))
+    REFERRAL_MIN_WITHDRAWAL = float(os.environ.get("REFERRAL_MIN_WITHDRAWAL", "10"))
+    # Автовывод персональным чеком xRocket. По умолчанию ВЫКЛ: включаем
+    # только после проверки режима приложения и тестового выпуска/погашения.
+    REFERRAL_AUTO_PAYOUTS = os.environ.get("REFERRAL_AUTO_PAYOUTS", "0") in (
+        "1", "true", "True", "yes", "on"
+    )
+    # Автопроверка выпущенных чеков и ручных заявок в воркере (секунды).
+    REFERRAL_RECONCILE_SECONDS = int(os.environ.get("REFERRAL_RECONCILE_SECONDS", "60"))
+    # Имя бота для реферальной ссылки; пусто — узнаём через getMe.
+    TELEGRAM_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
     SHOP_RESERVE_MINUTES = int(os.environ.get("SHOP_RESERVE_MINUTES", "15"))
     # Telegram id владельца витрины: только он может привязывать кастомные
     # эмодзи командой /emoji (их id приходят в его же сообщениях).
     TELEGRAM_OWNER_ID = os.environ.get("TELEGRAM_OWNER_ID", "")
     # Публичный канал магазина: ссылка на кнопку «Канал» в боте.
     TELEGRAM_CHANNEL_URL = os.environ.get("TELEGRAM_CHANNEL_URL", "https://t.me/KASelfregs_TOP_Only")
+    TELEGRAM_SUBSCRIPTION_CHANNEL_ID = os.environ.get("TELEGRAM_SUBSCRIPTION_CHANNEL_ID", "").strip()
     # Публичный базовый URL сайта — для callback и deep-link'ов бота.
     PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "")
 

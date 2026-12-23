@@ -36,6 +36,8 @@ def fake_post(url, timeout=None, json=None, data=None, files=None, **kw):
     REQ.append({"method": method, "json": json, "data": data, "files": files})
     if method == "getUpdates":
         return _resp({"ok": True, "result": []})
+    if method == "getChatMember":
+        return _resp({"ok": True, "result": {"status": "member"}})
     SEQ[0] += 1
     result = {"message_id": SEQ[0], "chat": {"id": int(OWNER)}}
     if method in ("sendPhoto", "editMessageMedia"):

@@ -133,6 +133,91 @@ def cancel_invoice(*, client_invoice_id, owner_id=None):
     return True
 
 
+def create_personal_cheque(*, client_cheque_id, amount, asset, target_tg_user_id,
+                           description=None):
+    """POST /api/v1/personal-cheques — персональный чек на Telegram ID.
+
+    Сумма резервируется на балансе приложения (общий кошелёк владельца).
+    Повтор с тем же clientChequeId даёт client_id_already_taken — тогда
+    сначала проверяем чек через get_personal_cheque, а не создаём второй.
+    """
+    payload = {
+        "clientChequeId": client_cheque_id,
+        "asset": asset,
+        "amount": f"{float(amount):.2f}",
+        "targetType": "telegram_user_id",
+        "target": str(target_tg_user_id),
+    }
+    if description:
+        payload["description"] = description[:1000]
+    response = requests.post(
+        f"{_base_url()}/api/v1/personal-cheques",
+        json=payload,
+        headers={"Authorization": f"Bearer {_token(None)}", "Accept": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if response.status_code // 100 != 2:
+        _raise_problem(response)
+    return _personal_cheque_result(response.json(), client_cheque_id)
+
+
+def get_personal_cheque(*, client_cheque_id=None, cheque_id=None):
+    """GET /api/v1/personal-cheque — статус чека; 404 => None (чека нет)."""
+    params = {}
+    if cheque_id:
+        params["chequeId"] = str(cheque_id)
+    if client_cheque_id:
+        params["clientChequeId"] = str(client_cheque_id)
+    if not params:
+        raise ValueError("Нужен cheque_id или client_cheque_id")
+    response = requests.get(
+        f"{_base_url()}/api/v1/personal-cheque",
+        params=params,
+        headers={"Authorization": f"Bearer {_token(None)}", "Accept": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if response.status_code == 404:
+        return None
+    if response.status_code // 100 != 2:
+        _raise_problem(response)
+    return _personal_cheque_result(response.json(), client_cheque_id or "")
+
+
+def cancel_personal_cheque(*, client_cheque_id=None, cheque_id=None):
+    """DELETE /api/v1/personal-cheques — отмена неактивированного чека."""
+    params = {}
+    if cheque_id:
+        params["chequeId"] = str(cheque_id)
+    if client_cheque_id:
+        params["clientChequeId"] = str(client_cheque_id)
+    if not params:
+        raise ValueError("Нужен cheque_id или client_cheque_id")
+    response = requests.delete(
+        f"{_base_url()}/api/v1/personal-cheques",
+        params=params,
+        headers={"Authorization": f"Bearer {_token(None)}", "Accept": "application/json"},
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if response.status_code == 404:
+        return True
+    if response.status_code // 100 != 2:
+        _raise_problem(response)
+    return True
+
+
+def _personal_cheque_result(data, client_cheque_id=""):
+    links = data.get("links") or {}
+    return PersonalChequeResult(
+        cheque_id=str(data.get("chequeId") or data.get("id") or ""),
+        client_cheque_id=str(data.get("clientChequeId") or client_cheque_id or ""),
+        asset=str(data.get("asset") or ""),
+        amount=str(data.get("amount") or ""),
+        state=str(data.get("state") or data.get("status") or ""),
+        deleted=bool(data.get("deleted")),
+        link=str(links.get("telegramBotLink") or links.get("telegramMiniAppLink") or ""),
+    )
+
+
 def webhook_secrets():
     """Все секреты вебхука: общий из окружения и личные секреты продавцов.
 
@@ -214,3 +299,22 @@ class InvoiceResult:
     @property
     def paid(self):
         return self.status == "paid"
+
+
+@dataclass(frozen=True)
+class PersonalChequeResult:
+    cheque_id: str
+    client_cheque_id: str
+    asset: str
+    amount: str
+    state: str
+    deleted: bool
+    link: str
+
+    @property
+    def completed(self):
+        return self.state == "completed" and not self.deleted
+
+    @property
+    def active(self):
+        return self.state == "active" and not self.deleted

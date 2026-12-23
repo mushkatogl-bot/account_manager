@@ -889,6 +889,101 @@ class ShopSetting(db.Model):
 
 
 # ============================================================
+# РЕФЕРАЛЬНАЯ ПРОГРАММА ВИТРИНЫ
+# ============================================================
+class ReferralProfile(db.Model):
+    """Участник реферальной программы: покупатель/реферер по Telegram id."""
+
+    __tablename__ = "referral_profiles"
+
+    tg_user_id = db.Column(db.String(32), primary_key=True)
+    code = db.Column(db.String(32), unique=True, nullable=False, index=True)
+    username = db.Column(db.String(64), nullable=True)
+    referred_by = db.Column(db.String(32), nullable=True, index=True)
+    attributed_at = db.Column(db.DateTime, nullable=True)
+    attribution_expires_at = db.Column(db.DateTime, nullable=True)
+    # Первая оплата в пределах окна атрибуции закрепляет реферера навсегда.
+    qualified_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<ReferralProfile {self.tg_user_id} code={self.code}>"
+
+
+class ReferralAccrual(db.Model):
+    """Начисление 5% рефереру за один оплаченный заказ.
+
+    Сумма — расход продавца, а не часть заказа; source хранит источник
+    комиссии (admin/tkach), чтобы долг tkach считался отдельно.
+    """
+
+    __tablename__ = "referral_accruals"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(
+        db.Integer, db.ForeignKey("shop_orders.id"), unique=True, nullable=False, index=True
+    )
+    referrer_tg_id = db.Column(db.String(32), nullable=False, index=True)
+    buyer_tg_id = db.Column(db.String(32), nullable=False, index=True)
+    order_amount = db.Column(db.Float, nullable=False)
+    rate = db.Column(db.Float, nullable=False, default=0.05)
+    amount = db.Column(db.Float, nullable=False)
+    source = db.Column(db.String(64), nullable=False, default="admin", index=True)
+    source_owner_id = db.Column(db.Integer, nullable=True)
+    status = db.Column(db.String(16), nullable=False, default="hold")
+    hold_until = db.Column(db.DateTime, nullable=False)
+    reversed_amount = db.Column(db.Float, nullable=False, default=0.0)
+    reversed_at = db.Column(db.DateTime, nullable=True)
+    reverse_reason = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    order = db.relationship(
+        "ShopOrder", backref=db.backref("referral_accrual", uselist=False)
+    )
+
+    @property
+    def net_amount(self):
+        return max(0.0, round(float(self.amount or 0) - float(self.reversed_amount or 0), 2))
+
+    @property
+    def is_reversed(self):
+        return self.status == "reversed" or self.net_amount <= 0
+
+    def __repr__(self):
+        return f"<ReferralAccrual order={self.order_id} {self.amount} {self.status}>"
+
+
+class ReferralWithdrawal(db.Model):
+    """Заявка на вывод реферального баланса (чек xRocket или ручная выплата)."""
+
+    __tablename__ = "referral_withdrawals"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_tg_id = db.Column(db.String(32), nullable=False, index=True)
+    amount = db.Column(db.Float, nullable=False)
+    asset = db.Column(db.String(16), nullable=False, default="USDT")
+    client_cheque_id = db.Column(db.String(64), unique=True, nullable=False)
+    status = db.Column(db.String(24), nullable=False, default="pending", index=True)
+    cheque_id = db.Column(db.String(64), nullable=True)
+    cheque_link = db.Column(db.String(255), nullable=True)
+    error = db.Column(db.Text, nullable=True)
+    note = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    completed_at = db.Column(db.DateTime, nullable=True)
+
+    @property
+    def reserves_balance(self):
+        """Сумма зарезервирована/выплачена и не возвращается на баланс."""
+        return self.status not in ("cancelled", "rejected")
+
+    def __repr__(self):
+        return f"<ReferralWithdrawal {self.id} {self.amount} {self.status}>"
+
+
+# ============================================================
 # ОТМЕТКА «ЛЬЁТ С РЕГИСТРАЦИИ»
 # ============================================================
 class ReliabilityBadge(db.Model):

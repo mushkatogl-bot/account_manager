@@ -23,14 +23,17 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime
+from urllib.parse import quote, urlsplit
 
 import requests
 from flask import current_app
 from sqlalchemy import select
 
 from app import db
+from app import referrals
 from app import shopemoji
 from app import mailpoll
 from app import mailbot
@@ -86,6 +89,8 @@ PENDING_SLOT = {}                             # chat_id -> слот, ждущи�
 PENDING_BG = {}                               # chat_id -> фон, ждущий картинку
 # Признак «фон» в PENDING_BG, означающий главную картинку, а не фон карточки
 BANNER_KEY = "__banner__"
+# Имя бота для реферальной ссылки: из конфига или getMe (один раз).
+BOT_USERNAME = {"value": None}
 
 
 def _api(method, **kwargs):
@@ -143,7 +148,8 @@ def menu_buttons():
         [shopemoji.button("catalog", callback_data="catalog")],
         [shopemoji.button("orders", callback_data="status"),
          shopemoji.button("rules", callback_data="other")],
-        [shopemoji.button("channel", callback_data="channel")],
+        [shopemoji.button("channel", callback_data="channel"),
+         shopemoji.button("profile", callback_data="profile")],
     ]
 
 
@@ -153,7 +159,7 @@ def reply_keyboard():
         "keyboard": [
             [shopemoji.button("catalog"), shopemoji.button("orders")],
             [shopemoji.button("rules"), shopemoji.button("channel")],
-            [shopemoji.button("home")],
+            [shopemoji.button("profile"), shopemoji.button("home")],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -213,21 +219,22 @@ def paid_buttons(order, account):
 # ЭКРАН
 # ============================================================
 
-def show_screen(chat_id, caption, buttons, *, media="banner", account=None):
+def show_screen(chat_id, caption, buttons, *, media="banner", account=None, keyboard=True):
     """Меняет экран на месте; новое сообщение — только если менять нечего."""
     caption = caption[:CAPTION_LIMIT]
     ref = _photo_ref(chat_id, media, account)
     message_id = SCREENS.get(chat_id)
 
     if message_id:
-        if ref and _edit_media(chat_id, message_id, ref, caption, buttons):
-            return
-        if not ref and _edit_caption(chat_id, message_id, caption, buttons):
+        edited = (_edit_media(chat_id, message_id, ref, caption, buttons) if ref
+                  else _edit_caption(chat_id, message_id, caption, buttons))
+        if edited:
+            if keyboard:
+                ensure_keyboard(chat_id)
             return
 
     SCREENS[chat_id] = _send_screen(chat_id, caption, buttons, ref)
-    # первый экран в чате: сразу под ним кладём постоянную клавиатуру
-    if not message_id:
+    if keyboard:
         ensure_keyboard(chat_id)
 
 
@@ -486,6 +493,39 @@ def channel_url():
     return current_app.config.get("TELEGRAM_CHANNEL_URL", "").strip()
 
 
+def _subscription_status(user_id):
+    channel = current_app.config.get("TELEGRAM_SUBSCRIPTION_CHANNEL_ID") or ""
+    if not channel:
+        try:
+            url = urlsplit(channel_url())
+        except ValueError:
+            return None
+        name = url.path.strip("/")
+        if url.hostname == "t.me" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]+", name):
+            channel = f"@{name}"
+    if not channel or not user_id:
+        return None
+    try:
+        member = _api("getChatMember", json={"chat_id": channel, "user_id": user_id})
+    except (requests.RequestException, ValueError, RuntimeError):
+        log.warning("Не удалось проверить подписку на канал витрины %s", channel)
+        return None
+    status = member.get("status")
+    return status in ("creator", "administrator", "member") or (
+        status == "restricted" and member.get("is_member") is True
+    )
+
+
+def _show_subscription_prompt(chat_id, status):
+    text = "Чтобы пользоваться ботом, подпишись на наш канал и нажми «Проверить подписку»."
+    if status is None:
+        text += "\n\nСейчас не удалось проверить подписку. Попробуй чуть позже."
+    url = channel_url()
+    buttons = [[{"text": "Подписаться на канал", "url": url}]] if url else []
+    buttons.append([{"text": "Проверить подписку", "callback_data": "check_subscription"}])
+    send(chat_id, text, buttons=buttons)
+
+
 def show_channel(chat_id):
     """Экран канала: зачем он нужен и кнопка подписки."""
     url = channel_url()
@@ -497,6 +537,291 @@ def show_channel(chat_id):
         nav_back()[-1],
     ]
     show_screen(chat_id, shopemoji.header("channel", CHANNEL_TEXT), buttons)
+
+
+# ============================================================
+# ПРОФИЛЬ И РЕФЕРАЛЬНАЯ ПРОГРАММА
+# ============================================================
+
+WITHDRAW_LABELS = {
+    referrals.WITHDRAWAL_PENDING: "в обработке",
+    referrals.WITHDRAWAL_MANUAL: "ручная выплата",
+    referrals.WITHDRAWAL_CHEQUE: "чек выпущен",
+    referrals.WITHDRAWAL_COMPLETED: "чек погашен",
+    referrals.WITHDRAWAL_MANUAL_PAID: "выплачено вручную",
+    referrals.WITHDRAWAL_REJECTED: "отклонено",
+    referrals.WITHDRAWAL_CANCELLED: "чек отменён",
+}
+
+
+def _usd(value):
+    return f"${float(value or 0):.2f}"
+
+
+def _bot_username():
+    configured = (current_app.config.get("TELEGRAM_BOT_USERNAME") or "").strip().lstrip("@")
+    if configured:
+        return configured
+    if BOT_USERNAME["value"]:
+        return BOT_USERNAME["value"]
+    try:
+        me = _api("getMe")
+    except (requests.RequestException, ValueError, RuntimeError):
+        return ""
+    username = str((me or {}).get("username") or "").strip().lstrip("@")
+    if username:
+        BOT_USERNAME["value"] = username
+    return username
+
+
+def referral_link(profile):
+    username = _bot_username()
+    if not username or profile is None:
+        return ""
+    return f"https://t.me/{username}?start=ref_{profile.code}"
+
+
+def _accrual_line(accrual, now):
+    when = accrual.created_at.strftime("%d.%m %H:%M") if accrual.created_at else ""
+    net = accrual.net_amount
+    reversed_total = float(accrual.reversed_amount or 0)
+    if accrual.status == "reversed" or net <= 0:
+        money = f"<s>+{_usd(accrual.amount)}</s> (сторно)"
+        state = "сторнировано"
+    elif reversed_total > 0:
+        money = f"+{_usd(net)} (сторно {_usd(reversed_total)})"
+        state = "сторнировано частично"
+    else:
+        money = f"+{_usd(net)}"
+        if accrual.hold_until and accrual.hold_until > now:
+            state = "в холде до " + accrual.hold_until.strftime("%d.%m %H:%M")
+        else:
+            state = "доступно"
+    return f"• {when} · заказ {_usd(accrual.order_amount)} → {money} · {state}"
+
+
+def show_profile(chat_id, user_id=None, username=None):
+    """Профиль покупателя: ссылка, приглашённые, баланс и история."""
+    user_id = user_id or chat_id
+    profile = referrals.get_or_create_profile(user_id, username)
+    bal = referrals.balance(user_id)
+    link = referral_link(profile)
+    minimum = referrals.min_withdrawal()
+
+    lines = ["👤 <b>Профиль и рефералы</b>", ""]
+    if link:
+        lines += [
+            "🔗 <b>Твоя ссылка</b> — 5% с каждой оплаченной покупки приглашённых:",
+            f"<code>{html.escape(link)}</code>",
+            "",
+        ]
+    else:
+        lines += ["🔗 Реферальная ссылка временно недоступна.", ""]
+    lines += [
+        f"👥 Приглашено: <b>{referrals.count_invited(user_id)}</b>",
+        f"⏳ В холде (48 ч): <b>{_usd(bal['hold'])}</b>",
+        f"💵 Доступно: <b>{_usd(bal['available'])}</b> · вывод от {_usd(minimum)}",
+    ]
+
+    accruals = referrals.accrual_history(user_id, limit=4)
+    lines += ["", "📜 <b>История начислений</b>"]
+    if accruals:
+        now = datetime.utcnow()
+        for accrual in accruals:
+            lines.append(_accrual_line(accrual, now))
+    else:
+        lines.append("Пока нет начислений.")
+
+    withdrawals = referrals.withdrawal_history(user_id, limit=3)
+    if withdrawals:
+        lines += ["", "💸 <b>Выводы</b>"]
+        for item in withdrawals:
+            when = item.created_at.strftime("%d.%m") if item.created_at else ""
+            lines.append(
+                f"• {when} · {_usd(item.amount)} · "
+                f"{WITHDRAW_LABELS.get(item.status, item.status)}"
+            )
+
+    buttons = []
+    if link:
+        share = (
+            "https://t.me/share/url?url="
+            + quote(link, safe="")
+            + "&text="
+            + quote("Аккаунты Kleinanzeigen — 5% с покупок по моей ссылке", safe="")
+        )
+        buttons.append([{"text": "Поделиться ссылкой", "url": share}])
+    buttons.append([{"text": "Вывести", "callback_data": "withdraw", "style": "success"}])
+    buttons.append(nav_back()[-1])
+    show_screen(chat_id, "\n".join(lines), buttons)
+
+
+def _parse_cents(data):
+    try:
+        value = int(str(data).rsplit(":", 1)[1])
+    except (IndexError, ValueError, TypeError):
+        return None
+    return value if value > 0 else None
+
+
+def _withdraw_options(available, minimum):
+    """Полная доступная сумма + удобные пресеты (не больше 5 кнопок)."""
+    amounts = []
+    if available + 0.001 < minimum:
+        return amounts
+    amounts.append(round(float(available), 2))
+    for preset in (10.0, 20.0, 50.0, 100.0):
+        if preset + 0.001 > available or preset + 0.001 < minimum:
+            continue
+        if any(abs(preset - existing) <= 0.004 for existing in amounts):
+            continue
+        amounts.append(preset)
+    return amounts
+
+
+def show_withdraw(chat_id, user_id=None):
+    user_id = user_id or chat_id
+    bal = referrals.balance(user_id)
+    minimum = referrals.min_withdrawal()
+    asset = (current_app.config.get("XROCKET_ASSET") or "USDT").upper()
+    lines = ["💸 <b>Вывод средств</b>", ""]
+    options = _withdraw_options(bal["available"], minimum)
+    if not options:
+        lines += [
+            f"Доступно: <b>{_usd(bal['available'])}</b>",
+            f"Минимум для вывода: <b>{_usd(minimum)} {asset}</b>.",
+            "",
+            "Начисления становятся доступны через 48 часов после оплаты заказа.",
+        ]
+        buttons = [
+            [{"text": "Назад в профиль", "callback_data": "profile"}],
+            nav_back()[-1],
+        ]
+        show_screen(chat_id, "\n".join(lines), buttons)
+        return
+
+    lines += [
+        f"Доступно: <b>{_usd(bal['available'])}</b>",
+        f"Минимум: <b>{_usd(minimum)} {asset}</b>.",
+        "",
+        "Выбери сумму — выпущу персональный чек xRocket на твой Telegram."
+        " Если автовыпуск не пройдёт, заявка уйдёт администратору.",
+    ]
+    buttons = []
+    for index, amount in enumerate(options):
+        cents = int(round(amount * 100))
+        label = f"Вывести всё ({_usd(amount)})" if index == 0 else _usd(amount)
+        buttons.append([{
+            "text": label,
+            "callback_data": f"withdraw_sum:{cents}",
+            "style": "success",
+        }])
+    buttons.append([{"text": "Назад в профиль", "callback_data": "profile"}])
+    show_screen(chat_id, "\n".join(lines), buttons)
+
+
+def _show_withdraw_confirm(chat_id, user_id, cents):
+    if cents is None:
+        show_screen(chat_id, "🚫 Некорректная сумма вывода.", [[
+            {"text": "Назад в профиль", "callback_data": "profile"}
+        ]])
+        return
+    amount = round(cents / 100.0, 2)
+    bal = referrals.balance(user_id)
+    minimum = referrals.min_withdrawal()
+    if amount + 0.001 < minimum or amount > bal["available_raw"] + 0.001:
+        show_withdraw(chat_id, user_id)
+        return
+    asset = (current_app.config.get("XROCKET_ASSET") or "USDT").upper()
+    caption = (
+        "💸 <b>Подтверждение вывода</b>\n\n"
+        f"Сумма: <b>{_usd(amount)} {html.escape(asset)}</b>\n\n"
+        "На твой Telegram придёт персональный чек xRocket — погасить его "
+        "сможешь только ты. Если автоматический выпуск не пройдёт, заявка "
+        "уйдёт администратору на ручную выплату."
+    )
+    buttons = [
+        [{
+            "text": f"Подтвердить вывод {_usd(amount)}",
+            "callback_data": f"withdraw_do:{cents}",
+            "style": "success",
+        }],
+        [{"text": "Назад", "callback_data": "withdraw"}],
+    ]
+    show_screen(chat_id, caption, buttons)
+
+
+def _notify_manual_withdrawal(withdrawal, username=None):
+    """Сообщает администратору о ручной заявке (если не выдан чек)."""
+    owner = str(current_app.config.get("TELEGRAM_OWNER_ID") or "").strip()
+    if not owner:
+        return
+    who = f"@{username} ({withdrawal.user_tg_id})" if username else str(withdrawal.user_tg_id)
+    reason = (withdrawal.error or "автовыплата отключена")[:300]
+    text = (
+        "💸 <b>Ручная заявка на вывод</b>\n"
+        f"Заявка: <b>#{withdrawal.id}</b>\n"
+        f"Пользователь: {html.escape(who)}\n"
+        f"Сумма: <b>{_usd(withdrawal.amount)} {html.escape(withdrawal.asset)}</b>\n"
+        f"Причина: {html.escape(reason)}\n\n"
+        f"Выплачено: <code>/withdraw_paid {withdrawal.id}</code>\n"
+        f"Отклонить: <code>/withdraw_reject {withdrawal.id} причина</code>"
+    )
+    try:
+        send(owner, text)
+    except Exception as error:  # noqa: BLE001 — уведомление не должно ломать вывод
+        log.warning("не удалось уведомить админа о выводе #%s: %s", withdrawal.id, error)
+
+
+def _submit_withdraw(chat_id, user_id, username, cents, callback_id):
+    if cents is None:
+        _answer(callback_id, "Некорректная сумма", show_alert=True)
+        return show_withdraw(chat_id, user_id)
+    amount = round(cents / 100.0, 2)
+    try:
+        withdrawal = referrals.create_withdrawal(user_id, amount)
+    except ValueError as error:
+        _answer(callback_id, str(error), show_alert=True)
+        return show_withdraw(chat_id, user_id)
+    except Exception:  # noqa: BLE001 — заявка не должна ронять воркер
+        current_app.logger.exception("вывод #%s: не удалось создать заявку", user_id)
+        _answer(callback_id, "Не удалось создать заявку. Попробуй ещё раз.", show_alert=True)
+        return show_profile(chat_id, user_id, username)
+
+    if withdrawal.status in (referrals.WITHDRAWAL_CHEQUE, referrals.WITHDRAWAL_COMPLETED):
+        _answer(callback_id, "Чек xRocket выпущен")
+        buttons = []
+        if withdrawal.cheque_link:
+            buttons.append([{
+                "text": f"Получить чек {_usd(withdrawal.amount)}",
+                "url": withdrawal.cheque_link,
+                "style": "success",
+            }])
+        buttons.append([{"text": "В профиль", "callback_data": "profile"}])
+        caption = (
+            "✅ <b>Чек xRocket выпущен</b>\n\n"
+            f"Сумма: <b>{_usd(withdrawal.amount)} {html.escape(withdrawal.asset)}</b>\n"
+            "Нажми «Получить чек» — он персональный и погасить его сможет только твой Telegram.\n\n"
+            f"Заявка #{withdrawal.id}"
+        )
+        show_screen(chat_id, caption, buttons)
+        return
+
+    if withdrawal.status == referrals.WITHDRAWAL_CANCELLED:
+        _answer(callback_id, "Чек отменён, сумма вернулась на баланс")
+        return show_profile(chat_id, user_id, username)
+
+    _answer(callback_id, "Заявка на вывод создана")
+    _notify_manual_withdrawal(withdrawal, username)
+    caption = (
+        "📨 <b>Заявка на вывод создана</b>\n\n"
+        f"Сумма: <b>{_usd(withdrawal.amount)} {html.escape(withdrawal.asset)}</b>\n"
+        f"Заявка: <b>#{withdrawal.id}</b>\n\n"
+        "Автоматический выпуск чека не подтверждён, поэтому заявка передана "
+        "администратору на ручную выплату. Баланс зарезервирован."
+    )
+    buttons = [[{"text": "В профиль", "callback_data": "profile"}]]
+    show_screen(chat_id, caption, buttons)
 
 
 ORDER_LABELS = {
@@ -621,6 +946,9 @@ SECTION_KEYWORDS = {
     "канал": "channel",
     "/channel": "channel",
     "/канал": "channel",
+    "профиль": "profile",
+    "/profile": "profile",
+    "реферал": "profile",
     "/help": "help",
     "помощь": "help",
     "/cancel": "cancel",
@@ -629,6 +957,155 @@ SECTION_KEYWORDS = {
 
 EMOJI_COMMANDS = {"/emoji": "list", "/эмодзи": "list", "/emojis": "list",
                   "/emojireset": "reset", "/emoji_reset": "reset"}
+
+START_REF_RE = re.compile(r"^/start(?:@\w+)?\s+ref_([A-Za-z0-9_-]+)", re.IGNORECASE)
+
+
+def _capture_referral(user_id, text, username=None):
+    """Запоминает переход по /start ref_<код> ДО проверки подписки на канал.
+
+    Иначе приглашение терялось бы у нового пользователя, который ещё не
+    подписан: бот показывал бы только экран подписки.
+    """
+    match = START_REF_RE.match((text or "").strip())
+    if not match:
+        return None
+    try:
+        result = referrals.record_referral_click(user_id, match.group(1), username)
+    except Exception:  # noqa: BLE001 — рефпереход не должен ломать /start
+        current_app.logger.exception("не удалось сохранить реферальный переход")
+        db.session.rollback()
+        return None
+    log.info("реферальный переход: user=%s code=%s result=%s",
+             user_id, match.group(1), result)
+    return result
+
+
+def _owner_referral_command(chat_id, text, message=None):
+    """Владельческие команды рефералки/выплат. True — команда обработана."""
+    parts = (text or "").strip().split()
+    if not parts:
+        return False
+    command = parts[0].split("@", 1)[0].lower()
+    args = parts[1:]
+    known = {"/referrals", "/withdrawals", "/withdraw_paid", "/withdraw_reject",
+             "/reverse", "/refund"}
+    if command not in known:
+        return False
+    if not _is_owner(chat_id, message):
+        send(chat_id, "Команда доступна только владельцу.")
+        return True
+
+    if command == "/referrals":
+        summary = referrals.admin_summary()
+        totals = summary["totals"]
+        lines = [
+            "📊 <b>Реферальная программа</b>",
+            f"Начислено: <b>{_usd(totals['gross'])}</b> (заказов: {totals['count']})",
+            f"В холде: <b>{_usd(totals['hold'])}</b> · доступно: <b>{_usd(totals['available'])}</b>",
+            f"Сторнировано: <b>{_usd(totals['reversed'])}</b> · чистыми: <b>{_usd(totals['net'])}</b>",
+            "",
+            "🏷 <b>По источникам (долг продавцов)</b>",
+        ]
+        if summary["sources"]:
+            for key, item in sorted(summary["sources"].items()):
+                lines.append(
+                    f"• <b>{html.escape(key)}</b>: начислено {_usd(item['gross'])}, "
+                    f"сторно {_usd(item['reversed'])}, чистыми {_usd(item['net'])}"
+                )
+        else:
+            lines.append("Пока нет начислений.")
+        withdrawals = summary["withdrawals"]
+        counts = withdrawals["counts"]
+        lines += [
+            "",
+            "💸 <b>Выплаты</b>",
+            f"Ручных заявок: {counts['manual']} · активных чеков: {counts['cheque']} · "
+            f"выплачено: {counts['paid']} на {_usd(withdrawals['paid'])}",
+            f"Зарезервировано под вывод: {_usd(withdrawals['reserved'])}",
+            "Ручные заявки: /withdrawals",
+        ]
+        send(chat_id, "\n".join(lines))
+        return True
+
+    if command == "/withdrawals":
+        rows = referrals.manual_withdrawals(limit=10)
+        if not rows:
+            send(chat_id, "Ручных заявок на вывод нет.")
+            return True
+        lines = ["💸 <b>Ручные заявки на вывод</b>", ""]
+        for item in rows:
+            reason = (item.error or "")[:120]
+            lines.append(
+                f"#{item.id} · <b>{_usd(item.amount)} {html.escape(item.asset)}</b> · "
+                f"tg <code>{html.escape(str(item.user_tg_id))}</code> · {item.status}"
+                + (f"\n   <i>{html.escape(reason)}</i>" if reason else "")
+            )
+        lines += ["", "Выплачено: <code>/withdraw_paid ID</code>",
+                  "Отклонить: <code>/withdraw_reject ID причина</code>"]
+        send(chat_id, "\n".join(lines))
+        return True
+
+    if command in ("/withdraw_paid", "/withdraw_reject"):
+        if not args or not args[0].isdigit():
+            send(chat_id, f"Формат: <code>{command} ID [комментарий]</code>")
+            return True
+        withdrawal_id = int(args[0])
+        note = " ".join(args[1:]).strip() or None
+        try:
+            if command == "/withdraw_paid":
+                withdrawal = referrals.mark_manual_paid(withdrawal_id, note)
+            else:
+                withdrawal = referrals.reject_withdrawal(withdrawal_id, note)
+        except (LookupError, ValueError) as error:
+            send(chat_id, f"Не получилось: {html.escape(str(error))}")
+            return True
+        if command == "/withdraw_paid":
+            send(chat_id, f"✅ Заявка #{withdrawal.id} на {_usd(withdrawal.amount)} "
+                          "отмечена выплаченной вручную.")
+            try:
+                send(withdrawal.user_tg_id,
+                     f"✅ Выплата {_usd(withdrawal.amount)} по заявке #{withdrawal.id} выполнена.")
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            send(chat_id, f"🚫 Заявка #{withdrawal.id} отклонена; "
+                          f"{_usd(withdrawal.amount)} вернулись на доступный баланс.")
+            try:
+                send(withdrawal.user_tg_id,
+                     f"🚫 Заявка на вывод #{withdrawal.id} отклонена. "
+                     f"{_usd(withdrawal.amount)} возвращены на доступный баланс.")
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+    # /reverse или /refund: сторно реферального бонуса по заказу (возврат/замена).
+    if not args or not args[0].isdigit():
+        send(chat_id, f"Формат: <code>{command} ID_ЗАКАЗА [сумма_бонуса] [причина]</code>")
+        return True
+    order_id = int(args[0])
+    amount = None
+    rest = args[1:]
+    if rest:
+        try:
+            amount = float(rest[0].replace(",", "."))
+        except ValueError:
+            amount = None
+        else:
+            rest = rest[1:]
+    reason = " ".join(rest).strip() or "возврат/замена (админ)"
+    accrual = referrals.reverse_for_order(
+        order_id, amount=amount, reason=reason, commit=True
+    )
+    if accrual is None:
+        send(chat_id, f"По заказу #{order_id} реферального начисления нет.")
+        return True
+    net = accrual.net_amount
+    send(chat_id,
+         f"↩️ Бонус по заказу #{order_id} сторнирован. "
+         f"Чистое начисление теперь <b>{_usd(net)}</b>, "
+         f"статус: {html.escape(accrual.status)}.")
+    return True
 
 
 def _resolve(text):
@@ -651,9 +1128,20 @@ def handle_update(update):
     message = update.get("message") or update.get("edited_message")
     if not message:
         return
+    if message["chat"].get("type", "private") != "private":
+        return
     chat_id = message["chat"]["id"]
     text = (message.get("text") or "").strip()
-    user_id = (message.get("from") or {}).get("id") or chat_id
+    sender = message.get("from") or {}
+    user_id = sender.get("id") or chat_id
+    username = sender.get("username")
+
+    # Реферальный код сохраняем ДО проверки подписки на канал.
+    _capture_referral(user_id, text, username)
+
+    subscribed = _subscription_status(user_id)
+    if subscribed is not True:
+        return _show_subscription_prompt(chat_id, subscribed)
 
     # владелец прислал эмодзи — привязываем его id к ожидающему слоту
     if _try_bind_emoji(chat_id, message):
@@ -661,6 +1149,9 @@ def handle_update(update):
 
     # владелец прислал картинку для фона — сохраняем на сервер
     if _try_save_background(chat_id, message):
+        return
+
+    if _owner_referral_command(chat_id, text, message):
         return
 
     kind, action = _resolve(text)
@@ -679,15 +1170,17 @@ def handle_update(update):
         show_rules(chat_id)
     elif action == "channel":
         show_channel(chat_id)
+    elif action == "profile":
+        show_profile(chat_id, user_id, username)
     elif action == "cancel":
         _cancel(chat_id, user_id)
     elif action == "help":
         send(chat_id,
              "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
              "Прочее — правила замены и возврата, Канал — новости магазина, "
-             "Меню — начало.\n"
-             "Команды: /start, /shop, /status, /other, /channel, /cancel, "
-             "/emoji — свои эмодзи на кнопках.",
+             "Профиль — реферальная ссылка и вывод, Меню — начало.\n"
+             "Команды: /start, /shop, /status, /other, /channel, /profile, "
+             "/cancel, /emoji — свои эмодзи на кнопках.",
              keyboard=reply_keyboard())
     else:
         show_menu(chat_id)
@@ -866,12 +1359,26 @@ def _emoji_command(chat_id, message, mode):
 
 
 def _on_callback(query):
-    chat_id = query["message"]["chat"]["id"]
-    # помним экран чата, чтобы менять именно его
-    SCREENS.setdefault(chat_id, query["message"]["message_id"])
+    message = query.get("message") or {}
+    chat = message.get("chat") or {}
+    if not chat or chat.get("type", "private") != "private":
+        return _answer(query["id"], "Открой бота в личном чате.")
+    chat_id = chat["id"]
     from_user = query.get("from") or {}
     user_id = from_user.get("id")
     data = query.get("data") or ""
+
+    subscribed = _subscription_status(user_id)
+    if subscribed is not True:
+        if data == "check_subscription":
+            text = "Подписка пока не найдена." if subscribed is False else "Проверка временно недоступна."
+            return _answer(query["id"], text, show_alert=True)
+        _answer(query["id"], "Сначала подтверди подписку на канал.")
+        return _show_subscription_prompt(chat_id, subscribed)
+    SCREENS.setdefault(chat_id, message["message_id"])
+    if data == "check_subscription":
+        _answer(query["id"], "Подписка подтверждена!")
+        return show_menu(chat_id)
 
     if data == "catalog":
         _answer(query["id"], "")
@@ -885,6 +1392,19 @@ def _on_callback(query):
     if data == "channel":
         _answer(query["id"], "")
         return show_channel(chat_id)
+    if data == "profile":
+        _answer(query["id"], "")
+        return show_profile(chat_id, user_id, from_user.get("username"))
+    if data == "withdraw":
+        _answer(query["id"], "")
+        return show_withdraw(chat_id, user_id)
+    if data.startswith("withdraw_sum:"):
+        _answer(query["id"], "")
+        return _show_withdraw_confirm(chat_id, user_id, _parse_cents(data))
+    if data.startswith("withdraw_do:"):
+        return _submit_withdraw(
+            chat_id, user_id, from_user.get("username"), _parse_cents(data), query["id"]
+        )
     if data == "menu":
         _answer(query["id"], "")
         return show_menu(chat_id)
@@ -1023,6 +1543,7 @@ BOT_COMMANDS = [
     {"command": "status", "description": "Мои заказы"},
     {"command": "other", "description": "Правила и контакты"},
     {"command": "channel", "description": "Канал магазина"},
+    {"command": "profile", "description": "Профиль, рефералы и вывод"},
     {"command": "cancel", "description": "Отменить бронь"},
     {"command": "help", "description": "Как пользоваться"},
 ]
@@ -1033,6 +1554,9 @@ OWNER_COMMANDS = [
     {"command": "emoji", "description": "Свои эмодзи на кнопках"},
     {"command": "bg", "description": "Загрузить фон карточки"},
     {"command": "banner", "description": "Заменить главную картинку"},
+    {"command": "referrals", "description": "Сводка реферальной программы"},
+    {"command": "withdrawals", "description": "Ручные заявки на вывод"},
+    {"command": "reverse", "description": "Сторно бонуса по заказу"},
 ]
 
 
@@ -1363,6 +1887,7 @@ def run(poll_seconds=3, idle_sleep=15):
 
     offset = 0
     last_reconcile = 0.0
+    last_referral_reconcile = 0.0
     while True:
         try:
             expire_stale_orders()
@@ -1371,6 +1896,14 @@ def run(poll_seconds=3, idle_sleep=15):
                 last_reconcile = now
                 # webhook мог не дойти — сверяемся с xRocket напрямую
                 reconcile_orders()
+            if now - last_referral_reconcile >= int(
+                current_app.config.get("REFERRAL_RECONCILE_SECONDS", 60) or 60
+            ):
+                last_referral_reconcile = now
+                try:
+                    referrals.reconcile_withdrawals()
+                except Exception:  # noqa: BLE001 — сверка чеков не должна ронять бота
+                    current_app.logger.exception("Referral reconcile failed")
             deliver_pending()
             try:
                 delete_sold_adspower_profiles()
