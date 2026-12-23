@@ -154,20 +154,24 @@ def _take_profile_proxy(account, owner_id, validate):
     на практике приводят к блокировке аккаунта. В обычном пуле HTTP тоже
     предпочитаем, но у владельца может не быть других.
     """
+    # Новому аккаунту без прокси можно отдать отложенную под регистрацию
+    # (например, повторяем сессию, которая уже дала «online OK»).
+    allow_reserved = account.proxy_record is None
     proxy = proxies.take_free(
         account, validate=validate, owner_id=owner_id, purpose="reg",
-        http_only=True,
+        http_only=True, allow_reserved=allow_reserved,
     )
     if proxy is not None:
         return proxy
     proxy = proxies.take_free(
         account, validate=validate, owner_id=owner_id, purpose="ads",
-        http_only=True,
+        http_only=True, allow_reserved=allow_reserved,
     )
     if proxy is not None:
         return proxy
     return proxies.take_free(
-        account, validate=validate, owner_id=owner_id, purpose="ads"
+        account, validate=validate, owner_id=owner_id, purpose="ads",
+        allow_reserved=allow_reserved,
     )
 
 
@@ -216,7 +220,7 @@ def create_for_account(account, actor=None):
     elif free_reg_exists:
         proxy = proxies.take_free(
             account, validate=True, owner_id=owner_id, purpose="reg",
-            http_only=True,
+            http_only=True, allow_reserved=(old_proxy is None),
         )
         if proxy is not None:
             replaced_old = old_proxy

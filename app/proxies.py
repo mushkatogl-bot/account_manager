@@ -233,22 +233,25 @@ def claim(proxy, account_id, *, commit=False):
     result = db.session.execute(
         update(Proxy)
         .where(Proxy.id == proxy.id, Proxy.status == "free")
-        .values(status="busy", account_id=account_id, assigned_at=now)
+        .values(status="busy", account_id=account_id, assigned_at=now,
+                reg_priority=0)
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
         return False
     # Синхронизируем объект в текущей сессии с тем, что записали в базу.
+    # Отложенная прокси одноразовая: заняли — приоритет снимаем.
     proxy.status = "busy"
     proxy.account_id = account_id
     proxy.assigned_at = now
+    proxy.reg_priority = 0
     if commit:
         db.session.commit()
     return True
 
 
 def take_free(account, validate=True, max_tries=None, owner_id=None,
-              purpose="ads", http_only=False):
+              purpose="ads", http_only=False, allow_reserved=False):
     """Выдаёт аккаунту свободную прокси и помечает её занятой.
 
     Берёт только из пула владельца аккаунта: у каждого свой. ``purpose`` —
@@ -259,6 +262,8 @@ def take_free(account, validate=True, max_tries=None, owner_id=None,
 
     ``http_only`` — брать только HTTP-прокси (для регистрации KA: SOCKS5
     любой точки входа уже приводил к блокировке аккаунта).
+    ``allow_reserved`` — разрешить взять прокси из отложенных под следующие
+    регистрации (``reg_priority``); по умолчанию они не выдаются.
 
     Занятие атомарное: параллельный запрос на ту же строку получит отказ и
     возьмёт следующую свободную.
@@ -277,11 +282,14 @@ def take_free(account, validate=True, max_tries=None, owner_id=None,
 
     query = Proxy.query.filter_by(
         status="free", owner_id=owner_id, purpose=purpose or "ads"
-    ).filter(Proxy.reg_priority == 0)
+    )
+    if not allow_reserved:
+        query = query.filter(Proxy.reg_priority == 0)
     if http_only:
         query = query.filter(Proxy.proxy_type == "http")
     candidates = (
-        query.order_by(Proxy.id.asc()).limit(limit).all()
+        query.order_by(Proxy.reg_priority.desc(), Proxy.id.asc())
+        .limit(limit).all()
     )
     if not candidates:
         return None
