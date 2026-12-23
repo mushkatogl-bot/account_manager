@@ -470,6 +470,10 @@ class Proxy(db.Model):
     # для автоматической регистрации KA через облачный телефон (только админ).
     purpose = db.Column(db.String(16), default="ads", server_default="ads", nullable=False)
     status = db.Column(db.String(16), default="free", nullable=False)
+    # Резерв под следующие регистрации: такие прокси берутся первыми и
+    # не выдаются профилям AdsPower (0 — обычная прокси).
+    reg_priority = db.Column(db.Integer, nullable=False, default=0,
+                             server_default="0")
     account_id = db.Column(db.Integer, db.ForeignKey("accounts.id"), nullable=True)
     # Чей это пул: у каждого пользователя свои прокси.
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)

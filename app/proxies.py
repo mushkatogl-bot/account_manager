@@ -277,7 +277,7 @@ def take_free(account, validate=True, max_tries=None, owner_id=None,
 
     query = Proxy.query.filter_by(
         status="free", owner_id=owner_id, purpose=purpose or "ads"
-    )
+    ).filter(Proxy.reg_priority == 0)
     if http_only:
         query = query.filter(Proxy.proxy_type == "http")
     candidates = (

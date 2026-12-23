@@ -66,6 +66,7 @@ MISSING_COLUMNS = [
     ("users", "must_change_password", "BOOLEAN DEFAULT FALSE"),
     ("proxies", "owner_id", "INTEGER"),
     ("proxies", "purpose", "VARCHAR(16) DEFAULT 'ads'"),
+    ("proxies", "reg_priority", "INTEGER DEFAULT 0"),
 ]
 
 

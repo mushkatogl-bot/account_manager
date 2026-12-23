@@ -1109,8 +1109,28 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
     """
     pool = purpose or "reg"
     sources = registration_proxy_sources(owner_id, pool)
+    source_keys = {(owner, source_pool) for owner, source_pool in sources}
     candidates = []
     seen = set()
+
+    # Прокси, отложенные под следующие регистрации (например, повторно
+    # используем сессии, которые уже дали «online OK»), берём первыми.
+    priority_rows = (
+        Proxy.query.filter(
+            Proxy.status == "free",
+            Proxy.proxy_type == "http",
+            Proxy.reg_priority > 0,
+        )
+        .order_by(Proxy.reg_priority.desc(), Proxy.id.asc())
+        .all()
+    )
+    for row in priority_rows:
+        if (row.owner_id, row.purpose) not in source_keys:
+            continue
+        if row.id not in seen:
+            seen.add(row.id)
+            candidates.append(row)
+
     for source_owner, source_pool in sources:
         rows = (
             Proxy.query.filter_by(
@@ -1119,6 +1139,7 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             # Регистрация — только HTTP: SOCKS5 (proxyany и старый AnyIP)
             # на практике приводит к блокировке нового аккаунта.
             .filter(Proxy.proxy_type == "http")
+            .filter(Proxy.reg_priority == 0)
             .order_by(Proxy.id.asc())
             .all()
         )
@@ -1140,7 +1161,10 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             log(f"прокси #{cand.id} {cand.address} отбракована: {reason}")
             continue
         ip = (checked.get("ip") or "").strip()
-        if ip and ip in used_ips:
+        # Отложенную прокси можно повторно использовать с тем же exit IP:
+        # именно её сессия уже дала «online OK».
+        is_priority = (cand.reg_priority or 0) > 0
+        if ip and ip in used_ips and not is_priority:
             if (cand.stats_url or "").strip():
                 new_ip = ""
                 for _ in range(2):

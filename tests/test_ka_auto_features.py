@@ -676,6 +676,70 @@ def test_anmelden_becomes_online_on_profile_or_cookies():
     print("OK: куки переводят Anmelden → online; ручной статус не перезаписывается")
 
 
+def test_registration_prefers_reserved_proxies():
+    """Прокси, отложенные под следующие регистрации, берутся первыми.
+
+    Так можно повторить сессии, которые уже дали «online OK». Но в AdsPower
+    такие прокси не выдаются: они только для новых регистраций.
+    """
+    with app.app_context():
+        owner_id = _user("reuse_owner", "user")
+        account = Account(
+            reg_date=datetime.utcnow().date(), email="reuse.check@gmx.de",
+            email_password="p", account_password="a", status="Anmelden",
+            created_by=owner_id,
+        )
+        db.session.add(account)
+        db.session.flush()
+
+        used = Proxy(
+            owner_id=ADMIN_ID, purpose="reg", proxy_type="http",
+            host="ok.example", port="1080", username="ok-ok", password="p",
+            status="busy", note="anyip DE exit 1.2.3.4",
+        )
+        normal = Proxy(
+            owner_id=ADMIN_ID, purpose="reg", proxy_type="http",
+            host="normal.example", port="1080", username="normal", password="p",
+            status="free", note="anyip DE exit 5.6.7.8",
+        )
+        reserved = Proxy(
+            owner_id=ADMIN_ID, purpose="reg", proxy_type="http",
+            host="ok.example", port="1080", username="ok-ok", password="p",
+            status="free", reg_priority=100,
+            note="reuse online OK; anyip DE exit 1.2.3.4",
+        )
+        db.session.add_all([used, normal, reserved])
+        db.session.commit()
+        account_id = account.id
+        normal_id, reserved_id = normal.id, reserved.id
+
+    original = ka_register.check_proxy_for_registration
+
+    def fake_check(proxy):
+        ip = "1.2.3.4" if proxy.host == "ok.example" else "5.6.7.8"
+        return {"ip": ip, "plz": "10115", "city": "Berlin",
+                "region": "", "isp": ""}, ""
+
+    ka_register.check_proxy_for_registration = fake_check
+    try:
+        with app.app_context():
+            picked, geo = ka_register._pick_registration_proxy(
+                owner_id, "reg", set(), lambda *_: None
+            )
+            assert picked is not None and picked.id == reserved_id, picked
+            assert geo["ip"] == "1.2.3.4"
+
+            app.config["PROXY_VALIDATE"] = False
+            profile_proxy = proxies.take_free(
+                db.session.get(Account, account_id), validate=False,
+                owner_id=ADMIN_ID, purpose="reg", http_only=True,
+            )
+            assert profile_proxy is not None and profile_proxy.id == normal_id
+    finally:
+        ka_register.check_proxy_for_registration = original
+    print("OK: отложенные прокси идут первыми в регистрацию (и не в AdsPower)")
+
+
 def test_ka_bot_allowed_from_telegram_id():
     """Подключение к боту товарки: достаточно Telegram ID в карточке."""
     with app.app_context():
@@ -701,6 +765,7 @@ if __name__ == "__main__":
         test_register_existing_account_updates_same_row()
         test_admin_queues_existing_accounts_of_other_owner()
         test_registration_proxy_from_shared_pools()
+        test_registration_prefers_reserved_proxies()
         test_anmelden_becomes_online_on_profile_or_cookies()
         test_ka_bot_allowed_from_telegram_id()
         print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")
