@@ -58,6 +58,10 @@
         <span class="am-stat-icon">{{ account_icon('blocked') }}</span>
         <span><small>Заблокированы</small><strong>{{ blocked_count }}</strong><em>{{ '%.1f'|format(blocked_percent) }}%</em></span>
     </div>
+    <div class="am-stat am-stat-afr">
+        <span class="am-stat-icon">{{ account_icon('active-from-registration') }}</span>
+        <span><small>Льёт с реги</small><strong>{{ afr_count }}</strong><em>Отдельно</em></span>
+    </div>
     <div class="am-stat am-stat-total">
         <span class="am-stat-icon">{{ account_icon('users') }}</span>
         <span><small>Всего аккаунтов</small><strong>{{ stats_total }}</strong><em>Включая ожидание</em></span>
@@ -66,6 +70,29 @@
     <div class="am-stat-progress" aria-hidden="true"><span style="width: {{ rescued_percent }}%"></span></div>
     {% endif %}
 </section>
+
+{% if afr_accounts %}
+<section class="am-afr-panel" aria-label="Аккаунты «Льёт с реги»">
+    <details>
+        <summary>
+            {{ account_icon('active-from-registration') }}
+            Льёт с реги — {{ afr_count }} шт.
+            <span class="small text-muted">(не входят в «Разблокированы»)</span>
+        </summary>
+        <ul class="am-afr-list">
+            {% for a in afr_accounts %}
+            <li>
+                <a href="{{ url_for('routes.index', tab=a.tab_category, q=a.email) }}">{{ a.email }}</a>
+                <span class="small text-muted">
+                    {{ a.status }}{% if a.sold %} · продан{% endif %}
+                    {% if can_view_others and a.creator %} · {{ a.creator.username }}{% endif %}
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+    </details>
+</section>
+{% endif %}
 
 <section class="am-directory" aria-label="Список аккаунтов">
 <!-- Поиск + фильтры -->

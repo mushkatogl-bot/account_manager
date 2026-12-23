@@ -12,10 +12,13 @@ if os.path.exists(DB_PATH):
     os.remove(DB_PATH)
 os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
 
+import re  # noqa: E402
+from datetime import date  # noqa: E402
+
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import create_app, db  # noqa: E402
-from app.models import Account, User  # noqa: E402
+from app.models import Account, ActiveFromRegistration, User  # noqa: E402
 
 app = create_app()
 app.testing = True
@@ -76,6 +79,50 @@ def test_ads_enabled_allows_routes():
     _login(client, uid)
     assert client.get("/proxies").status_code == 200, "прокси должны открываться"
     print("OK: с Ads прокси открываются")
+
+
+def test_stats_exclude_active_from_registration():
+    """«Разблокированы» не считает аккаунты с галкой «Льёт с реги».
+
+    Такие аккаунты выводятся отдельным списком под статистикой.
+    """
+    with app.app_context():
+        admin = User(
+            username="stats_admin", password_hash=generate_password_hash("temp"),
+            role="admin", ads_enabled=True, must_change_password=False,
+        )
+        db.session.add(admin)
+        db.session.commit()
+        uid = admin.id
+
+        def acc(email, **kw):
+            row = Account(
+                created_by=uid, reg_date=date(2026, 12, 21), email=email,
+                email_password="mail", account_password="acc", **kw,
+            )
+            db.session.add(row)
+            return row
+
+        acc("rescued@test", status="online OK")
+        acc("afr-working@test", status="online OK",
+            active_from_registration=ActiveFromRegistration())
+        acc("afr-sold@test", status="Gesperrt", sold=True,
+            active_from_registration=ActiveFromRegistration())
+        acc("blocked@test", status="ALL gesperrt")
+        db.session.commit()
+
+    client = app.test_client()
+    _login(client, uid)
+    html = client.get("/").data.decode("utf-8", "replace")
+
+    rescued = re.search(r"Разблокированы</small><strong>(\d+)</strong>", html)
+    afr = re.search(r"Льёт с реги</small><strong>(\d+)</strong>", html)
+    assert rescued and rescued.group(1) == "1", rescued.group(1) if rescued else None
+    assert afr and afr.group(1) == "2", afr.group(1) if afr else None
+    panel = html.split("am-afr-panel", 1)[1].split("</section>", 1)[0]
+    assert "afr-working@test" in panel and "afr-sold@test" in panel
+    assert "rescued@test" not in panel and "blocked@test" not in panel
+    print("OK: «Льёт с реги» убран из «Разблокированы» и показан отдельным списком")
 
 
 def test_forced_password_change():
@@ -159,6 +206,7 @@ if __name__ == "__main__":
     try:
         test_ads_disabled_blocks_ads_routes()
         test_ads_enabled_allows_routes()
+        test_stats_exclude_active_from_registration()
         test_forced_password_change()
         test_self_password_change_checks_current()
         print("Все тесты доступа прошли")

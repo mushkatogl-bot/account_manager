@@ -545,7 +545,14 @@ def index():
     # --- Краткая статистика по текущей выборке ---
     # Витрина — это накладка поверх вкладок (аккаунт может быть и в WORK, и в Витрине),
     # поэтому в статистику её не добавляем, чтобы не считать один аккаунт дважды.
-    rescued_count = len(work) + len(sold) + len(working)
+    rescued_accounts = work + sold + working
+    # «Льёт с реги» — не разблокировка: такие аккаунты убираем из «Разблокированы»
+    # и показываем отдельным списком.
+    afr_accounts = [
+        a for a in rescued_accounts if a.active_from_registration is not None
+    ]
+    rescued_count = len(rescued_accounts) - len(afr_accounts)
+    afr_count = len(afr_accounts)
     blocked_count = len(invalid)
     stats_total = len(all_accounts)
     decided_count = rescued_count + blocked_count
@@ -597,6 +604,7 @@ def index():
         work_count=len(work), working_count=len(working), pending_count=len(pending),
         sold_count=len(sold), invalid_count=len(invalid), shop=shop, shop_count=len(shop),
         rescued_count=rescued_count, blocked_count=blocked_count,
+        afr_count=afr_count, afr_accounts=afr_accounts,
         stats_total=stats_total, rescued_percent=rescued_percent,
         blocked_percent=blocked_percent,
         shop_enabled=shop_enabled, shop_contact=shop_contact,
