@@ -92,6 +92,8 @@ class CallLog:
             return [{"message_id": 100 + i} for i, _ in enumerate(payload.get("media") or [])]
         if method == "sendMessage":
             return {"message_id": 200}
+        if method == "getChatMember":
+            return {"status": "administrator"}
         return {}
 
 
@@ -200,7 +202,7 @@ def test_handle_update_flow():
             "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
         }
     }, call2, "-1005674602667", owner_ids={1})
-    assert "только для владельца" in call2.calls[0][1]["text"]
+    assert "не подключён" in call2.calls[0][1]["text"]
 
     # /start подсказывает, что делать.
     call3 = CallLog()
@@ -223,7 +225,8 @@ def test_handle_update_flow():
             "forward_from_chat": {"id": -100999, "type": "channel", "title": "Канал"},
         }
     }, call4, "-1005674602667", owner_ids={1})
-    assert "-100999" in call4.calls[0][1]["text"]
+    replies4 = [p["text"] for m, p in call4.calls if m == "sendMessage"]
+    assert any("-100999" in text for text in replies4), replies4
     print("OK: бот отвечает на ссылку, /start, пересланный пост и закрыт для чужих")
 
 
@@ -260,24 +263,50 @@ def test_multiple_channels_and_forward_callback():
         }
     }, call2, ["-1001111111111"], owner_ids={1}, on_channel_forward=remember)
     assert seen == [("Товарка", -1005555555555, 1)]
-    assert "Добавлен" in call2.calls[0][1]["text"]
+    replies2 = [p["text"] for m, p in call2.calls if m == "sendMessage"]
+    assert any("Добавлен" in text for text in replies2), replies2
+
+    # Канал, где человек не админ, подключать нельзя.
+    class MemberLog(CallLog):
+        def __call__(self, method, payload=None, timeout=40, files=None):
+            if method == "getChatMember":
+                self.calls.append((method, payload))
+                self.files.append(files)
+                return {"status": "member"}
+            return super().__call__(method, payload, timeout=timeout, files=files)
+
+    seen2 = []
+    call3 = MemberLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 1},
+            "text": "пост",
+            "forward_from_chat": {"id": -1006666666666, "type": "channel", "title": "Чужой"},
+        }
+    }, call3, ["-1001111111111"], owner_ids={1},
+        on_channel_forward=lambda *args: seen2.append(args) or True)
+    assert seen2 == []
+    replies3 = [p["text"] for m, p in call3.calls if m == "sendMessage"]
+    assert any("Не могу подключить" in text for text in replies3), replies3
     print("OK: пост уходит во все каналы, новый канал добавляется пересылкой")
 
 
 def test_personal_channel_routing():
-    base = ["-1009999999999"]          # общий (KL), для MAX скрыт
-    personal = ["-1005555555555"]      # личный канал
+    base = ["-1009999999999"]          # общий канал админа
+    personal = ["-1005555555555"]      # личный канал подключённого пользователя
+    admin_extra = ["-1007777777777"]   # дополнительный канал админа
 
     def extras(user_id):
         if str(user_id) == "2":
-            return personal                       # канал MAX
+            return personal
         if str(user_id) == "1":
-            return ["-1007777777777"]             # «наш общий» у владельца
+            return admin_extra
         return []
 
     data = _sample(images=[], description="Ок")
 
-    # MAX: пост уходит в оба, но в ответе — только ссылка на его канал.
+    # Подключённый пользователь: товар уходит ТОЛЬКО в его канал.
     call = CallLog()
     with mock.patch.object(ka_parser, "parse_url", return_value=data):
         ka_bot.handle_update({
@@ -289,16 +318,17 @@ def test_personal_channel_routing():
         }, call, base, owner_ids={1, 2},
             extra_channels_provider=extras, admin_id=1)
     posted_ids = [str(p.get("chat_id")) for m, p in call.calls
-                  if m == "sendMessage"
-                  and str(p.get("chat_id")) in (base[0], personal[0])]
-    assert posted_ids == [base[0], personal[0]], posted_ids
+                  if m in ("sendMessage", "sendMediaGroup")
+                  and str(p.get("chat_id")) in (base[0], personal[0], admin_extra[0])]
+    assert posted_ids == [personal[0]], posted_ids
+    assert base[0] not in posted_ids, "товар пользователя не должен падать админу"
     replies = [p["text"] for m, p in call.calls
                if m == "sendMessage" and p.get("chat_id") == 777]
     final = [t for t in replies if "Опубликовано" in t][-1]
     assert "t.me/c/5555555555/" in final, final
-    assert "t.me/c/9999999999" not in final, "MAX не должен видеть общий канал"
+    assert "t.me/c/9999999999" not in final, "общий канал пользователю не показываем"
 
-    # Владелец: пост туда же + видит обе ссылки.
+    # Владелец: общий канал + его дополнительный.
     call2 = CallLog()
     with mock.patch.object(ka_parser, "parse_url", return_value=data):
         ka_bot.handle_update({
@@ -313,7 +343,44 @@ def test_personal_channel_routing():
                 if m == "sendMessage" and p.get("chat_id") == 777]
     final2 = [t for t in replies2 if "Опубликовано" in t][-1]
     assert "t.me/c/7777777777/" in final2 and "t.me/c/9999999999/" in final2
-    print("OK: MAX видит только свой канал, а пост уходит и в общий; владелец видит оба")
+
+    # Пользователь без своего канала: никуда не публикуем и объясняем, что делать.
+    call3 = CallLog()
+    with mock.patch.object(ka_parser, "parse_url", return_value=data):
+        ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 3},
+                "text": "https://www.kleinanzeigen.de/s-anzeige/x/1234567890-1-2",
+            }
+        }, call3, base, owner_ids={1, 2, 3},
+            extra_channels_provider=extras, admin_id=1)
+    channel_posts = [p for m, p in call3.calls
+                     if m in ("sendMessage", "sendMediaGroup")
+                     and str(p.get("chat_id")) in (base[0], personal[0], admin_extra[0])]
+    assert channel_posts == [], channel_posts
+    replies3 = [p["text"] for m, p in call3.calls
+                if m == "sendMessage" and p.get("chat_id") == 777]
+    assert any("подключи свой канал" in t.lower() for t in replies3), replies3
+
+    # Vinted подключённого пользователя — в его канал, не в общий Vinted-канал.
+    call4 = CallLog()
+    with mock.patch.object(ka_bot.vinted_parser, "parse_url", return_value=data):
+        ka_bot.handle_update({
+            "message": {
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 2},
+                "text": "https://www.vinted.de/items/12345",
+            }
+        }, call4, base, owner_ids={1, 2},
+            extra_channels_provider=extras, admin_id=1,
+            vinted_channel_id="-1004437766990")
+    vinted_posts = [str(p.get("chat_id")) for m, p in call4.calls
+                    if m in ("sendMessage", "sendMediaGroup")
+                    and str(p.get("chat_id", "")).startswith("-100")]
+    assert vinted_posts == [personal[0]], vinted_posts
+    assert "-1004437766990" not in vinted_posts
+    print("OK: товар пользователя идёт только в его канал (KA и Vinted)")
 
 
 if __name__ == "__main__":

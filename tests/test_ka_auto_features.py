@@ -25,7 +25,7 @@ from urllib.parse import quote  # noqa: E402
 
 from werkzeug.security import generate_password_hash  # noqa: E402
 
-from app import create_app, db, adspower, adspower_profiles, ka_register, proxies, second_link  # noqa: E402
+from app import create_app, db, adspower, adspower_profiles, ka_bot, ka_register, proxies, second_link  # noqa: E402
 from app.models import Account, Log, MailMessage, Proxy, User  # noqa: E402
 
 app = create_app()
@@ -676,6 +676,21 @@ def test_anmelden_becomes_online_on_profile_or_cookies():
     print("OK: куки переводят Anmelden → online; ручной статус не перезаписывается")
 
 
+def test_ka_bot_allowed_from_telegram_id():
+    """Подключение к боту товарки: достаточно Telegram ID в карточке."""
+    with app.app_context():
+        user_id = _user("bot_partner", "user")
+        user = db.session.get(User, user_id)
+        assert user_id not in ka_bot._db_allowed_ids()
+        user.telegram_id = "555000111"
+        db.session.commit()
+        assert 555000111 in ka_bot._db_allowed_ids()
+        user.telegram_id = None
+        db.session.commit()
+        assert 555000111 not in ka_bot._db_allowed_ids()
+    print("OK: пользователь подключается к боту указанием Telegram ID")
+
+
 if __name__ == "__main__":
     try:
         test_bulk_auto_send_only_admin()
@@ -687,6 +702,7 @@ if __name__ == "__main__":
         test_admin_queues_existing_accounts_of_other_owner()
         test_registration_proxy_from_shared_pools()
         test_anmelden_becomes_online_on_profile_or_cookies()
+        test_ka_bot_allowed_from_telegram_id()
         print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")
     finally:
         with app.app_context():

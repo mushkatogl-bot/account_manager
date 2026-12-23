@@ -290,14 +290,47 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
             "disable_web_page_preview": disable_preview,
         })
 
-    if owner_ids and user_id not in owner_ids:
-        reply("Этот бот только для владельца канала.")
+    if owner_ids is not None and user_id not in owner_ids:
+        reply("Этот бот не подключён к твоему аккаунту. "
+              "Попроси админа указать твой Telegram ID в карточке пользователя.")
         return None
+
+    is_admin = admin_id is None or user_id == admin_id
+
+    def personal_channels():
+        if not extra_channels_provider:
+            return []
+        try:
+            return [str(item).strip() for item in
+                    (extra_channels_provider(user_id) or []) if str(item).strip()]
+        except Exception:  # noqa: BLE001
+            log.exception("не удалось получить личные каналы")
+            return []
+
+    def need_channel_help():
+        reply(
+            "Сначала подключи свой канал: добавь бота админом в канал и "
+            "перешли сюда любой пост из него — я запомню канал. После этого "
+            "твои объявления будут публиковаться только в твой канал."
+        )
 
     forwarded = message.get("forward_from_chat") or {}
     if forwarded.get("type") == "channel":
         channel_title = forwarded.get("title") or ""
         channel_chat_id = forwarded.get("id")
+        # Подключаем только канал, которым человек реально управляет:
+        # иначе любой мог бы «подключить» чужой канал, куда бот уже добавлен.
+        member = call("getChatMember", {
+            "chat_id": channel_chat_id, "user_id": user_id,
+        }) or {}
+        member_status = str(member.get("status") or "").lower()
+        if member_status not in ("creator", "administrator"):
+            reply(
+                "Не могу подключить этот канал.\n\n"
+                "Сначала добавь бота админом в свой канал (права: публикация "
+                "сообщений), потом перешли сюда любой пост из него."
+            )
+            return None
         suffix = ""
         if on_channel_forward:
             added = on_channel_forward(channel_title, channel_chat_id, user_id)
@@ -312,7 +345,9 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
     if text.strip().startswith("/start") or text.strip().startswith("/help"):
         reply(
             "Пришли ссылку на объявление Kleinanzeigen или Vinted — соберу "
-            "название, цену, описание и все фото и опубликую в канал."
+            "название, цену, описание и все фото и опубликую в канал.\n\n"
+            "Свой канал подключается один раз: добавь бота админом в канал "
+            "и перешли сюда любой пост из него."
         )
         return None
 
@@ -324,13 +359,20 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         return None
 
     if vinted_link:
-        # Vinted публикуем ТОЛЬКО в свой канал: базовые и личные каналы
-        # Kleinanzeigen не трогаем.
-        target = (vinted_channel_id or "").strip() or str(
-            _cfg("VINTED_CHANNEL_ID") or ""
-        ).strip()
-        if not target:
-            reply("Канал для Vinted не настроен (VINTED_CHANNEL_ID).")
+        # Vinted: админ публикует в общий Vinted-канал, остальные — только
+        # в свой личный канал. Чужие каналы не трогаем.
+        if is_admin:
+            target = (vinted_channel_id or "").strip() or str(
+                _cfg("VINTED_CHANNEL_ID") or ""
+            ).strip()
+            channels = [target] if target else []
+        else:
+            channels = personal_channels()
+        if not channels:
+            if is_admin:
+                reply("Канал для Vinted не настроен (VINTED_CHANNEL_ID).")
+            else:
+                need_channel_help()
             return None
         reply("Разбираю объявление Vinted…")
         try:
@@ -338,7 +380,7 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         except vinted_parser.VintedParseError as error:
             reply(f"Не получилось: {esc(str(error))}")
             return None
-        channels, extras = [target], []
+        extras = channels
     else:
         reply("Разбираю объявление…")
         try:
@@ -347,17 +389,16 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
             reply(f"Не получилось: {esc(str(error))}")
             return None
 
-        channels = _channel_list(channel_id)
-        extras = []
-        if extra_channels_provider:
-            try:
-                extras = [str(item).strip() for item in
-                          (extra_channels_provider(user_id) or []) if str(item).strip()]
-            except Exception:  # noqa: BLE001
-                log.exception("не удалось получить личные каналы")
+        extras = personal_channels()
+        # Общий канал — только для админа. Подключённый пользователь
+        # публикует строго в свои каналы, чтобы его товар не падал владельцу.
+        channels = _channel_list(channel_id) if is_admin else []
         for extra in extras:
             if extra not in channels:
                 channels.append(extra)
+        if not channels:
+            need_channel_help()
+            return None
 
     posted = []
     for channel in channels:
@@ -368,15 +409,11 @@ def handle_update(update, call, channel_id, owner_ids=None, on_channel_forward=N
         reply("Не удалось опубликовать в канал. Проверь, что бот админ в канале.")
         return data
 
-    # Не владельцу показываем ссылку только на его личный канал: основной
-    # канал для него «невидим». Vinted-канал видит только админ.
-    show_all = admin_id is None or user_id == admin_id
-    if vinted_link:
-        visible = posted if show_all else []
-    else:
-        visible = posted if show_all else [
-            (channel, msg_id) for channel, msg_id in posted if channel in extras
-        ]
+    # Админ видит все публикации, подключённый пользователь — только свои
+    # личные каналы (в общий канал он и не публикует).
+    visible = posted if is_admin else [
+        (channel, msg_id) for channel, msg_id in posted if channel in extras
+    ]
 
     photos = len(data.get("images") or [])
     msg = f"✅ Опубликовано: <b>{esc(data.get('title') or '')}</b>"
@@ -402,6 +439,32 @@ def _owner_ids(config):
         if part.lstrip("-").isdigit():
             ids.add(int(part))
     return ids
+
+
+def _db_allowed_ids():
+    """Telegram-id пользователей, подключённых к боту.
+
+    Достаточно указать ID в карточке пользователя (``users.telegram_id`` в
+    админке) — человек сможет присылать ссылки и публиковать в свой канал.
+    Владельцы уже сохранённых личных каналов тоже допускаются.
+    """
+    try:
+        from app import db
+        from app.models import KaUserChannel, User
+
+        ids = set()
+        values = db.session.scalars(
+            db.select(User.telegram_id).where(User.telegram_id.isnot(None))
+        ).all()
+        values += db.session.scalars(db.select(KaUserChannel.owner_telegram_id)).all()
+        for value in values:
+            value = str(value or "").strip()
+            if value.lstrip("-").isdigit():
+                ids.add(int(value))
+        return ids
+    except Exception:  # noqa: BLE001
+        log.exception("не удалось прочитать список пользователей бота")
+        return set()
 
 
 def _extra_channels(user_id):
@@ -506,11 +569,14 @@ def run():
         if not updates:
             time.sleep(3)
             continue
+        allowed_ids = owner_ids | _db_allowed_ids()
+        if admin_id:
+            allowed_ids.add(admin_id)
         for update in updates:
             offset = max(offset, int(update.get("update_id") or 0) + 1)
             try:
                 handle_update(
-                    update, call, base_channels, owner_ids,
+                    update, call, base_channels, allowed_ids,
                     on_channel_forward=_remember_channel,
                     extra_channels_provider=_extra_channels,
                     admin_id=admin_id,

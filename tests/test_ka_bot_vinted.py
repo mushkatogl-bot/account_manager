@@ -142,7 +142,12 @@ def test_vinted_channel_not_configured():
     print("OK: без настроенного канала бот честно говорит об этом")
 
 
-def test_non_admin_hides_vinted_link():
+def test_non_admin_vinted_goes_to_own_channel():
+    personal = ["-1005555555555"]
+
+    def extras(user_id):
+        return personal if str(user_id) == "2" else []
+
     call = CallLog()
     with mock.patch.object(vinted_parser, "parse_url", return_value=_sample()):
         ka_bot.handle_update({
@@ -152,15 +157,37 @@ def test_non_admin_hides_vinted_link():
                 "text": "https://www.vinted.de/items/11293014420-cuffs",
             }
         }, call, "-1007777777777", owner_ids={1, 2}, admin_id=1,
-            vinted_channel_id="-1004437766990")
-    channel_msgs = [p for m, p in call.calls
-                    if m == "sendMessage" and str(p.get("chat_id")) == "-1004437766990"]
-    assert channel_msgs, "пост в канал должен уйти"
+            vinted_channel_id="-1004437766990",
+            extra_channels_provider=extras)
+    channels = [str(p.get("chat_id")) for m, p in call.calls
+                if m in ("sendMessage", "sendMediaGroup")
+                and str(p.get("chat_id", "")).startswith("-100")]
+    assert channels == [personal[0]], channels
+    assert "-1004437766990" not in channels, "чужой товар не должен падать в Vinted-канал"
     replies = [p["text"] for m, p in call.calls
                if m == "sendMessage" and p.get("chat_id") == 888]
     final = [t for t in replies if "Опубликовано" in t][-1]
-    assert "t.me/c/" not in final, final
-    print("OK: не админу ссылка на Vinted-канал не показывается")
+    assert "t.me/c/5555555555/" in final, final
+
+    # Без своего канала ничего не публикуем и объясняем, как подключить.
+    call2 = CallLog()
+    ka_bot.handle_update({
+        "message": {
+            "chat": {"id": 888, "type": "private"},
+            "from": {"id": 2},
+            "text": "https://www.vinted.de/items/11293014420-cuffs",
+        }
+    }, call2, "-1007777777777", owner_ids={1, 2}, admin_id=1,
+        vinted_channel_id="-1004437766990",
+        extra_channels_provider=lambda user_id: [])
+    posts = [p for m, p in call2.calls
+             if m in ("sendMessage", "sendMediaGroup")
+             and str(p.get("chat_id", "")).startswith("-100")]
+    assert posts == [], posts
+    replies2 = [p["text"] for m, p in call2.calls
+                if m == "sendMessage" and p.get("chat_id") == 888]
+    assert any("подключи свой канал" in t.lower() for t in replies2), replies2
+    print("OK: Vinted пользователя идёт только в его канал, без канала — объясняем")
 
 
 if __name__ == "__main__":
@@ -170,5 +197,5 @@ if __name__ == "__main__":
     test_vinted_goes_only_to_vinted_channel()
     test_ka_link_does_not_go_to_vinted_channel()
     test_vinted_channel_not_configured()
-    test_non_admin_hides_vinted_link()
+    test_non_admin_vinted_goes_to_own_channel()
     print("Все тесты Vinted-бота прошли")
