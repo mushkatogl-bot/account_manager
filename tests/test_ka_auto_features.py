@@ -197,6 +197,8 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
     assert "am-second-link-row" in html and "2-я ссылка" in html
     assert "data-second-link-seconds=" in html
+    assert 'class="am-second-link-copy"' in html and "data-copy-url=" in html
+    assert "copySecondLinkFromRow" in html
     data = admin_client.get(f"/account/{account_id}/json").get_json()
     assert data["second_link"].endswith("uuid=test-2")
     assert 46 * 3600 < data["second_link_left_seconds"] <= 48 * 3600
@@ -206,6 +208,7 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     user_client = app.test_client(); _login(user_client, USER_ID)
     user_html = user_client.get("/?tab=pending").data.decode("utf-8", "replace")
     assert "⏰ 2-я ссылка" not in user_html and "data-second-link-seconds=" not in user_html
+    assert 'class="am-second-link-copy"' not in user_html and "data-copy-url=" not in user_html
     print("OK: обычный пользователь вторую ссылку не видит")
 
     # Если профиль AdsPower уже есть или есть куки — вход выполнен, не горит

@@ -252,6 +252,9 @@
                             {% if can_view_links and a.second_link_active %}
                             <span class="am-second-link-badge" data-second-link-seconds="{{ a.second_link_left_seconds }}" title="Пришла вторая ссылка на регистрацию {{ a.second_link_at.strftime('%d.%m.%Y %H:%M') }} UTC — осталось 48 ч на создание аккаунта">⏰ 2-я ссылка · осталось <span data-second-link-left>{{ a.second_link_left_seconds|review_time }}</span></span>
                             {% endif %}
+                            {% if can_view_links and a.second_link_url %}
+                            <button type="button" class="am-second-link-copy" data-copy-url="{{ a.second_link_url }}" onclick="event.stopPropagation(); copySecondLinkFromRow(this)" title="Скопировать вторую ссылку регистрации">📋 копировать</button>
+                            {% endif %}
                             {% if current_user.role == 'admin' and a.auto_send %}<span class="am-auto-send-badge" title="Ждёт автоотправки ссылки через облачный телефон">☁️ ждёт</span>{% endif %}
                             {% if current_user.role == 'admin' and a.auto_send_error and not a.auto_send %}<span class="am-auto-send-badge am-auto-send-error" title="{{ a.auto_send_error }}">⚠️ авто</span>{% endif %}
                             {% if a.nick %}<span class="am-nick">{{ a.nick }}</span>{% endif %}
@@ -1398,6 +1401,33 @@
     color: #ffe08a;
     border-color: #8a6d1f;
 }
+.am-second-link-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: .2rem;
+    padding: .12rem .45rem;
+    border-radius: 999px;
+    background: #eef4ff;
+    color: #0b5ed7;
+    border: 1px solid #b6d4fe;
+    font-size: .72rem;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.am-second-link-copy:hover { background: #dbe7ff; }
+.am-second-link-copy.am-copied {
+    background: #e6f7ea;
+    color: #198754;
+    border-color: #a3d9b1;
+}
+[data-bs-theme="dark"] .am-second-link-copy {
+    background: #14345c;
+    color: #a9d0ff;
+    border-color: #24548f;
+}
+[data-bs-theme="dark"] .am-second-link-copy:hover { background: #1b4274; }
 .am-auto-link { flex-shrink: 0; }
 .am-auto-send-badge {
     display: inline-flex;
@@ -1636,6 +1666,40 @@ function copyFirstLink() {
 
 function copySecondLink() {
     copyLinkInput("e_second_link", "e_second_link_hint");
+}
+
+function copyTextFallback(text) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand("copy"); } catch (error) {}
+    document.body.removeChild(area);
+}
+
+function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(() => copyTextFallback(text));
+    }
+    copyTextFallback(text);
+    return Promise.resolve();
+}
+
+function copySecondLinkFromRow(button) {
+    const url = (button.dataset.copyUrl || "").trim();
+    if (!url) return;
+    copyTextToClipboard(url);
+    clearTimeout(button._copyTimer);
+    if (!button.dataset.originalLabel) button.dataset.originalLabel = button.textContent;
+    button.textContent = "✓ скопировано";
+    button.classList.add("am-copied");
+    button._copyTimer = setTimeout(() => {
+        button.textContent = button.dataset.originalLabel;
+        button.classList.remove("am-copied");
+    }, 1200);
 }
 
 async function saveCookies() {
