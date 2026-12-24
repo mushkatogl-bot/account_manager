@@ -9,7 +9,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta
 from math import isfinite
 
-from app.models import Account, DialogJob, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage, User
+from app.models import Account, DialogJob, GiftTransfer, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage, User
 from app import db, shop, proxies, second_link, dialogs
 from sqlalchemy import select
 
@@ -580,10 +580,14 @@ def index():
     blocked_percent = (blocked_count / decided_count * 100) if decided_count else 0
 
     # --- Список юзеров ---
+    from app.models import User
     users_for_filter = []
     if can_view_others:
-        from app.models import User
         users_for_filter = User.query.order_by(User.username.asc()).all()
+
+    # Кому можно подарить аккаунты: список грузится по запросу (см.
+    # gift_recipients), чтобы чужие логины не попадали в HTML всем подряд.
+    gift_available = User.query.filter(User.id != current_user.id).count() > 0
 
     # --- Настройки витрины (бот) ---
     from app.models import ShopSetting
@@ -617,6 +621,7 @@ def index():
         filter_screens=filter_screens,
         has_active_filters=has_active_filters,
         users_for_filter=users_for_filter,
+        gift_available=gift_available,
         can_view_others=can_view_others,
         can_edit_others=can_edit_others,
         can_view_links=can_view_registration_links,
@@ -1236,6 +1241,191 @@ def account_bulk_activate():
     db.session.commit()
     return jsonify(
         ok=True, done=queued, skipped=skipped, total=len(results), results=results
+    )
+
+
+# ============================================================
+# ПОДАРИТЬ (ПЕРЕДАТЬ) АККАУНТЫ ДРУГОМУ ПОЛЬЗОВАТЕЛЮ
+# ============================================================
+@bp.route("/accounts/gift/recipients")
+@login_required
+def account_gift_recipients():
+    """Список пользователей, которым можно подарить аккаунты (все, кроме себя)."""
+    users = (
+        User.query.filter(User.id != current_user.id)
+        .order_by(User.username.asc())
+        .all()
+    )
+    return jsonify(ok=True, recipients=[
+        {"id": u.id, "username": u.username} for u in users
+    ])
+
+@bp.route("/accounts/bulk/gift", methods=["POST"])
+@login_required
+def account_bulk_gift():
+    """Передаёт выбранные аккаунты другому пользователю.
+
+    Переносится всё: почта, пароли, куки, снапшот AdsPower, тикеты,
+    отписки, история и т.д. У дарителя аккаунт исчезает, у получателя
+    появляется с пометкой «подарок»: расходы (номер, почта, оплата)
+    получателю не пишутся — их уже оплатил даритель.
+    """
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get("ids") or []
+    try:
+        recipient_id = int(data.get("recipient_id") or 0)
+    except (TypeError, ValueError):
+        recipient_id = 0
+    recipient = db.session.get(User, recipient_id) if recipient_id else None
+    if recipient is None:
+        return jsonify(ok=False, error="Выберите получателя"), 400
+    if recipient.id == current_user.id:
+        return jsonify(ok=False, error="Нельзя подарить аккаунты самому себе"), 400
+
+    ids = []
+    for raw_id in raw_ids:
+        try:
+            acc_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if acc_id not in ids:
+            ids.append(acc_id)
+    if not ids:
+        return jsonify(ok=False, error="Ничего не выбрано"), 400
+
+    from app import adspower, adspower_profiles
+    from app.models import Proxy
+
+    is_admin = current_user.role == "admin"
+    now = datetime.utcnow()
+    results = []
+    gifted = 0
+    skipped = 0
+    cancelled_orders = []
+
+    for acc_id in ids:
+        account = db.session.get(Account, acc_id)
+        if account is None:
+            results.append({"id": acc_id, "ok": False, "error": "не найден"})
+            continue
+        email = (account.email or "").strip()
+        if account.created_by != current_user.id and not is_admin:
+            results.append({"id": acc_id, "ok": False, "email": email,
+                            "error": "нет прав"})
+            continue
+        if account.created_by == recipient.id:
+            skipped += 1
+            results.append({"id": acc_id, "ok": True, "skipped": True,
+                            "email": email, "note": "уже у получателя"})
+            continue
+
+        giver_id = account.created_by
+        giver = db.session.get(User, giver_id) if giver_id else None
+        giver_name = giver.username if giver else "—"
+
+        # Открытые брони в витрине дарителя снимаем, а с витрины убираем:
+        # иначе покупатель мог бы оплатить уже подаренный аккаунт.
+        open_orders = db.session.scalars(
+            select(ShopOrder).where(
+                ShopOrder.account_id == account.id,
+                ShopOrder.status.in_([ShopOrder.PENDING, ShopOrder.FAILED]),
+            )
+        ).all()
+        cancelled_orders.extend((order, giver_id) for order in open_orders)
+        account.for_sale = False
+
+        # Профиль в AdsPower живёт в аккаунте дарителя. Снимаем снапшот
+        # (куки + отпечаток + прокси) и удаляем профиль, чтобы получатель
+        # мог воссоздать его у себя; если AdsPower недоступен — просто
+        # отвязываем профиль, данные аккаунта при этом не теряются.
+        if account.adspower_profile_id:
+            if adspower.configured(giver_id):
+                try:
+                    adspower_profiles.snapshot_and_delete(account)
+                except Exception:  # noqa: BLE001 — перенос важнее чистки профиля
+                    db.session.rollback()
+                    account = db.session.get(Account, acc_id)
+                    account.adspower_profile_id = None
+                    account.is_on_pc = False
+            else:
+                account.adspower_profile_id = None
+                account.is_on_pc = False
+
+        # Прокси, закреплённая за аккаунтом, переезжает вместе с ним.
+        Proxy.query.filter_by(account_id=account.id).update(
+            {"owner_id": recipient.id}, synchronize_session=False
+        )
+
+        # Фоновые очереди дарителя к аккаунту больше не относятся.
+        account.auto_send = False
+        account.auto_send_at = None
+        account.auto_send_error = None
+        account.dialog_state = None
+        account.dialog_error = None
+
+        # Слепок для бухгалтерии дарителя: расходы на аккаунт остаются у него.
+        db.session.add(GiftTransfer(
+            account_id=account.id,
+            giver_id=giver_id,
+            recipient_id=recipient.id,
+            email=email,
+            reg_date=account.reg_date,
+            cost_amount=account.cost_amount,
+            email_amount=account.email_charge.amount if account.email_charge else None,
+            payment_amount=account.payment_amount,
+            is_work=bool(account.is_work),
+            was_sold=bool(account.sold),
+            sold_price=account.sold_price,
+            sold_date=account.sold_date,
+            created_at=now,
+        ))
+
+        account.created_by = recipient.id
+        account.gifted_from_id = giver_id
+        account.gifted_at = now
+        account.updated_at = now
+
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="gift_account",
+            target=email,
+            details=f"Подарен: {giver_name} → {recipient.username}",
+        ))
+        db.session.flush()
+        gifted += 1
+        results.append({"id": acc_id, "ok": True, "email": email,
+                        "recipient": recipient.username})
+
+    # Потом снимаем внешние счета отменённых броней (сеть — после коммита).
+    db.session.add(Log(
+        user_id=current_user.id,
+        username=current_user.username,
+        action="gift_accounts",
+        target="bulk",
+        details=(f"Передано {gifted} акк. получателю {recipient.username}: "
+                 + ", ".join(r.get("email", "") for r in results if r.get("ok") and not r.get("skipped"))[:400]),
+    ))
+    db.session.commit()
+
+    # Брони сняты в БД; счета в xRocket закрываем токеном дарителя
+    # (после переноса владелец аккаунта уже другой).
+    if cancelled_orders:
+        from app import xrocket
+        for order, giver_id in cancelled_orders:
+            order.status = ShopOrder.CANCELLED
+        db.session.commit()
+        for order, giver_id in cancelled_orders:
+            try:
+                xrocket.cancel_invoice(
+                    client_invoice_id=order.client_order_id, owner_id=giver_id
+                )
+            except Exception:  # noqa: BLE001 — бронь уже снята в БД
+                pass
+
+    return jsonify(
+        ok=True, done=gifted, skipped=skipped, total=len(results),
+        recipient=recipient.username, results=results,
     )
 
 

@@ -231,6 +231,7 @@
     <div class="nav nav-pills af-journal-tabs" role="tablist" aria-label="Тип операций">
         <button type="button" class="nav-link active" id="expenses-tab" data-bs-toggle="tab" data-bs-target="#tab-expenses" role="tab" aria-controls="tab-expenses" aria-selected="true">Расходы</button>
         <button type="button" class="nav-link" id="income-tab" data-bs-toggle="tab" data-bs-target="#tab-income" role="tab" aria-controls="tab-income" aria-selected="false">Доходы от продаж</button>
+        <button type="button" class="nav-link" id="gifts-tab" data-bs-toggle="tab" data-bs-target="#tab-gifts" role="tab" aria-controls="tab-gifts" aria-selected="false">Подарки</button>
     </div>
 
 <div class="tab-content">
@@ -311,6 +312,43 @@
                     {% endfor %}
                 </tbody>
             </table>
+        </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-gifts" role="tabpanel" aria-labelledby="gifts-tab">
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle">
+                <thead class="table-light">
+                    <tr>
+                        <th>Дата подарка</th>
+                        <th>Email</th>
+                        <th class="text-end">Номер</th>
+                        <th class="text-end">Почта</th>
+                        <th class="text-end">Оплата</th>
+                        <th>Кому подарен</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for g in gifts_list %}
+                    <tr>
+                        <td>{{ g.created_at.strftime('%d.%m.%Y %H:%M') if g.created_at else '—' }}</td>
+                        <td>{{ g.email or '—' }}</td>
+                        <td class="text-end text-danger">−${{ '%.2f'|format(g.effective_cost_amount if g.email_amount else 0) }}</td>
+                        <td class="text-end text-danger">−${{ '%.2f'|format(g.effective_email_amount) }}</td>
+                        <td class="text-end text-danger">−${{ '%.2f'|format(g.effective_payment_amount) }}</td>
+                        <td>
+                            {% set recipient = users_map.get(g.recipient_id) %}
+                            {% if recipient %}{{ recipient.username }}{% else %}#{{ g.recipient_id }}{% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="6" class="text-center text-muted py-3">Подарков не было</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="small text-muted px-3 pb-3">
+            Подаренные аккаунты ушли получателю, но их расходы (номер, почта, оплата) остаются в вашей бухгалтерии.
         </div>
     </div>
 </div>

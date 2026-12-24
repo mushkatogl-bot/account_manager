@@ -191,6 +191,9 @@
         <button type="button" class="btn btn-sm btn-outline-success" onclick="bulkAds('create')">Создать профили</button>
         <button type="button" class="btn btn-sm btn-outline-primary" onclick="bulkAds('pull')">Обновить куки</button>
         <button type="button" class="btn btn-sm btn-outline-danger" onclick="bulkAds('snapshot-delete')">Собрать и удалить</button>
+        {% if gift_available %}
+        <button type="button" class="btn btn-sm btn-outline-success" onclick="openGiftModal()">🎁 Подарить</button>
+        {% endif %}
         {% if current_user.role == 'admin' %}
         <button type="button" class="btn btn-sm btn-outline-info" onclick="bulkAutoSend()">☁️ Отправить ссылки</button>
         <button type="button" class="btn btn-sm btn-outline-warning" onclick="openActivationModal()">📱 Активировать</button>
@@ -250,6 +253,7 @@
                             {% if a.reliability_badge and a.reliability_badge.very_reliable %}<span class="am-reliability-badge" title="Sehr zuverlässig"><span aria-hidden="true">👍</span> Sehr zuverlässig</span>{% endif %}
                             {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
+                            {% if a.gifted_from_id %}<span class="am-reliability-badge" title="Аккаунт подарен: расходы на номер и почту платил даритель">🎁 Подарок</span>{% endif %}
                             {% if a.activation_country %}
                             <span class="am-country-flag" title="Страна номера: {% if a.activation_country == 'AT' %}Австрия{% else %}Германия{% endif %}{% if a.activation_phone %} · {{ a.activation_phone }}{% endif %}{% if a.activation_phone_cost is not none %} · ${{ '%.2f'|format(a.activation_phone_cost) }}{% endif %}">{{ '🇦🇹' if a.activation_country == 'AT' else '🇩🇪' }}</span>
                             {% endif %}
@@ -576,6 +580,34 @@
           <button type="submit" class="btn btn-success">{{ account_icon('add') }} Добавить</button>
         </div>
       </form>
+    </div>
+  </div>
+</div>
+
+<!-- ============ МОДАЛКА ПОДАРКА АККАУНТОВ ============ -->
+<div class="modal fade" id="giftModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">🎁 Подарить аккаунты</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-2">Выбрано аккаунтов: <strong id="gift-count">0</strong></p>
+        <label class="form-label" for="gift-recipient">Кому подарить</label>
+        <select id="gift-recipient" class="form-select">
+          <option value="">Загрузка…</option>
+        </select>
+        <div class="form-text mt-2">
+          Аккаунты полностью перейдут выбранному пользователю вместе с почтой,
+          паролями, куками и снапшотами AdsPower. У вас они исчезнут.
+          Расходы на номера и почту получателю не пишутся — их уже оплатили вы.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+        <button type="button" class="btn btn-success" onclick="bulkGift()">🎁 Подарить</button>
+      </div>
     </div>
   </div>
 </div>
@@ -2397,6 +2429,78 @@ async function bulkAutoSend() {
             (data.skipped ? `, пропущено: ${data.skipped}` : "");
         if (failed.length) {
             alert(`В очереди: ${data.done}.\nНе получилось:\n` +
+                failed.map(r => `${r.email || ("#" + r.id)}: ${r.error}`).join("\n"));
+        }
+        bulkClear();
+        setTimeout(() => location.reload(), 700);
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        if (status) status.textContent = "";
+    }
+}
+
+
+async function openGiftModal() {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+    const count = document.getElementById("gift-count");
+    if (count) count.textContent = ids.length;
+    const sel = document.getElementById("gift-recipient");
+    if (sel) {
+        sel.disabled = true;
+        sel.innerHTML = '<option value="">Загрузка…</option>';
+        try {
+            const res = await fetch("/accounts/gift/recipients");
+            const data = await res.json().catch(() => ({}));
+            const list = (data && data.recipients) || [];
+            sel.innerHTML = list.length
+                ? list.map(u => `<option value="${u.id}">${u.username}</option>`).join("")
+                : '<option value="">Нет других пользователей</option>';
+        } catch (error) {
+            sel.innerHTML = '<option value="">Не удалось загрузить</option>';
+        }
+        sel.disabled = false;
+    }
+    const el = document.getElementById("giftModal");
+    if (el) bootstrap.Modal.getOrCreateInstance(el).show();
+}
+
+
+async function bulkGift() {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+    const recipientSel = document.getElementById("gift-recipient");
+    const recipientId = recipientSel ? recipientSel.value : "";
+    const recipientName = recipientSel && recipientSel.selectedOptions[0]
+        ? recipientSel.selectedOptions[0].textContent.trim() : "";
+    if (!recipientId) { alert("Выберите получателя."); return; }
+    if (!confirm(`Подарить ${ids.length} аккаунт(ов) пользователю ${recipientName}?\n\n` +
+                 "Аккаунты полностью перейдут ему: почта, пароли, куки, снапшоты. " +
+                 "У вас они исчезнут, расходы получателю не перейдут.")) return;
+    const modalEl = document.getElementById("giftModal");
+    if (modalEl) {
+        const modal = bootstrap.Modal.getInstance(modalEl);
+        if (modal) modal.hide();
+    }
+    const status = document.getElementById("bulk-status");
+    if (status) status.textContent = "Дарю…";
+    try {
+        const res = await fetch("/accounts/bulk/gift", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids, recipient_id: recipientId}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || "Не удалось подарить");
+            if (status) status.textContent = "";
+            return;
+        }
+        const failed = (data.results || []).filter(r => !r.ok);
+        if (status) status.textContent = `Подарено: ${data.done} → ${data.recipient}` +
+            (data.skipped ? `, пропущено: ${data.skipped}` : "");
+        if (failed.length) {
+            alert(`Подарено: ${data.done}.\nНе получилось:\n` +
                 failed.map(r => `${r.email || ("#" + r.id)}: ${r.error}`).join("\n"));
         }
         bulkClear();

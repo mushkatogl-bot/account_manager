@@ -208,6 +208,12 @@ class Account(db.Model):
     dialog_error = db.Column(db.String(500), nullable=True)
     dialog_updated_at = db.Column(db.DateTime, nullable=True)
 
+    # --- Подарок: аккаунт передан другому пользователю ---
+    # gifted_from_id — кто подарил: доходы уже у нового владельца, а расходы
+    # (номер, почта, оплата) остаются на дарителе и получателю не пишутся.
+    gifted_from_id = db.Column(db.Integer, nullable=True)
+    gifted_at = db.Column(db.DateTime, nullable=True)
+
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     creator = db.relationship("User", foreign_keys=[created_by], lazy=True)
@@ -375,6 +381,36 @@ class Account(db.Model):
     @property
     def email_cost(self):
         return self.email_charge.amount if self.email_charge else 0.0
+
+    @property
+    def is_gifted(self):
+        """Аккаунт получен в подарок: номера и почту оплатил даритель."""
+        return bool(self.gifted_from_id)
+
+    @property
+    def billable_cost(self):
+        """Стоимость номера для бухгалтерии владельца.
+        Подаренные номера владельцу не пишутся (платил даритель)."""
+        return 0.0 if self.is_gifted else self.effective_cost
+
+    @property
+    def billable_email_cost(self):
+        """Стоимость почты, которая пишется владельцу (0 у подаренных)."""
+        return 0.0 if self.is_gifted else self.email_cost
+
+    @property
+    def billable_payment(self):
+        """Оплата аккаунта в бухгалтерии владельца (0 у подаренных)."""
+        return 0.0 if self.is_gifted else (self.payment_amount or 0.0)
+
+    @property
+    def has_billable_costs(self):
+        """Есть ли у владельца расходы по этому аккаунту."""
+        return not self.is_gifted and (
+            self.email_charge is not None
+            or bool(self.payment_amount)
+            or self.cost_amount is not None
+        )
 
     @property
     def total_earned(self):
@@ -758,6 +794,51 @@ class Unsubscribe(db.Model):
             except (ValueError, AttributeError):
                 pass
         return self.created_at if self.created_at else datetime(self.date.year, self.date.month, self.date.day)
+
+
+# ============================================================
+# ПОДАРКИ: СЛЕД ДЛЯ БУХГАЛТЕРИИ ДАРИТЕЛЯ
+# ============================================================
+class GiftTransfer(db.Model):
+    """Подаренный аккаунт: у дарителя он исчезает из списка, но его расходы
+    (номер, почта, оплата) продолжают учитываться в бухгалтерии дарителя.
+    Доход от будущей продажи достаётся получателю, поэтому доход здесь
+    хранится только если аккаунт был продан ещё до подарка.
+    """
+
+    __tablename__ = "gift_transfers"
+
+    id = db.Column(db.Integer, primary_key=True)
+    account_id = db.Column(db.Integer, nullable=False, index=True)
+    giver_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    recipient_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    email = db.Column(db.String(255), nullable=True)
+    reg_date = db.Column(db.Date, nullable=True)
+    # Слепок расходов на момент подарка (дальше аккаунт уже не у дарителя).
+    cost_amount = db.Column(db.Float, nullable=True)     # как cost_amount у аккаунта (NULL — не было)
+    email_amount = db.Column(db.Float, nullable=True)    # почта (email_charge)
+    payment_amount = db.Column(db.Float, nullable=True)  # оплата аккаунта
+    is_work = db.Column(db.Boolean, default=False, nullable=False)
+    was_sold = db.Column(db.Boolean, default=False, nullable=False)
+    sold_price = db.Column(db.Float, nullable=True)
+    sold_date = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    @property
+    def effective_cost_amount(self):
+        """Стоимость номера: как у Account.effective_cost (NULL → $2)."""
+        return self.cost_amount if self.cost_amount is not None else 2.0
+
+    @property
+    def effective_email_amount(self):
+        return self.email_amount or 0.0
+
+    @property
+    def effective_payment_amount(self):
+        return self.payment_amount or 0.0
+
+    def __repr__(self):
+        return f"<GiftTransfer acc={self.account_id} {self.giver_id}->{self.recipient_id}>"
 
 
 # ============================================================

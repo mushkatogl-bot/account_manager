@@ -55,6 +55,8 @@ MISSING_COLUMNS = [
     ("accounts", "dialog_state", "VARCHAR(24)"),
     ("accounts", "dialog_error", "VARCHAR(500)"),
     ("accounts", "dialog_updated_at", "TIMESTAMP"),
+    ("accounts", "gifted_from_id", "INTEGER"),
+    ("accounts", "gifted_at", "TIMESTAMP"),
     ("mail_messages", "registration_links", "TEXT"),
     ("mail_messages", "support_outcome", "VARCHAR(16)"),
     ("mail_messages", "registration_stage", "VARCHAR(16)"),

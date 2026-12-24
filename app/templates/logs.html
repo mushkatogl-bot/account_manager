@@ -69,6 +69,8 @@
                             <span class="badge" style="background:#7d3cff;">📨 Отписка</span>
                         {% elif log.action == 'delete_unsubscribe' %}
                             <span class="badge bg-secondary">🗑 Удаление отписки</span>
+                        {% elif log.action in ('gift_account', 'gift_accounts') %}
+                            <span class="badge bg-success">🎁 Подарок</span>
                         {% else %}
                             <span class="badge bg-secondary">{{ log.action }}</span>
                         {% endif %}
