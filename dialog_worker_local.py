@@ -25,6 +25,9 @@ MSG_URL = KA_BASE + "/m-nachrichten.html"
 MY_ADS_URL = KA_BASE + "/m-meine-anzeigen.html"
 POLL_SECONDS = float(os.environ.get("DIALOG_POLL_SECONDS", "4"))
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dialog_worker.log")
+OPEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dialog_open_profiles.json")
+LOCK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dialog_worker.lock")
+_LOCK_HANDLE = None
 
 
 def log(message):
@@ -68,6 +71,115 @@ def ads_stop(profile_id):
         )
     except Exception:
         pass
+
+
+def _read_open():
+    try:
+        with open(OPEN_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return [str(x) for x in data] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _write_open(ids):
+    try:
+        ids = [x for x in ids if x]
+        if ids:
+            with open(OPEN_FILE, "w", encoding="utf-8") as fh:
+                json.dump(ids, fh)
+        elif os.path.exists(OPEN_FILE):
+            os.remove(OPEN_FILE)
+    except Exception:
+        pass
+
+
+def remember_open(profile_id):
+    if not profile_id:
+        return
+    ids = _read_open()
+    if profile_id not in ids:
+        ids.append(profile_id)
+        _write_open(ids)
+
+
+def forget_open(profile_id):
+    ids = [x for x in _read_open() if x != profile_id]
+    _write_open(ids)
+
+
+def close_profile(profile_id):
+    if not profile_id:
+        return
+    ads_stop(profile_id)
+    forget_open(profile_id)
+
+
+def cleanup_open_profiles():
+    """Закрыть профили, оставшиеся открытыми после прошлого запуска/сбоя."""
+    ids = _read_open()
+    for profile_id in ids:
+        log(f"closing leftover AdsPower profile {profile_id}")
+        ads_stop(profile_id)
+    _write_open([])
+
+
+def acquire_single_instance():
+    """Не даём запустить второй воркер: не больше двух браузеров одновременно."""
+    global _LOCK_HANDLE
+    try:
+        fh = open(LOCK_FILE, "a+", encoding="utf-8")
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write("0")
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_HANDLE = fh
+        return True
+    except Exception:
+        return False
+
+
+def robust_click(locator, timeout=8000):
+    """Клик с обходом перехвата оверлеями (обычный → force → JS)."""
+    try:
+        if not locator.count():
+            return False
+    except Exception:
+        return False
+    try:
+        locator.click(timeout=timeout)
+        return True
+    except Exception:
+        pass
+    try:
+        locator.click(timeout=3000, force=True)
+        return True
+    except Exception:
+        pass
+    try:
+        locator.evaluate("el => el.click()")
+        return True
+    except Exception:
+        return False
+
+
+def wait_for_any(page, needles, timeout_s=8.0):
+    needles = [n for n in needles if n]
+    deadline = time.time() + timeout_s
+    while True:
+        body = body_text(page)
+        if any(n in body for n in needles):
+            return True
+        if time.time() >= deadline:
+            return False
+        page.wait_for_timeout(600)
 
 
 def dismiss_consent(page):
@@ -144,11 +256,29 @@ def conversation_selected(body, recipient):
     return any(f"über {cand}".lower() in low for cand in name_candidates(recipient))
 
 
+def current_chat_ready(page, recipient):
+    """Мы уже в чате с получателем — не перезагружаем страницу сообщений."""
+    try:
+        if "m-nachrichten" not in (page.url or ""):
+            return False
+        ta = page.locator("textarea").first
+        if not (ta.count() and ta.is_visible()):
+            return False
+        body = body_text(page)
+        if "Wird geladen" in body and "Meine Nachrichten" not in body:
+            return False
+        return conversation_selected(body, recipient)
+    except Exception:
+        return False
+
+
 def open_conversation(page, recipient):
     """Открывает страницу сообщений и выбранный диалог с получателем."""
+    if current_chat_ready(page, recipient):
+        return
     page.goto(MSG_URL, wait_until="domcontentloaded", timeout=60000)
     for _ in range(18):
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(1200)
         body = body_text(page)
         if "Wird geladen" in body and "Meine Nachrichten" not in body:
             continue
@@ -163,7 +293,7 @@ def open_conversation(page, recipient):
                     for i in range(min(loc.count(), 6)):
                         if loc.nth(i).is_visible():
                             loc.nth(i).click(timeout=4000, force=True)
-                            page.wait_for_timeout(1500)
+                            page.wait_for_timeout(1200)
                             if conversation_selected(body_text(page), recipient):
                                 return
                 except Exception:
@@ -182,46 +312,44 @@ def open_conversation(page, recipient):
 def send_message_in_chat(page, account, recipient, text):
     open_conversation(page, recipient)
     ta = page.locator("textarea").first
-    ta.click()
+    ta.click(timeout=8000)
     ta.fill(text)
-    page.wait_for_timeout(500)
+    page.wait_for_timeout(400)
     btn = page.locator("button[aria-label='Senden']").first
     if not btn.count():
         btn = page.locator("button[type=submit]").last
-    btn.click(timeout=10000)
-    page.wait_for_timeout(2200)
-    body = body_text(page)
-    if text[:24] not in body:
-        page.wait_for_timeout(2000)
-        body = body_text(page)
-    if text[:24] not in body:
+    if not robust_click(btn, timeout=8000):
+        raise RuntimeError(f"не нашлась кнопка отправки ({account.get('email')})")
+    if not wait_for_any(page, [text[:24]], timeout_s=8.0):
         raise RuntimeError(f"сообщение не появилось в чате ({account.get('email')})")
     log(f"sent {account.get('email')} -> {text!r}")
 
 
 def send_first_from_ad(page, ad_url, text):
     page.goto(ad_url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(3000)
+    page.wait_for_timeout(2500)
     dismiss_consent(page)
     btn = page.get_by_role("button", name="Nachricht schreiben").first
     if not btn.count():
         btn = page.get_by_role("button", name="Nachricht senden").first
-    if not btn.count():
+    if not robust_click(btn, timeout=10000):
         raise RuntimeError("на объявлении нет кнопки «Nachricht schreiben»")
-    btn.click(timeout=10000)
-    page.wait_for_timeout(2000)
+    page.wait_for_timeout(1800)
     ta = page.locator("textarea.viewad-contact-message:visible").first
     if not ta.count():
         ta = page.locator("textarea:visible").first
+    if not ta.count():
+        raise RuntimeError("не появилось поле для сообщения на объявлении")
+    ta.click(timeout=8000, force=True)
     ta.fill(text)
-    page.wait_for_timeout(400)
+    page.wait_for_timeout(500)
     send_btn = page.locator("button.viewad-contact-submit:visible").first
     if not send_btn.count():
-        send_btn = page.get_by_role("button", name="Nachricht senden").first
-    send_btn.click(timeout=10000)
-    page.wait_for_timeout(3500)
-    body = body_text(page)
-    if "Nachricht gesendet" not in body and text[:24] not in body:
+        send_btn = page.get_by_role("button", name="Nachricht senden").last
+    if not robust_click(send_btn, timeout=8000):
+        raise RuntimeError("не нашлась кнопка «Nachricht senden» на объявлении")
+    if not wait_for_any(page, ["Nachricht gesendet", "Nachricht wurde gesendet", text[:24]],
+                        timeout_s=10.0):
         raise RuntimeError("первое сообщение не отправилось")
     log(f"first message sent from ad: {text!r}")
 
@@ -242,21 +370,23 @@ def run_job(job):
     seller = job["seller"]
     buyer = job["buyer"]
     log(f"JOB {job_id} start: {seller.get('email')} (seller) <-> {buyer.get('email')} (buyer), step={step}/{len(messages)}")
+    cleanup_open_profiles()  # перед стартом не должно быть открытых профилей
+    opened = []
+    error_to_report = None
     with sync_playwright() as p:
-        browsers = {}
-        pages = {}
         try:
             for acc in (seller, buyer):
                 if not acc.get("profile_id"):
                     raise RuntimeError(f"у аккаунта {acc.get('email')} нет профиля AdsPower")
                 ws = ads_start(acc["profile_id"])
+                opened.append(acc["profile_id"])
+                remember_open(acc["profile_id"])
                 browser = p.chromium.connect_over_cdp(ws)
-                browsers[acc["id"]] = browser
                 ctx = browser.contexts[0]
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                pages[acc["id"]] = page
-            seller_page = pages[seller["id"]]
-            buyer_page = pages[buyer["id"]]
+                acc["_page"] = page
+            seller_page = seller["_page"]
+            buyer_page = buyer["_page"]
             login_ok(seller_page, seller)
             login_ok(buyer_page, buyer)
 
@@ -282,7 +412,7 @@ def run_job(job):
                 api("POST", "/api/dialog-worker/progress", {
                     "job_id": job_id, "step": new_step,
                     "message": f"отправлено {new_step}/{len(messages)}",
-                })
+                }, timeout=30)
                 if index < len(messages) - 1:
                     delay = random.uniform(10.5, 14.5)
                     log(f"JOB {job_id} pause {delay:.1f}s")
@@ -290,20 +420,29 @@ def run_job(job):
 
             api("POST", "/api/dialog-worker/complete", {
                 "job_id": job_id, "step": len(messages),
-            })
+            }, timeout=30)
             log(f"JOB {job_id} DONE")
-            ads_stop(seller.get("profile_id"))
-            ads_stop(buyer.get("profile_id"))
         except Exception as error:  # noqa: BLE001
             log(f"JOB {job_id} exception: {error}\n{traceback.format_exc()}")
-            report_error(job_id, error)
+            error_to_report = error
+        finally:
+            # Всегда закрываем оба браузера: максимум 2 открытых, даже при ошибке.
+            for profile_id in opened:
+                close_profile(profile_id)
+            log(f"JOB {job_id} browsers closed")
+    if error_to_report is not None:
+        report_error(job_id, error_to_report)
 
 
 def main():
+    if not acquire_single_instance():
+        log("dialog worker already running - second instance exited")
+        return
+    cleanup_open_profiles()
     log(f"dialog worker started: vps={VPS_BASE}, ads={ADS_API}")
     while True:
         try:
-            data = api("GET", "/api/dialog-worker/next", timeout=120)
+            data = api("GET", "/api/dialog-worker/next", timeout=60)
             job = data.get("job")
             if not job:
                 time.sleep(POLL_SECONDS)

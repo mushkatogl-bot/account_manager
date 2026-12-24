@@ -1129,7 +1129,9 @@ def _has_purchased_account(user_id):
 
 def show_download_prompt(chat_id, user_id):
     """Экран «Скачать объявление» — ссылку присылают следующим сообщением."""
-    if not _has_purchased_account(user_id):
+    bought = _has_purchased_account(user_id)
+    log.info("download_ad: кнопка user_id=%s bought=%s", user_id, bought)
+    if not bought:
         caption = ("📥 <b>Скачать объявление</b>\n\n"
                    "Функция доступна тем, кто купил хотя бы один аккаунт.")
     else:
@@ -1243,13 +1245,17 @@ def _edit_or_delete_message(chat_id, message_id, text=None):
         pass
 
 
-def _handle_listing_link(chat_id, user_id, text):
+def _handle_listing_link(chat_id, user_id, text, username=None):
     """Обрабатывает ссылку KA/Vinted от пользователя бота. True — обработали."""
     link_ka = ka_parser.extract_link(text)
     link_vinted = None if link_ka else vinted_parser.extract_link(text)
     if not link_ka and not link_vinted:
         return False
-    if not _has_purchased_account(user_id):
+    link = link_vinted or link_ka
+    bought = _has_purchased_account(user_id)
+    log.info("download_ad: ссылка user_id=%s username=%s bought=%s link=%s",
+             user_id, username or "", bought, link[:200])
+    if not bought:
         send(chat_id,
              "📥 Скачать объявление доступно после покупки хотя бы одного аккаунта.",
              keyboard=reply_keyboard())
@@ -1262,6 +1268,8 @@ def _handle_listing_link(chat_id, user_id, text):
         else:
             data = ka_parser.parse_url(link_ka)
     except Exception as error:  # noqa: BLE001
+        log.warning("download_ad: ошибка загрузки user_id=%s link=%s: %s",
+                    user_id, link[:200], error)
         error_text = (f"❌ Не получилось загрузить объявление: "
                       f"{html.escape(str(error)[:300])}")
         if status_id:
@@ -1272,6 +1280,8 @@ def _handle_listing_link(chat_id, user_id, text):
     try:
         _send_listing_to_chat(chat_id, data)
         _edit_or_delete_message(chat_id, status_id)
+        log.info("download_ad: отправлено user_id=%s username=%s link=%s",
+                 user_id, username or "", link[:200])
     except Exception as error:  # noqa: BLE001
         log.exception("не удалось отправить объявление в чат %s", chat_id)
         error_text = (f"❌ Не получилось отправить объявление: "
@@ -1330,7 +1340,7 @@ def handle_update(update):
         return
 
     # Ссылка на объявление KA/Vinted — скачиваем фото/описание/цену.
-    if _handle_listing_link(chat_id, user_id, text):
+    if _handle_listing_link(chat_id, user_id, text, username):
         return
 
     kind, action = _resolve(text)
