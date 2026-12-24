@@ -176,7 +176,7 @@ def run():
         results = queue.Queue()
         workers = {}
         in_flight = {}          # (kind, account_id) -> phone_id
-        awake = set()
+        awake = set(phone_ids)  # при простое выключим и те, что уже были включены
         cooldown_until = 0.0    # пауза, если пул прокси пуст
 
         def start_worker(phone_id):
@@ -197,6 +197,16 @@ def run():
                         break
                     in_flight.pop((kind, account_id), None)
                     if result_kind == "ok":
+                        # Автоотправка может завершиться статусом no_mail/failed —
+                        # снимаем флаг, иначе воркер будет бесконечно её повторять
+                        # и держать телефон включённым (жгутся минуты).
+                        if kind == "auto_send" and isinstance(payload, dict):
+                            status = (payload.get("status") or "").lower()
+                            if status in ("no_mail", "failed"):
+                                _mark_failed(
+                                    account_id,
+                                    payload.get("error") or f"автоотправка: {status}",
+                                )
                         awake.add(phone_id)
                         continue
                     if result_kind == "no_proxy":
