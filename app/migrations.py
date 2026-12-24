@@ -52,6 +52,7 @@ MISSING_COLUMNS = [
     ("accounts", "activation_updated_at", "TIMESTAMP"),
     ("accounts", "activation_attempts", "INTEGER DEFAULT 0"),
     ("accounts", "activation_cooldown_until", "TIMESTAMP"),
+    ("accounts", "activation_price_candidates", "TEXT"),
     ("accounts", "dialog_state", "VARCHAR(24)"),
     ("accounts", "dialog_error", "VARCHAR(500)"),
     ("accounts", "dialog_updated_at", "TIMESTAMP"),

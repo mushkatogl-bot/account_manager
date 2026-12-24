@@ -1166,6 +1166,27 @@ def account_bulk_auto_send():
     )
 
 
+@bp.route("/activation/prices")
+@login_required
+def activation_prices():
+    """Доступные цены BOB для активации телефона (только админ)."""
+    if current_user.role != "admin":
+        return jsonify(ok=False, error="Только админ"), 403
+    country = (request.args.get("country") or "DE").strip().upper()
+    if country not in ("DE", "AT"):
+        country = "DE"
+    from app import activation
+    try:
+        prices = [round(p, 2) for p in activation.get_prices(country)]
+    except Exception as error:  # noqa: BLE001
+        return jsonify(ok=False, error=str(error)[:300]), 502
+    unique = []
+    for price in prices:
+        if price > 0 and price not in unique:
+            unique.append(price)
+    return jsonify(ok=True, country=country, prices=unique)
+
+
 @bp.route("/accounts/bulk/activate", methods=["POST"])
 @login_required
 def account_bulk_activate():
@@ -1180,6 +1201,17 @@ def account_bulk_activate():
     country = (data.get("country") or "DE").strip().upper()
     if country not in ("DE", "AT"):
         country = "DE"
+    selected_prices = []
+    for raw_price in data.get("prices") or []:
+        try:
+            price = round(float(raw_price), 2)
+        except (TypeError, ValueError):
+            continue
+        if price > 0 and price not in selected_prices:
+            selected_prices.append(price)
+    selected_prices = selected_prices[:4]
+    if not selected_prices:
+        return jsonify(ok=False, error="Выбери хотя бы одну цену номера BOB"), 400
     results = []
     queued = 0
     skipped = 0
@@ -1228,12 +1260,14 @@ def account_bulk_activate():
         account.activation_phone = None
         account.activation_phone_cost = None
         account.activation_verified_at = None
+        account.activation_price_candidates = json.dumps(selected_prices)
         db.session.add(Log(
             user_id=current_user.id,
             username=current_user.username,
             action="activation_queued",
             target=email,
-            details=f"В очередь активации телефона; страна {country}; аккаунт #{account.id}",
+            details=(f"В очередь активации телефона; страна {country}; "
+                     f"цены BOB {selected_prices}; аккаунт #{account.id}"),
         ))
         queued += 1
         results.append({"id": acc_id, "ok": True, "email": email, "country": country})

@@ -201,6 +201,8 @@ class Account(db.Model):
         db.Integer, nullable=False, default=0, server_default="0"
     )
     activation_cooldown_until = db.Column(db.DateTime, nullable=True)
+    # JSON-список выбранных вручную цен BOB (по порядку попыток).
+    activation_price_candidates = db.Column(db.Text, nullable=True)
 
     # --- Авто-диалог между парой аккаунтов ---
     # queued / running / error / done

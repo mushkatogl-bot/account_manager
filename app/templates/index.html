@@ -623,14 +623,18 @@
       <div class="modal-body">
         <p class="mb-2">Выбрано аккаунтов: <strong id="activation-count">0</strong></p>
         <label class="form-label" for="activation-country">Страна номера</label>
-        <select id="activation-country" class="form-select">
+        <select id="activation-country" class="form-select" onchange="loadActivationPrices()">
           <option value="DE" selected>🇩🇪 Германия (по умолчанию)</option>
           <option value="AT">🇦🇹 Австрия</option>
         </select>
+        <div class="d-flex align-items-center gap-2 mt-3">
+          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="loadActivationPrices()">🔄 Обновить цены BOB</button>
+          <span class="small text-muted" id="activation-prices-status"></span>
+        </div>
+        <div id="activation-prices-list" class="mt-2 d-flex flex-wrap gap-2"></div>
         <div class="form-text mt-2">
-          Германия: BOB, 3/5/7-я цена по порядку, не дороже $1.50, до 4 номеров,
-          ждём SMS 2 мин, потом пауза 1 ч 10 мин.<br>
-          Австрия: BOB, не дороже $0.50, до 4 номеров.
+          Шлюз <strong>BOB</strong>. Отметь 1–4 цены по порядку: на каждой ждём SMS 2 мин,
+          потом переходим к следующей; после последней — пауза 1 ч 10 мин.
         </div>
       </div>
       <div class="modal-footer">
@@ -2516,6 +2520,53 @@ function openActivationModal() {
     if (count) count.textContent = ids.length;
     const el = document.getElementById("activationModal");
     if (el) bootstrap.Modal.getOrCreateInstance(el).show();
+    loadActivationPrices();
+}
+
+let activationPricesLoading = false;
+async function loadActivationPrices() {
+    const countrySel = document.getElementById("activation-country");
+    const country = countrySel ? countrySel.value : "DE";
+    const list = document.getElementById("activation-prices-list");
+    const statusEl = document.getElementById("activation-prices-status");
+    if (!list || activationPricesLoading) return;
+    activationPricesLoading = true;
+    list.innerHTML = "";
+    if (statusEl) statusEl.textContent = "Загружаю цены BOB…";
+    try {
+        const res = await fetch(`/activation/prices?country=${encodeURIComponent(country)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            if (statusEl) statusEl.textContent = data.error || "Не удалось загрузить цены";
+            return;
+        }
+        const prices = data.prices || [];
+        if (!prices.length) {
+            if (statusEl) statusEl.textContent = "Нет доступных цен";
+            return;
+        }
+        if (statusEl) statusEl.textContent = `Доступно цен: ${prices.length}. Выбери 1–4`;
+        prices.forEach((price, idx) => {
+            const id = `act-price-${country}-${idx}`;
+            const wrap = document.createElement("label");
+            wrap.className = "form-check form-check-inline m-0 px-2 py-1 border rounded";
+            wrap.innerHTML = `<input class="form-check-input me-1 act-price-check" type="checkbox" id="${id}" value="${Number(price).toFixed(2)}"> <span class="form-check-label small">$${Number(price).toFixed(2)}</span>`;
+            list.appendChild(wrap);
+        });
+        list.querySelectorAll(".act-price-check").forEach(cb => {
+            cb.addEventListener("change", function() {
+                const checked = list.querySelectorAll(".act-price-check:checked");
+                if (checked.length > 4) {
+                    this.checked = false;
+                    alert("Можно выбрать не больше 4 цен.");
+                }
+            });
+        });
+    } catch (error) {
+        if (statusEl) statusEl.textContent = "Ошибка связи с сайтом";
+    } finally {
+        activationPricesLoading = false;
+    }
 }
 
 
@@ -2524,6 +2575,14 @@ async function bulkActivate() {
     if (!ids.length) return;
     const countrySel = document.getElementById("activation-country");
     const country = countrySel ? countrySel.value : "DE";
+    const checked = Array.from(
+        document.querySelectorAll("#activation-prices-list .act-price-check:checked")
+    ).map(cb => Number(cb.value)).filter(v => v > 0);
+    if (!checked.length) {
+        alert("Отметь хотя бы одну цену BOB (или нажми «Обновить цены BOB»).");
+        return;
+    }
+    const prices = checked.slice(0, 4);
     const modalEl = document.getElementById("activationModal");
     if (modalEl) {
         const modal = bootstrap.Modal.getInstance(modalEl);
@@ -2535,7 +2594,7 @@ async function bulkActivate() {
         const res = await fetch("/accounts/bulk/activate", {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({ids, country}),
+            body: JSON.stringify({ids, country, prices}),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) {

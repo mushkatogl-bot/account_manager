@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import datetime, timedelta
@@ -90,8 +91,31 @@ def get_prices(country, service=SPANCH_SERVICE, gateway=SPANCH_GATEWAY):
     return sorted(values)
 
 
+def selected_price_candidates(account, max_numbers=None):
+    """Цены, выбранные вручную в модалке активации (JSON-список)."""
+    raw = (getattr(account, "activation_price_candidates", "") or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        try:
+            price = round(float(item), 2)
+        except (TypeError, ValueError):
+            continue
+        if price > 0 and price not in out:
+            out.append(price)
+    limit = int(max_numbers or current_app.config.get("ACTIVATION_MAX_NUMBERS", 4))
+    return out[:max(1, limit)]
+
+
 def price_candidates(country, max_numbers=None):
-    """Список maxPrice-кандидатов для номеров.
+    """Список maxPrice-кандидатов для номеров (запасной авто-режим).
 
     Германия: 3-я, 5-я, 7-я, 9-я цена по порядку из списка BOB (но не дороже
     лимита). Австрия: самые дешёвые по порядку в пределах лимита.
@@ -411,9 +435,12 @@ def activate_account(account_id, phone_id, log=None):
     switch_phone_proxy(phone_id, proxy, log=log)
     log(f"Активация #{account.id}: телефон {phone_id}, прокси #{proxy.id}, {country}")
 
-    candidates = price_candidates(country, max_numbers=max_numbers)
+    candidates = selected_price_candidates(account, max_numbers=max_numbers)
+    if not candidates:
+        candidates = price_candidates(country, max_numbers=max_numbers)
     if not candidates:
         raise ActivationError(f"Spanch не вернул цены для {country}")
+    log(f"Активация #{account.id}: цены BOB {candidates}")
     attempts = int(account.activation_attempts or 0)
     if attempts >= len(candidates):
         attempts = 0

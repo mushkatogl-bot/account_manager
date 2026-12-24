@@ -46,6 +46,16 @@ def test_price_candidates():
     print("OK: цены Spanch — Германия 3/5/7/9, Австрия дешёвые до лимита")
 
 
+def test_selected_price_candidates():
+    from types import SimpleNamespace
+    with app.app_context():
+        account = SimpleNamespace(activation_price_candidates='[0.91, 0.94, 0.94, 0.50]')
+        assert activation.selected_price_candidates(account) == [0.91, 0.94, 0.50]
+        account2 = SimpleNamespace(activation_price_candidates="")
+        assert activation.selected_price_candidates(account2) == []
+    print("OK: выбранные вручную цены BOB читаются по порядку")
+
+
 def test_normalize_local_phone():
     assert activation._normalize_local_phone("4367858220223", "AT") == "67858220223"
     assert activation._normalize_local_phone("4917639216362", "DE") == "17639216362"
@@ -56,6 +66,7 @@ def test_normalize_local_phone():
 if __name__ == "__main__":
     try:
         test_price_candidates()
+        test_selected_price_candidates()
         test_normalize_local_phone()
         print("Тесты активации пройдены")
     finally:
