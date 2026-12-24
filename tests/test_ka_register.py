@@ -190,6 +190,69 @@ def test_socks5_reg_proxy_replaced_for_ads_profile():
         assert fresh.status == "busy" and fresh.account_id == account.id
 
 
+def test_http_reg_proxy_replaced_with_fresh_from_pool():
+    """Новый профиль берёт свежую свободную HTTP-прокси из пула.
+
+    Даже если за аккаунтом уже закреплена старая HTTP-прокси регистрации,
+    профиль переводится на свободную из пула, а старая списывается.
+    """
+    with app.app_context():
+        admin = User.query.filter_by(username="admin").first()
+        account = Account(
+            created_by=admin.id, reg_date=datetime(2026, 12, 24).date(),
+            email="http-old@gmx.de", email_password="ep",
+            account_password="ap", status="Anmelden",
+        )
+        db.session.add(account)
+        db.session.flush()
+        old = Proxy(
+            owner_id=admin.id, purpose="reg", proxy_type="http",
+            host="old.anyip.io", port="1080", status="busy",
+            account_id=account.id,
+        )
+        fresh = Proxy(
+            owner_id=admin.id, purpose="reg", proxy_type="http",
+            host="new.anyip.io", port="1080", status="free",
+        )
+        db.session.add_all([old, fresh])
+        db.session.commit()
+
+        calls = {}
+        original = {
+            "configured": adspower.configured,
+            "find_profile": adspower.find_profile,
+            "build_fingerprint": adspower.build_fingerprint,
+            "group_id_by_name": adspower.group_id_by_name,
+            "create_profile": adspower.create_profile,
+        }
+        try:
+            adspower.configured = lambda owner_id=None: True
+
+            def _not_found(name, owner_id=None):
+                raise adspower.ProfileNotFound("no")
+
+            adspower.find_profile = _not_found
+            adspower.build_fingerprint = lambda: {"f": 1}
+            adspower.group_id_by_name = lambda name, owner_id=None: "grp1"
+
+            def _create(**kwargs):
+                calls.update(kwargs)
+                return "prof-fresh"
+
+            adspower.create_profile = _create
+            profile_id = adspower_profiles.create_for_account(account)
+        finally:
+            for name, func in original.items():
+                setattr(adspower, name, func)
+
+        assert profile_id == "prof-fresh"
+        assert calls["proxy_config"]["proxy_host"] == "new.anyip.io"
+        db.session.refresh(old)
+        db.session.refresh(fresh)
+        assert old.status == "dead" and old.account_id is None
+        assert fresh.status == "busy" and fresh.account_id == account.id
+
+
 if __name__ == "__main__":
     try:
         test_password_and_nick()
@@ -198,6 +261,8 @@ if __name__ == "__main__":
         print("OK: сохранение аккаунта, привязка прокси и AdsPower")
         test_socks5_reg_proxy_replaced_for_ads_profile()
         print("OK: SOCKS5-прокси регистрации заменена на HTTP для профиля")
+        test_http_reg_proxy_replaced_with_fresh_from_pool()
+        print("OK: новый профиль берёт свежую прокси из пула")
         print("Тесты авторегистрации KA пройдены")
     finally:
         with app.app_context():

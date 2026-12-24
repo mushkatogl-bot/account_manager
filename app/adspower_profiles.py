@@ -203,10 +203,14 @@ def create_for_account(account, actor=None):
             "сначала разберитесь с ним, чтобы не было дубля"
         )
 
-    # Если аккаунту уже закреплена мобильная прокси регистрации — используем
-    # её. Если закреплена старая обычная прокси, но в пуле есть свободная
-    # мобильная — переводим профиль на мобильную (старую списываем).
-    old_proxy = account.proxy_record
+    # Новым профилям берём свежую свободную HTTP-прокси из пула регистрации.
+    # Старую закреплённую за аккаунтом (например, прокси регистрации, уже
+    # использованную) списываем; если свободных нет — оставляем старую.
+    old_proxy = (
+        Proxy.query.filter_by(account_id=account.id, status="busy")
+        .order_by(Proxy.id.desc()).first()
+        or account.proxy_record
+    )
     replaced_old = None
     # Для профиля годится только HTTP-прокси регистрации: SOCKS5 (proxyany,
     # старый пул AnyIP) уже приводил к «Sperrung des Nutzerkontos».
@@ -214,10 +218,8 @@ def create_for_account(account, actor=None):
         owner_id=owner_id, purpose="reg", status="free"
     ).filter(Proxy.proxy_type == "http").first() is not None
 
-    if (old_proxy is not None and (old_proxy.purpose or "ads") == "reg"
-            and (old_proxy.proxy_type or "").lower() == "http"):
-        proxy = old_proxy
-    elif free_reg_exists:
+    proxy = None
+    if free_reg_exists:
         proxy = proxies.take_free(
             account, validate=True, owner_id=owner_id, purpose="reg",
             http_only=True, allow_reserved=(old_proxy is None),
@@ -228,10 +230,13 @@ def create_for_account(account, actor=None):
                 old_proxy.status = "dead"
                 old_proxy.account_id = None
                 old_proxy.assigned_at = None
-                old_proxy.note = "заменена: профиль переведён на мобильную регистрацию"[:255]
-        else:
-            proxy = old_proxy or _take_profile_proxy(account, owner_id, True)
-    else:
+                old_proxy.note = "заменена: профиль переведён на свежую прокси из пула"[:255]
+    if proxy is None and (
+        old_proxy is not None and (old_proxy.purpose or "ads") == "reg"
+        and (old_proxy.proxy_type or "").lower() == "http"
+    ):
+        proxy = old_proxy
+    if proxy is None:
         proxy = old_proxy or _take_profile_proxy(account, owner_id, True)
 
     if proxy is None:
