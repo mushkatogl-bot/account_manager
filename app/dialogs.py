@@ -96,6 +96,47 @@ def template_messages(template_id):
     return [{"role": role, "text": text} for role, text in DIALOG_TEMPLATES[index]]
 
 
+def plan_dialog_pairs(accounts):
+    """Разбивает выбранные аккаунты на пары (продавец, покупатель).
+
+    Аккаунты «Льёт с реги» (active_from_registration) НИКОГДА не пишут
+    первыми — они всегда продавцы, им пишет покупатель. Если среди
+    выбранных есть такие, покупатели берутся только из обычных аккаунтов
+    (один обычный может написать нескольким «льёт с реги»).
+    Возвращает (pairs, unpaired, error_text).
+    """
+    accounts = list(accounts)
+    if len(accounts) < 2:
+        return [], [], "Нужно выбрать минимум 2 аккаунта"
+    lsr = [a for a in accounts if a.active_from_registration is not None]
+    normal = [a for a in accounts if a.active_from_registration is None]
+    pairs = []
+    if lsr:
+        if not normal:
+            return [], [], ("Среди выбранных все «льют с реги» — нужен хотя бы "
+                            "один обычный аккаунт-покупатель")
+        # Каждому «льёт с реги» — покупатель из обычных (по кругу).
+        for index, seller in enumerate(lsr):
+            buyer = normal[index % len(normal)]
+            pairs.append((seller, buyer))
+        # Обычные, не занятые как покупатели, можем спарить между собой.
+        used_buyers = {buyer.id for _, buyer in pairs}
+        leftover = [n for n in normal if n.id not in used_buyers]
+        unpaired = []
+        while len(leftover) >= 2:
+            pairs.append((leftover.pop(0), leftover.pop(0)))
+        if leftover:
+            unpaired.append(leftover[0])
+        return pairs, unpaired, ""
+    # Все обычные — пары по порядку: первый продавец, второй покупатель.
+    index = 0
+    while index + 1 < len(normal):
+        pairs.append((normal[index], normal[index + 1]))
+        index += 2
+    unpaired = normal[index:] if index < len(normal) else []
+    return pairs, unpaired, ""
+
+
 def finish_dialog_pair(seller_id, buyer_id, message_count, *,
                        template_id=None, actor_username="Dialog"):
     """Записывает переписку в оба аккаунта и ставит им Pending TOP."""
@@ -160,7 +201,14 @@ def finish_dialog_pair(seller_id, buyer_id, message_count, *,
                 action="edit_account", target=acc.email,
                 details=f"Статус: {old_status} → Pending TOP (авто-диалог)",
             ))
-        acc.dialog_state = "done"
+        # Если аккаунт ещё участвует в других диалогах в очереди — не
+        # помечаем его done, пусть остаётся queued/running.
+        from app.models import DialogJob
+        active_other = DialogJob.query.filter(
+            DialogJob.state.in_(["queued", "running"]),
+            (DialogJob.seller_id == acc.id) | (DialogJob.buyer_id == acc.id),
+        ).first()
+        acc.dialog_state = "queued" if active_other else "done"
         acc.dialog_error = None
         acc.dialog_updated_at = now
 

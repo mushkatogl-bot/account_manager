@@ -1486,35 +1486,38 @@ def account_bulk_dialog():
     results = []
     queued = 0
     skipped = 0
-    if len(ids) % 2 == 1:
-        last = db.session.get(Account, ids[-1])
-        results.append({
-            "id": ids[-1], "ok": False,
-            "email": last.email if last else "",
-            "error": "нечётное количество — аккаунт остался без пары",
-        })
-        ids = ids[:-1]
-    if not ids:
-        return jsonify(ok=False, error="Нужно выбрать минимум 2 аккаунта",
+    accounts = []
+    for acc_id in ids:
+        account = db.session.get(Account, acc_id)
+        if account is None:
+            results.append({"id": acc_id, "ok": False, "error": "аккаунт не найден"})
+            continue
+        if account.dialog_state in ("queued", "running"):
+            skipped += 1
+            results.append({"id": account.id, "ok": True, "skipped": True,
+                            "email": account.email, "note": "уже в очереди диалога"})
+            continue
+        accounts.append(account)
+    if len(accounts) < 2:
+        return jsonify(ok=False, error="Нужно выбрать минимум 2 свободных аккаунта",
                        results=results), 400
 
-    for index in range(0, len(ids), 2):
-        seller = db.session.get(Account, ids[index])
-        buyer = db.session.get(Account, ids[index + 1])
-        if seller is None or buyer is None:
-            results.append({"id": ids[index], "ok": False, "error": "аккаунт не найден"})
-            continue
-        if (seller.dialog_state in ("queued", "running")
-                or buyer.dialog_state in ("queued", "running")):
-            skipped += 1
-            results.append({"id": seller.id, "ok": True, "skipped": True,
-                            "email": seller.email, "note": "уже в очереди диалога"})
-            continue
+    pairs, unpaired, error_text = dialogs.plan_dialog_pairs(accounts)
+    if error_text:
+        return jsonify(ok=False, error=error_text, results=results), 400
+    for acc in unpaired:
+        results.append({
+            "id": acc.id, "ok": False, "email": acc.email,
+            "error": "остался без пары",
+        })
+    template_base = DialogJob.query.count()
+
+    for seller, buyer in pairs:
         job = DialogJob.query.filter_by(
             seller_id=seller.id, buyer_id=buyer.id, state="error"
         ).order_by(DialogJob.id.desc()).first()
         if job is None:
-            template_id = DialogJob.query.count() % len(dialogs.DIALOG_TEMPLATES)
+            template_id = (template_base + queued) % len(dialogs.DIALOG_TEMPLATES)
             job = DialogJob(
                 seller_id=seller.id, buyer_id=buyer.id,
                 template_id=template_id, step=0, state="queued",
