@@ -211,16 +211,27 @@ def test_second_link_admin_highlight_modal_and_delay_page():
     assert 'class="am-second-link-copy"' not in user_html and "data-copy-url=" not in user_html
     print("OK: обычный пользователь вторую ссылку не видит")
 
-    # Если профиль AdsPower уже есть или есть куки — вход выполнен, не горит
+    # Профиль AdsPower создан 5 минут назад — подсветка/таймер уже погашены,
+    # но кнопка второй ссылки ещё 10 минут видна на главном экране.
     with app.app_context():
         acc = db.session.get(Account, account_id)
         acc.adspower_profile_id = "k1kprofile"
+        acc.adspower_created_at = datetime.utcnow() - timedelta(minutes=5)
         db.session.commit()
     logged_html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
     assert "data-second-link-seconds=" not in logged_html
+    assert 'class="am-second-link-copy"' in logged_html and "data-copy-url=" in logged_html
+    # Через 10 минут после входа ссылка пропадает с главного экрана.
+    with app.app_context():
+        acc = db.session.get(Account, account_id)
+        acc.adspower_created_at = datetime.utcnow() - timedelta(minutes=11)
+        db.session.commit()
+    old_html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
+    assert 'class="am-second-link-copy"' not in old_html and "data-copy-url=" not in old_html
     with app.app_context():
         acc = db.session.get(Account, account_id)
         acc.adspower_profile_id = None
+        acc.adspower_created_at = None
         acc.cookies_text = '[{"name": "x", "value": "1"}]'
         db.session.commit()
     cookies_html = admin_client.get("/?tab=pending").data.decode("utf-8", "replace")
@@ -229,7 +240,7 @@ def test_second_link_admin_highlight_modal_and_delay_page():
         acc = db.session.get(Account, account_id)
         acc.cookies_text = None
         db.session.commit()
-    print("OK: с профилем AdsPower или куки подсветка второй ссылки гаснет")
+    print("OK: после входа вторая ссылка видна 10 минут и пропадает с главной")
 
     with app.app_context():
         token = second_link.make_token(account_id)

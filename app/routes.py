@@ -34,6 +34,10 @@ def account_status_options():
 # карточке аккаунта и подсвечивать вторую ссылку в списке.
 REGISTRATION_LINK_VIEWERS = {"tkach", "max"}
 
+# Сколько минут после первого входа (создания профиля AdsPower/появления
+# кук) вторая ссылка ещё видна на главном экране, потом пропадает.
+SECOND_LINK_AFTER_LOGIN_MINUTES = 10
+
 
 def _can_view_registration_links(user):
     """Доступ к блокам ссылок регистрации: админу всегда, tkach и MAX — тоже."""
@@ -498,6 +502,7 @@ def index():
         account.second_link_left_seconds = 0
         account.second_link_at = None
         account.second_link_url = ""
+        account.second_link_show = False
     if can_view_registration_links and all_accounts:
         now_utc = datetime.utcnow()
         ids = [account.id for account in all_accounts]
@@ -524,15 +529,30 @@ def index():
             if message is None:
                 continue
             info = second_link.reminder_info(message, now=now_utc)
-            # Если профиль AdsPower уже есть или есть куки — вход выполнен,
-            # вторая ссылка больше не горит (ссылка остаётся в карточке).
-            logged_in = bool((account.adspower_profile_id or "").strip()) or bool(
-                (account.cookies_text or "").strip()
+            # Вход выполнен, если профиль AdsPower уже создавали или есть куки.
+            # Время первого входа — самая ранняя из известных отметок.
+            login_times = [
+                stamp for stamp in (
+                    account.adspower_created_at, account.adspower_cookies_at,
+                ) if stamp is not None
+            ]
+            login_at = min(login_times) if login_times else None
+            logged_in = (
+                login_at is not None
+                or bool((account.adspower_profile_id or "").strip())
+                or bool((account.cookies_text or "").strip())
+            )
+            # После первого входа ссылка ещё 10 минут видна на главном экране,
+            # потом пропадает (в карточке аккаунта она остаётся).
+            linger = (
+                login_at is not None
+                and now_utc - login_at <= timedelta(minutes=SECOND_LINK_AFTER_LOGIN_MINUTES)
             )
             account.second_link_active = info["active"] and not logged_in
             account.second_link_left_seconds = info["left_seconds"]
             account.second_link_at = info["at"]
             account.second_link_url = info["url"]
+            account.second_link_show = bool(info["url"]) and (not logged_in or linger)
 
     # --- Вкладки (5 штук) ---
     work    = [a for a in all_accounts if a.is_work_tab]

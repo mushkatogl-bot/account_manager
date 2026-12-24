@@ -252,7 +252,7 @@
                             {% if can_view_links and a.second_link_active %}
                             <span class="am-second-link-badge" data-second-link-seconds="{{ a.second_link_left_seconds }}" title="Пришла вторая ссылка на регистрацию {{ a.second_link_at.strftime('%d.%m.%Y %H:%M') }} UTC — осталось 48 ч на создание аккаунта">⏰ 2-я ссылка · осталось <span data-second-link-left>{{ a.second_link_left_seconds|review_time }}</span></span>
                             {% endif %}
-                            {% if can_view_links and a.second_link_url %}
+                            {% if can_view_links and a.second_link_show %}
                             <button type="button" class="am-second-link-copy" data-copy-url="{{ a.second_link_url }}" onclick="event.stopPropagation(); copySecondLinkFromRow(this)" title="Скопировать вторую ссылку регистрации">📋 копировать</button>
                             {% endif %}
                             {% if current_user.role == 'admin' and a.auto_send %}<span class="am-auto-send-badge" title="Ждёт автоотправки ссылки через облачный телефон">☁️ ждёт</span>{% endif %}
