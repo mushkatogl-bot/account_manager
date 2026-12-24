@@ -366,20 +366,20 @@ def test_only_pending_tab_and_test_email():
     print("OK: опрашиваются «Ожидание» и «В работе», тестовый адрес ограничивает")
 
 
-def test_anmelden_not_polled():
-    """Аккаунты в статусе «Anmelden» почту не опрашиваем."""
+def test_anmelden_is_polled():
+    """Аккаунты в статусе «Anmelden» почту опрашиваем."""
     with app.app_context():
         admin = User.query.filter_by(username="admin").one()
         waiting = Account(
             created_by=admin.id, reg_date=date(2026, 1, 1),
-            email="anmelden-skip@example.com", email_password="p",
+            email="anmelden-poll@example.com", email_password="p",
             account_password="a", status="Anmelden",
         )
         db.session.add(waiting)
         db.session.commit()
         ready = [a.email for a in mailpoll.poll_accounts()]
-        assert "anmelden-skip@example.com" not in ready, ready
-    print("OK: «Anmelden» не попадает в опрос почты")
+        assert "anmelden-poll@example.com" in ready, ready
+    print("OK: «Anmelden» попадает в опрос почты")
 
 
 def test_sold_account_mail_until_blocked():
@@ -744,7 +744,7 @@ if __name__ == "__main__":
         test_poll_one_saves_messages()
         test_auth_error_backoff()
         test_only_pending_tab_and_test_email()
-        test_anmelden_not_polled()
+        test_anmelden_is_polled()
         test_outcome_changes_account()
         test_receipt_confirms_ticket()
         test_blocked_mail_sets_gesperrt()

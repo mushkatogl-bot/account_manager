@@ -124,10 +124,6 @@ def poll_accounts():
         if test_email and (account.email or "").strip().lower() != test_email:
             continue
 
-        # «Anmelden» — аккаунт ещё не вошёл, почту в этом статусе не проверяем.
-        if (account.status or "").strip().lower() == "anmelden":
-            continue
-
         # «ALL gesperrt» не опрашиваем вообще: аккаунт закрыт навсегда.
         if account.tab_category == "invalid":
             continue
