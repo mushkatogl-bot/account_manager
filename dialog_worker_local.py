@@ -146,8 +146,8 @@ def acquire_single_instance():
         return False
 
 
-def robust_click(locator, timeout=8000):
-    """Клик с обходом перехвата оверлеями (обычный → force → JS)."""
+def robust_click(locator, timeout=5000):
+    """Клик с обходом перехвата оверлеями (обычный → JS → force)."""
     try:
         if not locator.count():
             return False
@@ -158,13 +158,14 @@ def robust_click(locator, timeout=8000):
         return True
     except Exception:
         pass
+    # JS-клик не зависит от перекрывающих элементов и точно бьёт по кнопке
     try:
-        locator.click(timeout=3000, force=True)
+        locator.evaluate("el => el.click()")
         return True
     except Exception:
         pass
     try:
-        locator.evaluate("el => el.click()")
+        locator.click(timeout=2000, force=True)
         return True
     except Exception:
         return False
