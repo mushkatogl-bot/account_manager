@@ -538,6 +538,46 @@ def test_admin_queues_existing_accounts_of_other_owner():
     print("OK: повторно уже стоящий в очереди аккаунт пропускается")
 
 
+def test_registration_prefers_own_socks5_before_admin_http():
+    """Для MAX его свободные ads-socks5 берутся раньше общего HTTP админа."""
+    with app.app_context():
+        owner_id = _user("max_pool_owner", "user")
+        own_socks = Proxy(
+            owner_id=owner_id, proxy_type="socks5", host="max-socks.example",
+            port="1080", username="u", password="p", purpose="ads",
+            status="free", note="",
+        )
+        admin_http = Proxy(
+            owner_id=ADMIN_ID, proxy_type="http", host="admin-http.example",
+            port="1080", username="u", password="p", purpose="reg",
+            status="free", note="exit 9.9.9.9",
+        )
+        db.session.add_all([own_socks, admin_http])
+        db.session.commit()
+        own_id = own_socks.id
+        original = ka_register.check_proxy_for_registration
+
+        def fake_check(proxy):
+            return {"ip": "1.1.1.1", "plz": "10115", "city": "Berlin",
+                    "region": "", "isp": ""}, ""
+
+        ka_register.check_proxy_for_registration = fake_check
+        try:
+            picked, geo = ka_register._pick_registration_proxy(
+                owner_id, "reg", set(), lambda *_: None
+            )
+            assert picked is not None and picked.id == own_id, picked
+            assert picked.owner_id == owner_id and picked.proxy_type == "socks5"
+            assert ka_register.has_free_registration_proxy(owner_id, "reg") is True
+        finally:
+            ka_register.check_proxy_for_registration = original
+        Proxy.query.filter(Proxy.host.in_(["max-socks.example", "admin-http.example"])).delete(
+            synchronize_session=False
+        )
+        db.session.commit()
+    print("OK: MAX — свои socks5-прокси раньше общего HTTP пула админа")
+
+
 def test_registration_proxy_from_shared_pools():
     """Регистрация чужого аккаунта берёт прокси из общего пула админа,
     а если там пусто — из обычного пула владельца (те же AnyIP)."""
@@ -778,6 +818,7 @@ if __name__ == "__main__":
         test_links_visible_for_tkach_and_max_only()
         test_register_existing_account_updates_same_row()
         test_admin_queues_existing_accounts_of_other_owner()
+        test_registration_prefers_own_socks5_before_admin_http()
         test_registration_proxy_from_shared_pools()
         test_registration_prefers_reserved_proxies()
         test_anmelden_becomes_online_on_profile_or_cookies()

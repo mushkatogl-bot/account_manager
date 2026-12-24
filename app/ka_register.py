@@ -1044,16 +1044,25 @@ def registration_proxy_sources(owner_id, purpose="reg"):
         if source_owner and (source_owner, source_pool) not in sources:
             sources.append((source_owner, source_pool))
 
-    # 1) родной пул регистрации владельца аккаунта
+    # 1) родные пулы владельца: сначала регистрация, потом обычный (там те
+    # же AnyIP; у MAX, например, свободные прокси лежат в ads-socks5).
     add(owner_id, "reg")
+    add(owner_id, "ads")
     # 2) общий пул регистрации админов
     for admin_id in admin_ids:
         add(admin_id, "reg")
-    # 3) запасной вариант — обычные пулы (там те же AnyIP)
-    add(owner_id, "ads")
+    # 3) запасной вариант — обычные пулы админов
     for admin_id in admin_ids:
         add(admin_id, "ads")
     return sources
+
+
+def registration_source_groups(owner_id, purpose="reg"):
+    """(свои источники владельца, чужие/общие источники)."""
+    sources = registration_proxy_sources(owner_id, purpose)
+    own = [s for s in sources if s[0] == owner_id]
+    others = [s for s in sources if s[0] != owner_id]
+    return own, others
 
 
 def registration_refill_owner(owner_id):
@@ -1095,6 +1104,18 @@ def has_free_registration_proxy(owner_id, purpose="reg"):
             .first()
         ):
             return True
+    # Для своего владельца допускаем и socks5-прокси из его пулов
+    # (например, у MAX свободные anyip лежат в ads-socks5).
+    own_sources, _others = registration_source_groups(owner_id, purpose)
+    for source_owner, source_pool in own_sources:
+        if (
+            Proxy.query.filter_by(
+                owner_id=source_owner, status="free", purpose=source_pool
+            )
+            .filter(Proxy.proxy_type == "socks5")
+            .first()
+        ):
+            return True
     return False
 
 
@@ -1131,22 +1152,42 @@ def _pick_registration_proxy(owner_id, purpose, tried, log):
             seen.add(row.id)
             candidates.append(row)
 
-    for source_owner, source_pool in sources:
-        rows = (
-            Proxy.query.filter_by(
-                owner_id=source_owner, status="free", purpose=source_pool
+    # Сначала HTTP-прокси своих пулов владельца, затем socks5 своих пулов
+    # (у MAX свободные — AnyIP socks5), и только потом общие пулы админа.
+    own_sources, other_sources = registration_source_groups(owner_id, pool)
+    for group, allow_socks5 in ((own_sources, True), (other_sources, False)):
+        for source_owner, source_pool in group:
+            rows = (
+                Proxy.query.filter_by(
+                    owner_id=source_owner, status="free", purpose=source_pool
+                )
+                # Регистрация — только HTTP: SOCKS5 (proxyany и старый AnyIP)
+                # на практике приводит к блокировке нового аккаунта.
+                .filter(Proxy.proxy_type == "http")
+                .filter(Proxy.reg_priority == 0)
+                .order_by(Proxy.id.asc())
+                .all()
             )
-            # Регистрация — только HTTP: SOCKS5 (proxyany и старый AnyIP)
-            # на практике приводит к блокировке нового аккаунта.
-            .filter(Proxy.proxy_type == "http")
-            .filter(Proxy.reg_priority == 0)
-            .order_by(Proxy.id.asc())
-            .all()
-        )
-        for row in rows:
-            if row.id not in seen:
-                seen.add(row.id)
-                candidates.append(row)
+            for row in rows:
+                if row.id not in seen:
+                    seen.add(row.id)
+                    candidates.append(row)
+        if allow_socks5:
+            for source_owner, source_pool in group:
+                rows = (
+                    Proxy.query.filter_by(
+                        owner_id=source_owner, status="free",
+                        purpose=source_pool,
+                    )
+                    .filter(Proxy.proxy_type == "socks5")
+                    .filter(Proxy.reg_priority == 0)
+                    .order_by(Proxy.id.asc())
+                    .all()
+                )
+                for row in rows:
+                    if row.id not in seen:
+                        seen.add(row.id)
+                        candidates.append(row)
     used_ips = set()
     for source_owner, source_pool in sources:
         used_ips |= used_registration_ips(source_owner, source_pool)
