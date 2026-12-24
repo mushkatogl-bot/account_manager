@@ -1139,8 +1139,9 @@ def show_download_prompt(chat_id, user_id):
     show_screen(chat_id, caption, menu_buttons())
 
 
-def _listing_caption(data):
-    """Короткая подпись к фото: название, цена, характеристики, город."""
+def _listing_caption(data, description=""):
+    """Подпись к фото как в канале: название, цена, характеристики, город
+    и описание цитатой, если всё умещается в лимит подписи Telegram."""
     lines = []
     title = (data.get("title") or "").strip()
     if title:
@@ -1158,13 +1159,22 @@ def _listing_caption(data):
     location = (data.get("location") or "").strip()
     if location:
         lines.append(f"📍 {html.escape(location, quote=False)}")
-    return ("\n".join(lines) or "🪧 Объявление")[:1024]
+    caption = "\n".join(lines) or "🪧 Объявление"
+    if description:
+        caption = caption + "\n" + ka_bot.build_quote(description)
+    return caption[:CAPTION_LIMIT] if not description else caption
 
 
 def _send_listing_to_chat(chat_id, data):
-    """Шлёт фото объявления (группами), подпись с ценой и отдельно описание."""
-    caption = _listing_caption(data)
+    """Шлёт объявление одним постом, как в канале: фото + подпись с ценой
+    и описанием. Длинное описание уходит следом цитатой."""
     description = (data.get("description") or "").strip()
+    caption = _listing_caption(data)
+    rest_description = ""
+    if description and ka_bot._plain_len(caption) + 2 + len(description) <= 1020:
+        caption = _listing_caption(data, description)
+    elif description:
+        rest_description = description
     images = list(data.get("images") or [])[:30]
     caption_delivered = False
     sent_photos = False
@@ -1214,13 +1224,23 @@ def _send_listing_to_chat(chat_id, data):
         send(chat_id, caption)
         caption_delivered = True
 
-    if description:
-        escaped = html.escape(description, quote=False)
-        chunks = ka_bot.split_text(escaped, 3500)
-        for index, chunk in enumerate(chunks):
-            prefix = ("📝 <b>Описание</b>\n\n" if index == 0
-                      else "📝 <b>Описание (продолжение)</b>\n\n")
-            send(chat_id, prefix + chunk)
+    if rest_description:
+        for chunk in ka_bot.split_text(rest_description, 3500):
+            send(chat_id, ka_bot.build_quote(chunk, expandable=True))
+
+
+def _edit_or_delete_message(chat_id, message_id, text=None):
+    """Служебное сообщение «Загружаю…»: заменить на ошибку или удалить."""
+    if not message_id:
+        return
+    try:
+        if text is None:
+            _api("deleteMessage", json={"chat_id": chat_id, "message_id": message_id})
+        else:
+            _api("editMessageText", json={"chat_id": chat_id, "message_id": message_id,
+                                          "text": text, "parse_mode": "HTML"})
+    except Exception:  # noqa: BLE001 — служебное сообщение не должно ломать выдачу
+        pass
 
 
 def _handle_listing_link(chat_id, user_id, text):
@@ -1234,22 +1254,32 @@ def _handle_listing_link(chat_id, user_id, text):
              "📥 Скачать объявление доступно после покупки хотя бы одного аккаунта.",
              keyboard=reply_keyboard())
         return True
-    send(chat_id, "⏳ Загружаю объявление…")
+    status = send(chat_id, "⏳ Загружаю объявление…")
+    status_id = (status or {}).get("message_id") if isinstance(status, dict) else None
     try:
         if link_vinted:
             data = vinted_parser.parse_url(link_vinted)
         else:
             data = ka_parser.parse_url(link_ka)
     except Exception as error:  # noqa: BLE001
-        send(chat_id, f"❌ Не получилось загрузить объявление: "
+        error_text = (f"❌ Не получилось загрузить объявление: "
                       f"{html.escape(str(error)[:300])}")
+        if status_id:
+            _edit_or_delete_message(chat_id, status_id, error_text)
+        else:
+            send(chat_id, error_text)
         return True
     try:
         _send_listing_to_chat(chat_id, data)
+        _edit_or_delete_message(chat_id, status_id)
     except Exception as error:  # noqa: BLE001
         log.exception("не удалось отправить объявление в чат %s", chat_id)
-        send(chat_id, f"❌ Не получилось отправить объявление: "
+        error_text = (f"❌ Не получилось отправить объявление: "
                       f"{html.escape(str(error)[:200])}")
+        if status_id:
+            _edit_or_delete_message(chat_id, status_id, error_text)
+        else:
+            send(chat_id, error_text)
     return True
 
 

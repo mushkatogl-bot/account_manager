@@ -109,8 +109,27 @@ with mock.patch.object(shopbot.requests, "post", fake_post), \
         group = next(e for e in REQ if e["method"] == "sendMediaGroup")
         media = json.loads(group["data"]["media"])
         assert "Test Artikel" in media[0]["caption"] and "12 €" in media[0]["caption"]
+        assert "Schöner Artikel" in media[0]["caption"], media[0]["caption"]
+        assert "<blockquote>" in media[0]["caption"], media[0]["caption"]
         texts = [((e["json"] or {}).get("text") or "") for e in REQ if e["method"] == "sendMessage"]
-        assert any("Schöner Artikel" in t for t in texts), texts
+        assert not any("Schöner Artikel" in t for t in texts), texts
+        assert any(e["method"] == "deleteMessage" for e in REQ), [e["method"] for e in REQ]
+        print("OK: короткое описание идёт цитатой в подписи, как в канале")
+
+        # длинное описание не влезает в подпись — уходит следом цитатой
+        REQ.clear()
+        large = dict(fake_listing)
+        large["description"] = "Очень длинное описание товара. " * 60
+        with mock.patch.object(shopbot.ka_parser, "parse_url", lambda url: dict(large)):
+            shopbot.handle_update({
+                "message": {"chat": {"id": 555}, "from": {"id": 555}, "text":
+                "https://www.kleinanzeigen.de/s-anzeige/test/123456789-1-1"},
+            })
+        group = next(e for e in REQ if e["method"] == "sendMediaGroup")
+        media = json.loads(group["data"]["media"])
+        assert "Очень длинное" not in media[0]["caption"]
+        quoted = [((e["json"] or {}).get("text") or "") for e in REQ if e["method"] == "sendMessage"]
+        assert any("<blockquote expandable>" in t and "Очень длинное" in t for t in quoted), quoted
 
         # кнопка/команда download
         REQ.clear()
