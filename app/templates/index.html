@@ -194,6 +194,7 @@
         {% if current_user.role == 'admin' %}
         <button type="button" class="btn btn-sm btn-outline-info" onclick="bulkAutoSend()">☁️ Отправить ссылки</button>
         <button type="button" class="btn btn-sm btn-outline-warning" onclick="openActivationModal()">📱 Активировать</button>
+        <button type="button" class="btn btn-sm btn-outline-dark" onclick="bulkDialog()">💬 Создать диалог</button>
         {% endif %}
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="bulkClear()">Снять</button>
     </div>
@@ -254,6 +255,9 @@
                             {% endif %}
                             {% if a.activation_state in ('queued', 'running', 'cooldown', 'failed', 'profile_error') %}
                             <span class="am-activation-badge {% if a.activation_state in ('failed', 'profile_error') %}am-activation-error{% endif %}" title="{{ a.activation_error or 'Активация телефона' }}">{% if a.activation_state == 'queued' %}⏳ активация{% elif a.activation_state == 'running' %}📱 активация{% elif a.activation_state == 'cooldown' %}⏸ пауза{% elif a.activation_state == 'profile_error' %}⚠️ профиль{% else %}⚠️ ошибка{% endif %}</span>
+                            {% endif %}
+                            {% if a.dialog_state in ('queued', 'running', 'error') %}
+                            <span class="am-activation-badge {% if a.dialog_state == 'error' %}am-activation-error{% endif %}" title="{{ a.dialog_error or 'Авто-диалог между парой аккаунтов' }}">{% if a.dialog_state == 'error' %}⚠️ диалог{% else %}💬 диалог{% endif %}</span>
                             {% endif %}
                             {% if a.adspower_created_at %}
                             <span class="am-profile-time" title="Профиль Ads Browser создан {{ a.adspower_created_at.strftime('%d.%m.%Y %H:%M') }} UTC">🕒 {{ a.adspower_created_at.strftime('%d.%m %H:%M') }}</span>
@@ -902,6 +906,11 @@
               <hr>
               <label class="form-label">📱 Активация телефона</label>
               <div class="small text-muted" id="e_activation_info" style="white-space:pre-line">—</div>
+            </div>
+            <div class="col-12" id="e_dialog_block">
+              <hr>
+              <label class="form-label">💬 Авто-диалог</label>
+              <div class="small text-muted" id="e_dialog_info" style="white-space:pre-line">—</div>
             </div>
             {% endif %}
 
@@ -1651,6 +1660,21 @@ async function openAccount(id) {
         actInfo.textContent = lines.length ? lines.join("\n") : "—";
     }
 
+    const dialogInfo = document.getElementById("e_dialog_info");
+    if (dialogInfo) {
+        const dLines = [];
+        const dLabels = {
+            queued: "⏳ в очереди",
+            running: "💬 идёт диалог",
+            error: "⚠️ остановлен (ошибка)",
+            done: "✅ диалог завершён",
+        };
+        if (data.dialog_state) dLines.push("Статус: " + (dLabels[data.dialog_state] || data.dialog_state));
+        if (data.dialog_error) dLines.push("Ошибка: " + data.dialog_error);
+        if (data.dialog_updated_at) dLines.push("Обновлено: " + data.dialog_updated_at);
+        dialogInfo.textContent = dLines.length ? dLines.join("\n") : "—";
+    }
+
     const firstInput = document.getElementById("e_first_link");
     if (firstInput) {
         const firstLink = data.first_link || "";
@@ -2294,6 +2318,49 @@ async function bulkAds(action) {
         if (action === "create" || action === "snapshot-delete") {
             setTimeout(() => location.reload(), 800);
         }
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        if (status) status.textContent = "";
+    }
+}
+
+
+async function bulkDialog() {
+    const ids = bulkSelected();
+    if (ids.length < 2) {
+        alert("Выбери минимум 2 аккаунта.");
+        return;
+    }
+    if (ids.length % 2 !== 0) {
+        alert("Нужно чётное количество аккаунтов — они разбиваются на пары.");
+        return;
+    }
+    if (!confirm(`Создать диалоги для ${ids.length} аккаунтов (${ids.length / 2} пар)?\n\n` +
+                 "Аккаунты разобьются на пары по порядку: первый — продавец, второй — покупатель. " +
+                 "Пары обрабатываются по очереди.")) return;
+    const status = document.getElementById("bulk-status");
+    if (status) status.textContent = "Ставлю диалоги в очередь…";
+    try {
+        const res = await fetch("/accounts/bulk/dialog", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || "Не удалось поставить диалоги в очередь");
+            if (status) status.textContent = "";
+            return;
+        }
+        const failed = (data.results || []).filter(r => !r.ok);
+        if (status) status.textContent = `Пар в очереди: ${data.done}` +
+            (data.skipped ? `, пропущено: ${data.skipped}` : "");
+        if (failed.length) {
+            alert(`Пар в очереди: ${data.done}.\nНе получилось:\n` +
+                failed.map(r => `${r.email || ("#" + r.id)}: ${r.error}`).join("\n"));
+        }
+        bulkClear();
+        setTimeout(() => location.reload(), 700);
     } catch (error) {
         alert("Ошибка связи с сайтом: " + error);
         if (status) status.textContent = "";

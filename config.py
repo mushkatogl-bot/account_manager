@@ -205,3 +205,7 @@ class Config:
     ACTIVATION_GERMANY_MAX_PRICE = float(
         os.environ.get("ACTIVATION_GERMANY_MAX_PRICE", "1.50")
     )
+    # Токен локального воркера авто-диалогов (AdsPower на ПК админа).
+    DIALOG_WORKER_TOKEN = os.environ.get(
+        "DIALOG_WORKER_TOKEN", "dialog-local-2026"
+    ).strip()

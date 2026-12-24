@@ -202,6 +202,12 @@ class Account(db.Model):
     )
     activation_cooldown_until = db.Column(db.DateTime, nullable=True)
 
+    # --- Авто-диалог между парой аккаунтов ---
+    # queued / running / error / done
+    dialog_state = db.Column(db.String(24), nullable=True)
+    dialog_error = db.Column(db.String(500), nullable=True)
+    dialog_updated_at = db.Column(db.DateTime, nullable=True)
+
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     creator = db.relationship("User", foreign_keys=[created_by], lazy=True)
@@ -757,6 +763,26 @@ class Unsubscribe(db.Model):
 # ============================================================
 # ЛОГИ
 # ============================================================
+class DialogJob(db.Model):
+    """Задача авто-диалога для пары аккаунтов (продавец + покупатель)."""
+    __tablename__ = "dialog_jobs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    seller_id = db.Column(db.Integer, nullable=False)
+    buyer_id = db.Column(db.Integer, nullable=False)
+    template_id = db.Column(db.Integer, nullable=False, default=0)
+    step = db.Column(db.Integer, nullable=False, default=0)
+    # queued / running / done / error
+    state = db.Column(db.String(16), nullable=False, default="queued")
+    error = db.Column(db.String(500), nullable=True)
+    worker_message = db.Column(db.String(255), nullable=True)
+    created_by = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    started_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class Log(db.Model):
     __tablename__ = "logs"
 

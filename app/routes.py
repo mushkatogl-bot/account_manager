@@ -9,8 +9,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, timedelta
 from math import isfinite
 
-from app.models import Account, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage, User
-from app import db, shop, proxies, second_link
+from app.models import Account, DialogJob, Log, Unsubscribe, SupportTicket, StatusHistory, WorkIncome, UserAvatar, AccountEmailCharge, ActiveFromRegistration, ReliabilityBadge, ShopOrder, MailMessage, User
+from app import db, shop, proxies, second_link, dialogs
 from sqlalchemy import select
 
 bp = Blueprint("routes", __name__)
@@ -1240,6 +1240,222 @@ def account_bulk_activate():
 
 
 # ============================================================
+# АВТО-ДИАЛОГИ МЕЖДУ ПАРАМИ АККАУНТОВ
+# ============================================================
+def _dialog_worker_token_ok():
+    token = (current_app.config.get("DIALOG_WORKER_TOKEN") or "").strip()
+    if not token:
+        return True
+    got = (request.headers.get("X-Dialog-Token") or "").strip()
+    return bool(got) and compare_digest(got, token)
+
+
+def _dialog_account_payload(account):
+    return {
+        "id": account.id,
+        "email": account.email or "",
+        "nick": account.nick or "",
+        "owner_id": account.created_by or 1,
+        "profile_id": account.adspower_profile_id or "",
+    }
+
+
+def _dialog_stop_job(job, message, *, usernames=None):
+    now = datetime.utcnow()
+    job.state = "error"
+    job.error = (message or "ошибка диалога")[:500]
+    job.updated_at = now
+    for acc_id in (job.seller_id, job.buyer_id):
+        acc = db.session.get(Account, acc_id)
+        if acc is not None:
+            acc.dialog_state = "error"
+            acc.dialog_error = (message or "ошибка диалога")[:500]
+            acc.dialog_updated_at = now
+    db.session.add(Log(
+        user_id=job.created_by, username="Dialog", action="dialog_error",
+        target=f"#{job.id}",
+        details=(message or "")[:500],
+    ))
+    db.session.commit()
+
+
+@bp.route("/accounts/bulk/dialog", methods=["POST"])
+@login_required
+def account_bulk_dialog():
+    """Разбивает выбранные аккаунты на пары и ставит авто-диалоги в очередь."""
+    if current_user.role != "admin":
+        return jsonify(ok=False, error="Авто-диалоги может запускать только админ"), 403
+    data = request.get_json(silent=True) or {}
+    ids = []
+    for raw_id in data.get("ids") or []:
+        try:
+            ids.append(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+    now = datetime.utcnow()
+    results = []
+    queued = 0
+    skipped = 0
+    if len(ids) % 2 == 1:
+        last = db.session.get(Account, ids[-1])
+        results.append({
+            "id": ids[-1], "ok": False,
+            "email": last.email if last else "",
+            "error": "нечётное количество — аккаунт остался без пары",
+        })
+        ids = ids[:-1]
+    if not ids:
+        return jsonify(ok=False, error="Нужно выбрать минимум 2 аккаунта",
+                       results=results), 400
+
+    for index in range(0, len(ids), 2):
+        seller = db.session.get(Account, ids[index])
+        buyer = db.session.get(Account, ids[index + 1])
+        if seller is None or buyer is None:
+            results.append({"id": ids[index], "ok": False, "error": "аккаунт не найден"})
+            continue
+        if (seller.dialog_state in ("queued", "running")
+                or buyer.dialog_state in ("queued", "running")):
+            skipped += 1
+            results.append({"id": seller.id, "ok": True, "skipped": True,
+                            "email": seller.email, "note": "уже в очереди диалога"})
+            continue
+        job = DialogJob.query.filter_by(
+            seller_id=seller.id, buyer_id=buyer.id, state="error"
+        ).order_by(DialogJob.id.desc()).first()
+        if job is None:
+            template_id = DialogJob.query.count() % len(dialogs.DIALOG_TEMPLATES)
+            job = DialogJob(
+                seller_id=seller.id, buyer_id=buyer.id,
+                template_id=template_id, step=0, state="queued",
+                created_by=current_user.id, created_at=now, updated_at=now,
+            )
+            db.session.add(job)
+        else:
+            # После ручной правки продолжаем с сохранённого шага.
+            job.state = "queued"
+            job.error = None
+            job.worker_message = None
+            job.updated_at = now
+        for acc in (seller, buyer):
+            acc.dialog_state = "queued"
+            acc.dialog_error = None
+            acc.dialog_updated_at = now
+        db.session.add(Log(
+            user_id=current_user.id, username=current_user.username,
+            action="dialog_queued", target=f"{seller.email} ↔ {buyer.email}",
+            details=f"Пара #{seller.id}/{buyer.id}, шаблон {job.template_id}",
+        ))
+        queued += 1
+        results.append({"id": seller.id, "ok": True,
+                        "email": seller.email, "buyer": buyer.email})
+    db.session.commit()
+    return jsonify(ok=True, done=queued, skipped=skipped, results=results)
+
+
+@bp.route("/api/dialog-worker/next")
+def dialog_worker_next():
+    """Локальный воркер забирает следующую пару (или продолжает running)."""
+    if not _dialog_worker_token_ok():
+        return jsonify(ok=False, error="forbidden"), 403
+    from app import adspower_profiles
+    while True:
+        job = (
+            DialogJob.query
+            .filter(DialogJob.state.in_(["queued", "running"]))
+            .order_by(DialogJob.id.asc())
+            .first()
+        )
+        if job is None:
+            return jsonify(ok=True, job=None)
+        now = datetime.utcnow()
+        if job.state == "queued":
+            job.state = "running"
+            job.started_at = job.started_at or now
+            job.updated_at = now
+            db.session.commit()
+        seller = db.session.get(Account, job.seller_id)
+        buyer = db.session.get(Account, job.buyer_id)
+        if seller is None or buyer is None:
+            _dialog_stop_job(job, "один из аккаунтов пары не найден")
+            continue
+        failure = ""
+        for acc in (seller, buyer):
+            if not acc.adspower_profile_id:
+                try:
+                    adspower_profiles.recreate_for_account(acc)
+                except Exception as error:  # noqa: BLE001
+                    db.session.rollback()
+                    failure = f"профиль {acc.email}: {error}"
+                    break
+        if failure:
+            _dialog_stop_job(job, failure)
+            continue
+        db.session.commit()
+        return jsonify(ok=True, job={
+            "id": job.id,
+            "template_id": job.template_id,
+            "step": int(job.step or 0),
+            "messages": dialogs.template_messages(job.template_id),
+            "seller": _dialog_account_payload(seller),
+            "buyer": _dialog_account_payload(buyer),
+        })
+
+
+@bp.route("/api/dialog-worker/progress", methods=["POST"])
+def dialog_worker_progress():
+    if not _dialog_worker_token_ok():
+        return jsonify(ok=False, error="forbidden"), 403
+    data = request.get_json(silent=True) or {}
+    job = db.session.get(DialogJob, int(data.get("job_id") or 0))
+    if job is None:
+        return jsonify(ok=False, error="job not found"), 404
+    now = datetime.utcnow()
+    job.step = int(data.get("step") or 0)
+    job.worker_message = (str(data.get("message") or ""))[:255] or None
+    job.updated_at = now
+    job.state = "running"
+    db.session.commit()
+    return jsonify(ok=True)
+
+
+@bp.route("/api/dialog-worker/error", methods=["POST"])
+def dialog_worker_error():
+    if not _dialog_worker_token_ok():
+        return jsonify(ok=False, error="forbidden"), 403
+    data = request.get_json(silent=True) or {}
+    job = db.session.get(DialogJob, int(data.get("job_id") or 0))
+    if job is None:
+        return jsonify(ok=False, error="job not found"), 404
+    _dialog_stop_job(job, str(data.get("error") or "ошибка диалога"))
+    return jsonify(ok=True)
+
+
+@bp.route("/api/dialog-worker/complete", methods=["POST"])
+def dialog_worker_complete():
+    if not _dialog_worker_token_ok():
+        return jsonify(ok=False, error="forbidden"), 403
+    data = request.get_json(silent=True) or {}
+    job = db.session.get(DialogJob, int(data.get("job_id") or 0))
+    if job is None:
+        return jsonify(ok=False, error="job not found"), 404
+    if job.state == "done":
+        return jsonify(ok=True)
+    step = int(data.get("step") or job.step or 0)
+    job.step = step
+    job.state = "done"
+    job.error = None
+    job.finished_at = datetime.utcnow()
+    job.updated_at = job.finished_at
+    db.session.commit()
+    dialogs.finish_dialog_pair(
+        job.seller_id, job.buyer_id, step or len(dialogs.template_messages(job.template_id)),
+        template_id=job.template_id,
+    )
+    return jsonify(ok=True)
+
+
+# ============================================================
 # JSON ДАННЫХ АККАУНТА (для модалки и тултипа)
 # ============================================================
 @bp.route("/account/<int:acc_id>/json")
@@ -1318,6 +1534,12 @@ def account_json(acc_id):
         "activation_updated_at": (
             a.activation_updated_at.strftime("%d.%m.%Y %H:%M")
             if a.activation_updated_at else ""
+        ),
+        "dialog_state": a.dialog_state or "",
+        "dialog_error": a.dialog_error or "",
+        "dialog_updated_at": (
+            a.dialog_updated_at.strftime("%d.%m.%Y %H:%M")
+            if a.dialog_updated_at else ""
         ),
         "adspower_cookies_at": (
             a.adspower_cookies_at.strftime("%d.%m.%Y %H:%M")
