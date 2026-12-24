@@ -1161,6 +1161,84 @@ def account_bulk_auto_send():
     )
 
 
+@bp.route("/accounts/bulk/activate", methods=["POST"])
+@login_required
+def account_bulk_activate():
+    """Ставит выбранные аккаунты в очередь активации телефона (DuoPlus+Spanch)."""
+    if current_user.role != "admin":
+        return jsonify(
+            ok=False, error="Активацию через облачный телефон может запускать только админ"
+        ), 403
+
+    data = request.get_json(silent=True) or {}
+    ids = data.get("ids") or []
+    country = (data.get("country") or "DE").strip().upper()
+    if country not in ("DE", "AT"):
+        country = "DE"
+    results = []
+    queued = 0
+    skipped = 0
+    now = datetime.utcnow()
+
+    for raw_id in ids:
+        try:
+            acc_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        account = db.session.get(Account, acc_id)
+        if account is None:
+            results.append({"id": acc_id, "ok": False, "error": "не найден"})
+            continue
+        email = (account.email or "").strip()
+        if account.sold:
+            skipped += 1
+            results.append({"id": acc_id, "ok": True, "skipped": True,
+                            "email": email, "note": "аккаунт продан"})
+            continue
+        if account.adspower_profile_id or account.activation_verified_at:
+            skipped += 1
+            results.append({"id": acc_id, "ok": True, "skipped": True,
+                            "email": email, "note": "профиль уже есть / номер подтверждён"})
+            continue
+        if account.activation_state in ("queued", "running"):
+            skipped += 1
+            results.append({"id": acc_id, "ok": True, "skipped": True,
+                            "email": email, "note": "уже в очереди активации"})
+            continue
+        if not second_link.second_link_for_account(account.id):
+            results.append({"id": acc_id, "ok": False, "email": email,
+                            "error": "нет второй ссылки регистрации"})
+            continue
+        if not (account.proxy_record or account.reg_proxy):
+            results.append({"id": acc_id, "ok": False, "email": email,
+                            "error": "у аккаунта нет прокси"})
+            continue
+
+        account.activation_country = country
+        account.activation_state = "queued"
+        account.activation_attempts = 0
+        account.activation_error = None
+        account.activation_cooldown_until = None
+        account.activation_updated_at = now
+        account.activation_phone = None
+        account.activation_phone_cost = None
+        account.activation_verified_at = None
+        db.session.add(Log(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="activation_queued",
+            target=email,
+            details=f"В очередь активации телефона; страна {country}; аккаунт #{account.id}",
+        ))
+        queued += 1
+        results.append({"id": acc_id, "ok": True, "email": email, "country": country})
+
+    db.session.commit()
+    return jsonify(
+        ok=True, done=queued, skipped=skipped, total=len(results), results=results
+    )
+
+
 # ============================================================
 # JSON ДАННЫХ АККАУНТА (для модалки и тултипа)
 # ============================================================
@@ -1222,6 +1300,25 @@ def account_json(acc_id):
         "has_cookies": bool(a.cookies_text),
         "cookies_text": a.cookies_text or "",
         "adspower_profile_id": a.adspower_profile_id or "",
+        "adspower_created_at": (
+            a.adspower_created_at.strftime("%d.%m.%Y %H:%M")
+            if a.adspower_created_at else ""
+        ),
+        "activation_country": a.activation_country or "",
+        "activation_phone": a.activation_phone or "",
+        "activation_phone_cost": (
+            a.activation_phone_cost if a.activation_phone_cost is not None else ""
+        ),
+        "activation_state": a.activation_state or "",
+        "activation_error": a.activation_error or "",
+        "activation_verified_at": (
+            a.activation_verified_at.strftime("%d.%m.%Y %H:%M")
+            if a.activation_verified_at else ""
+        ),
+        "activation_updated_at": (
+            a.activation_updated_at.strftime("%d.%m.%Y %H:%M")
+            if a.activation_updated_at else ""
+        ),
         "adspower_cookies_at": (
             a.adspower_cookies_at.strftime("%d.%m.%Y %H:%M")
             if a.adspower_cookies_at else ""

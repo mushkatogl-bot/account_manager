@@ -1,0 +1,70 @@
+"""Тесты активации телефона: выбор цен Spanch и нормализация номера."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DB_PATH = os.path.join(tempfile.gettempdir(), f"activation_{os.getpid()}.db")
+if os.path.exists(DB_PATH):
+    os.remove(DB_PATH)
+os.environ["DATABASE_URL"] = "sqlite:///" + DB_PATH
+
+from app import create_app  # noqa: E402
+from app import activation  # noqa: E402
+
+app = create_app()
+app.testing = True
+
+
+def test_price_candidates():
+    de_prices = [0.43, 0.79, 0.91, 0.92, 0.94, 0.94, 1.00, 1.06, 1.12, 1.16, 1.22, 1.50, 1.52, 1.59, 1.84]
+    at_prices = [0.17, 0.20, 0.21, 0.21, 0.22, 0.24, 0.25, 0.26, 0.50, 0.74]
+    original = activation.get_prices
+
+    def fake(country, *args, **kwargs):
+        return de_prices if country == "DE" else at_prices
+
+    activation.get_prices = fake
+    try:
+        with app.app_context():
+            app.config["ACTIVATION_MAX_NUMBERS"] = 4
+            app.config["ACTIVATION_GERMANY_MAX_PRICE"] = 1.50
+            app.config["ACTIVATION_AUSTRIA_MAX_PRICE"] = 0.50
+            de = activation.price_candidates("DE")
+            assert de == [0.91, 0.94, 1.00, 1.12], de
+            at = activation.price_candidates("AT")
+            assert at == [0.17, 0.20, 0.21, 0.22], at
+            # Германия: 9-я цена дороже лимита 0.90 — берём только подходящие.
+            app.config["ACTIVATION_GERMANY_MAX_PRICE"] = 0.90
+            de_small = activation.price_candidates("DE")
+            assert de_small == [], de_small
+    finally:
+        activation.get_prices = original
+    print("OK: цены Spanch — Германия 3/5/7/9, Австрия дешёвые до лимита")
+
+
+def test_normalize_local_phone():
+    assert activation._normalize_local_phone("4367858220223", "AT") == "67858220223"
+    assert activation._normalize_local_phone("4917639216362", "DE") == "17639216362"
+    assert activation._normalize_local_phone("+49 176 3921 6362", "DE") == "17639216362"
+    print("OK: номер для приложения без кода страны")
+
+
+if __name__ == "__main__":
+    try:
+        test_price_candidates()
+        test_normalize_local_phone()
+        print("Тесты активации пройдены")
+    finally:
+        try:
+            from app import db
+            with app.app_context():
+                db.session.remove()
+                db.engine.dispose()
+        except Exception:
+            pass
+        if os.path.exists(DB_PATH):
+            os.remove(DB_PATH)

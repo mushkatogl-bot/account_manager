@@ -183,3 +183,25 @@ class Config:
     ADS_OPEN_SECOND_LINK = os.environ.get(
         "ADS_OPEN_SECOND_LINK", "0"
     ).strip().lower() in ("1", "true", "yes", "on")
+
+    # --- Spanch SMS: активация телефона по второй ссылке ---
+    SPANCH_API_URL = os.environ.get(
+        "SPANCH_API_URL", "https://spanch-projects.com/api"
+    ).strip()
+    SPANCH_API_KEY = os.environ.get("SPANCH_API_KEY", "").strip()
+    # Сколько секунд ждать SMS с одного номера, прежде чем брать следующий.
+    ACTIVATION_SMS_WAIT_SECONDS = int(
+        os.environ.get("ACTIVATION_SMS_WAIT_SECONDS", "120")
+    )
+    # Максимум номеров за один цикл; потом пауза.
+    ACTIVATION_MAX_NUMBERS = int(os.environ.get("ACTIVATION_MAX_NUMBERS", "4"))
+    ACTIVATION_COOLDOWN_MINUTES = int(
+        os.environ.get("ACTIVATION_COOLDOWN_MINUTES", "70")
+    )
+    # Лимиты цены номера по странам (USD).
+    ACTIVATION_AUSTRIA_MAX_PRICE = float(
+        os.environ.get("ACTIVATION_AUSTRIA_MAX_PRICE", "0.50")
+    )
+    ACTIVATION_GERMANY_MAX_PRICE = float(
+        os.environ.get("ACTIVATION_GERMANY_MAX_PRICE", "1.50")
+    )

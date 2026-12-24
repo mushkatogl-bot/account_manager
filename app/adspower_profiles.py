@@ -175,9 +175,11 @@ def _take_profile_proxy(account, owner_id, validate):
     )
 
 
-def create_for_account(account, actor=None):
+def create_for_account(account, actor=None, keep_current_proxy=False):
     """Создаёт профиль под аккаунт и занимает прокси из пула.
 
+    ``keep_current_proxy=True`` — оставить прокси, уже закреплённую за
+    аккаунтом (например, после активации телефона через облачный телефон).
     Возвращает profile_id. Бросает ProfileError с текстом для человека.
     """
     owner_id = _owner(account)
@@ -219,7 +221,15 @@ def create_for_account(account, actor=None):
     ).filter(Proxy.proxy_type == "http").first() is not None
 
     proxy = None
-    if free_reg_exists:
+    keep_old = (
+        keep_current_proxy
+        and old_proxy is not None
+        and (old_proxy.purpose or "ads") == "reg"
+        and (old_proxy.proxy_type or "").lower() == "http"
+    )
+    if keep_old:
+        proxy = old_proxy
+    elif free_reg_exists:
         proxy = proxies.take_free(
             account, validate=True, owner_id=owner_id, purpose="reg",
             http_only=True, allow_reserved=(old_proxy is None),

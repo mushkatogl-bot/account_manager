@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 
 from app import create_app, db
+from app.activation import activate_account, mark_activation_failed
 from app.ka_register import (
     NoProxyError,
     free_registration_proxy_count,
@@ -76,29 +77,43 @@ class PhoneWorker(threading.Thread):
     def run(self):
         with self.app.app_context():
             while True:
-                account_id = self.tasks.get()
-                if account_id is None:
+                task = self.tasks.get()
+                if task is None:
                     self.tasks.task_done()
                     return
+                kind, account_id = task
                 try:
-                    result = register_existing_account(
-                        account_id, phone_id=self.phone_id, log=log.info,
-                        purpose="reg", mail_timeout=self.mail_timeout,
-                    )
-                    status = (result or {}).get("status") or "?"
-                    log.info("Автоотправка #%s (%s): %s", account_id, self.phone_id, status)
-                    self.results.put((account_id, self.phone_id, "ok", result))
+                    if kind == "activation":
+                        result = activate_account(
+                            account_id, phone_id=self.phone_id, log=log.info,
+                        )
+                        status = (result or {}).get("status") or "?"
+                        log.info("Активация #%s (%s): %s", account_id, self.phone_id, status)
+                        self.results.put((kind, account_id, self.phone_id, "ok", result))
+                    else:
+                        result = register_existing_account(
+                            account_id, phone_id=self.phone_id, log=log.info,
+                            purpose="reg", mail_timeout=self.mail_timeout,
+                        )
+                        status = (result or {}).get("status") or "?"
+                        log.info("Автоотправка #%s (%s): %s", account_id, self.phone_id, status)
+                        self.results.put((kind, account_id, self.phone_id, "ok", result))
                 except NoProxyError as error:
                     log.info("Автоотправка #%s ждёт прокси в пуле регистрации: %s",
                              account_id, error)
-                    self.results.put((account_id, self.phone_id, "no_proxy", str(error)))
+                    self.results.put((kind, account_id, self.phone_id, "no_proxy", str(error)))
                 except Exception as error:  # noqa: BLE001 — один аккаунт не роняет поток
-                    log.exception("Автоотправка #%s не удалась: %s", account_id, error)
+                    log.exception("%s #%s не удалась: %s", kind, account_id, error)
                     try:
                         db.session.rollback()
                     except Exception:  # noqa: BLE001
                         pass
-                    self.results.put((account_id, self.phone_id, "error", str(error)))
+                    if kind == "activation":
+                        try:
+                            mark_activation_failed(account_id, str(error))
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self.results.put((kind, account_id, self.phone_id, "error", str(error)))
                 finally:
                     try:
                         db.session.remove()
@@ -160,7 +175,7 @@ def run():
         tasks = queue.Queue()
         results = queue.Queue()
         workers = {}
-        in_flight = {}          # account_id -> phone_id
+        in_flight = {}          # (kind, account_id) -> phone_id
         awake = set()
         cooldown_until = 0.0    # пауза, если пул прокси пуст
 
@@ -177,20 +192,21 @@ def run():
                 # 1. Разбираем результаты выполненных задач.
                 while True:
                     try:
-                        account_id, phone_id, kind, payload = results.get_nowait()
+                        kind, account_id, phone_id, result_kind, payload = results.get_nowait()
                     except queue.Empty:
                         break
-                    in_flight.pop(account_id, None)
-                    if kind == "ok":
+                    in_flight.pop((kind, account_id), None)
+                    if result_kind == "ok":
                         awake.add(phone_id)
                         continue
-                    if kind == "no_proxy":
+                    if result_kind == "no_proxy":
                         cooldown_until = time.time() + NO_PROXY_SLEEP
                         power_off_phone(phone_id, log=log.info)
                         awake.discard(phone_id)
                         continue
                     awake.add(phone_id)
-                    _mark_failed(account_id, payload)
+                    if kind == "auto_send":
+                        _mark_failed(account_id, payload)
 
                 # 2. Перезапускаем умершие потоки.
                 for phone_id in phone_ids:
@@ -205,13 +221,47 @@ def run():
                     time.sleep(POLL_SECONDS)
                     continue
 
+                # 3a. Аккаунты, у которых истекла пауза после 4 номеров,
+                # возвращаем в очередь (счётчик попыток с нуля).
+                now = datetime.utcnow()
+                cooling = (
+                    Account.query.filter(
+                        Account.activation_state == "cooldown",
+                        Account.activation_cooldown_until.isnot(None),
+                        Account.activation_cooldown_until <= now,
+                    ).all()
+                )
+                for acc in cooling:
+                    acc.activation_state = "queued"
+                    acc.activation_attempts = 0
+                    acc.activation_cooldown_until = None
+                    acc.activation_updated_at = now
+                    log.info("Активация #%s: пауза прошла, снова в очереди", acc.id)
+                if cooling:
+                    db.session.commit()
+
                 pending = (
                     Account.query.filter_by(auto_send=True)
                     .order_by(Account.id.asc())
                     .all()
                 )
-                available = [acc for acc in pending if acc.id not in in_flight]
-                if not pending and not in_flight:
+                available = [
+                    acc for acc in pending if ("auto_send", acc.id) not in in_flight
+                ]
+                activation_pending = (
+                    Account.query.filter(
+                        Account.activation_state.in_(["queued", "running"])
+                    )
+                    .order_by(Account.id.asc())
+                    .all()
+                )
+                activation_available = [
+                    acc for acc in activation_pending
+                    if ("activation", acc.id) not in in_flight
+                    and not acc.adspower_profile_id
+                ]
+
+                if not pending and not activation_pending and not in_flight:
                     for phone_id in list(awake):
                         power_off_phone(phone_id, log=log.info)
                     awake.clear()
@@ -219,15 +269,23 @@ def run():
                     time.sleep(POLL_SECONDS)
                     continue
 
-                # 4. Раздаём свободным телефонам по одному аккаунту.
+                # 4. Раздаём свободным телефонам по одной задаче.
                 free_phones = [pid for pid in phone_ids if pid not in in_flight.values()]
-                for phone_id, account in zip(free_phones, available):
-                    # Один раз на пачку: при необходимости добираем прокси.
-                    _refill_if_needed(app, account.created_by or 1)
-                    in_flight[account.id] = phone_id
-                    log.info("Автоотправка: беру аккаунт #%s %s, телефон %s",
-                             account.id, account.email, phone_id)
-                    tasks.put(account.id)
+                jobs = [("auto_send", acc) for acc in available]
+                jobs += [("activation", acc) for acc in activation_available]
+                for phone_id, (kind, account) in zip(free_phones, jobs):
+                    if kind == "auto_send":
+                        # Один раз на пачку: при необходимости добираем прокси.
+                        _refill_if_needed(app, account.created_by or 1)
+                        log.info("Автоотправка: беру аккаунт #%s %s, телефон %s",
+                                 account.id, account.email, phone_id)
+                    else:
+                        log.info("Активация: беру аккаунт #%s %s, телефон %s",
+                                 account.id, account.email, phone_id)
+                    in_flight[(kind, account.id)] = phone_id
+                    tasks.put((kind, account.id))
+                if not free_phones and (pending or activation_pending):
+                    awake.update(phone_ids)
                 db.session.remove()
                 time.sleep(2)
             except Exception:  # noqa: BLE001

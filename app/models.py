@@ -187,6 +187,21 @@ class Account(db.Model):
     auto_send_at = db.Column(db.DateTime, nullable=True)
     auto_send_error = db.Column(db.String(255), nullable=True)
 
+    # --- Активация телефона через облачный телефон + Spanch SMS ---
+    # Страна номера: DE (по умолчанию) или AT.
+    activation_country = db.Column(db.String(4), nullable=True)
+    activation_phone = db.Column(db.String(32), nullable=True)
+    activation_phone_cost = db.Column(db.Float, nullable=True)
+    activation_verified_at = db.Column(db.DateTime, nullable=True)
+    # queued / running / cooldown / verified / profile_error / failed
+    activation_state = db.Column(db.String(24), nullable=True)
+    activation_error = db.Column(db.String(255), nullable=True)
+    activation_updated_at = db.Column(db.DateTime, nullable=True)
+    activation_attempts = db.Column(
+        db.Integer, nullable=False, default=0, server_default="0"
+    )
+    activation_cooldown_until = db.Column(db.DateTime, nullable=True)
+
     # --- Служебное ---
     created_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)
     creator = db.relationship("User", foreign_keys=[created_by], lazy=True)

@@ -193,6 +193,7 @@
         <button type="button" class="btn btn-sm btn-outline-danger" onclick="bulkAds('snapshot-delete')">Собрать и удалить</button>
         {% if current_user.role == 'admin' %}
         <button type="button" class="btn btn-sm btn-outline-info" onclick="bulkAutoSend()">☁️ Отправить ссылки</button>
+        <button type="button" class="btn btn-sm btn-outline-warning" onclick="openActivationModal()">📱 Активировать</button>
         {% endif %}
         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="bulkClear()">Снять</button>
     </div>
@@ -248,6 +249,15 @@
                             {% if a.reliability_badge and a.reliability_badge.very_reliable %}<span class="am-reliability-badge" title="Sehr zuverlässig"><span aria-hidden="true">👍</span> Sehr zuverlässig</span>{% endif %}
                             {% if a.reliability_badge and a.reliability_badge.especially_reliable %}<span class="am-reliability-badge am-reliability-special" title="Besonders zuverlässig"><span aria-hidden="true">👍</span> Besonders zuverlässig</span>{% endif %}
                             <span class="am-email-line">{{ a.email }}</span>
+                            {% if a.activation_country %}
+                            <span class="am-country-flag" title="Страна номера: {% if a.activation_country == 'AT' %}Австрия{% else %}Германия{% endif %}{% if a.activation_phone %} · {{ a.activation_phone }}{% endif %}{% if a.activation_phone_cost is not none %} · ${{ '%.2f'|format(a.activation_phone_cost) }}{% endif %}">{{ '🇦🇹' if a.activation_country == 'AT' else '🇩🇪' }}</span>
+                            {% endif %}
+                            {% if a.activation_state in ('queued', 'running', 'cooldown', 'failed', 'profile_error') %}
+                            <span class="am-activation-badge {% if a.activation_state in ('failed', 'profile_error') %}am-activation-error{% endif %}" title="{{ a.activation_error or 'Активация телефона' }}">{% if a.activation_state == 'queued' %}⏳ активация{% elif a.activation_state == 'running' %}📱 активация{% elif a.activation_state == 'cooldown' %}⏸ пауза{% elif a.activation_state == 'profile_error' %}⚠️ профиль{% else %}⚠️ ошибка{% endif %}</span>
+                            {% endif %}
+                            {% if a.adspower_created_at %}
+                            <span class="am-profile-time" title="Профиль Ads Browser создан {{ a.adspower_created_at.strftime('%d.%m.%Y %H:%M') }} UTC">🕒 {{ a.adspower_created_at.strftime('%d.%m %H:%M') }}</span>
+                            {% endif %}
                             {% if a.auto_link %}<span class="am-auto-link" title="Ссылка создана автоматически{% if a.reg_plz %} · PLZ {{ a.reg_plz }}{% endif %}">🤖</span>{% endif %}
                             {% if can_view_links and a.second_link_active %}
                             <span class="am-second-link-badge" data-second-link-seconds="{{ a.second_link_left_seconds }}" title="Пришла вторая ссылка на регистрацию {{ a.second_link_at.strftime('%d.%m.%Y %H:%M') }} UTC — осталось 48 ч на создание аккаунта">⏰ 2-я ссылка · осталось <span data-second-link-left>{{ a.second_link_left_seconds|review_time }}</span></span>
@@ -567,6 +577,34 @@
 </div>
 
 <!-- ============ МОДАЛКА МАССОВОГО ДОБАВЛЕНИЯ ============ -->
+<div class="modal fade" id="activationModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">📱 Активация телефона</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-2">Выбрано аккаунтов: <strong id="activation-count">0</strong></p>
+        <label class="form-label" for="activation-country">Страна номера</label>
+        <select id="activation-country" class="form-select">
+          <option value="DE" selected>🇩🇪 Германия (по умолчанию)</option>
+          <option value="AT">🇦🇹 Австрия</option>
+        </select>
+        <div class="form-text mt-2">
+          Германия: BOB, 3/5/7-я цена по порядку, не дороже $1.50, до 4 номеров,
+          ждём SMS 2 мин, потом пауза 1 ч 10 мин.<br>
+          Австрия: BOB, не дороже $0.50, до 4 номеров.
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+        <button type="button" class="btn btn-warning" onclick="bulkActivate()">Запустить активацию</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="modal fade" id="bulkAddModal" tabindex="-1">
   <div class="modal-dialog modal-lg modal-dialog-scrollable">
     <div class="modal-content">
@@ -855,6 +893,15 @@
               </div>
               <div class="form-text" id="e_second_link_hint"></div>
               <div class="form-text text-danger" id="e_auto_send_info"></div>
+            </div>
+            {% endif %}
+
+            {% if can_view_links %}
+            <!-- АКТИВАЦИЯ ТЕЛЕФОНА (DuoPlus + Spanch) -->
+            <div class="col-12" id="e_activation_block">
+              <hr>
+              <label class="form-label">📱 Активация телефона</label>
+              <div class="small text-muted" id="e_activation_info" style="white-space:pre-line">—</div>
             </div>
             {% endif %}
 
@@ -1429,6 +1476,40 @@
 }
 [data-bs-theme="dark"] .am-second-link-copy:hover { background: #1b4274; }
 .am-auto-link { flex-shrink: 0; }
+.am-country-flag { flex-shrink: 0; font-size: .95rem; line-height: 1; }
+.am-profile-time {
+    flex-shrink: 0;
+    padding: .1rem .4rem;
+    border-radius: 999px;
+    background: #f1f3f5;
+    color: #6c757d;
+    border: 1px solid #dee2e6;
+    font-size: .7rem;
+    white-space: nowrap;
+}
+[data-bs-theme="dark"] .am-profile-time {
+    background: #343a40;
+    color: #ced4da;
+    border-color: #495057;
+}
+.am-activation-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    padding: .1rem .4rem;
+    border-radius: 999px;
+    background: #fff3bf;
+    color: #8a5a00;
+    border: 1px solid #ffd43b;
+    font-size: .7rem;
+    font-weight: 650;
+    white-space: nowrap;
+}
+.am-activation-badge.am-activation-error {
+    background: #fff0f0;
+    color: #b02a37;
+    border-color: #f1aeb5;
+}
 .am-auto-send-badge {
     display: inline-flex;
     align-items: center;
@@ -1538,6 +1619,37 @@ async function openAccount(id) {
     document.getElementById("e_cost_amount").value = data.cost_amount;
     document.getElementById("e_comment").value = data.comment;
     document.getElementById("e_buyer_note").value = data.buyer_note || "";
+
+    const actInfo = document.getElementById("e_activation_info");
+    if (actInfo) {
+        const lines = [];
+        const stateLabels = {
+            queued: "⏳ в очереди",
+            running: "📱 активируется",
+            cooldown: "⏸ пауза после 4 номеров",
+            verified: "✅ телефон подтверждён",
+            done: "✅ подтверждён, профиль создан",
+            failed: "⚠️ ошибка",
+            profile_error: "⚠️ телефон подтверждён, профиль не создан",
+        };
+        if (data.activation_country) {
+            lines.push("Страна номера: " + (data.activation_country === "AT" ? "🇦🇹 Австрия" : "🇩🇪 Германия"));
+        }
+        if (data.activation_phone) {
+            let phoneLine = "Номер: " + data.activation_phone;
+            if (data.activation_phone_cost !== "" && data.activation_phone_cost !== null) {
+                phoneLine += " · $" + Number(data.activation_phone_cost).toFixed(2);
+            }
+            lines.push(phoneLine);
+        }
+        if (data.activation_state) {
+            lines.push("Статус активации: " + (stateLabels[data.activation_state] || data.activation_state));
+        }
+        if (data.activation_verified_at) lines.push("Номер подтверждён: " + data.activation_verified_at);
+        if (data.activation_error) lines.push("Ошибка: " + data.activation_error);
+        if (data.adspower_created_at) lines.push("Профиль AdsPower создан: " + data.adspower_created_at);
+        actInfo.textContent = lines.length ? lines.join("\n") : "—";
+    }
 
     const firstInput = document.getElementById("e_first_link");
     if (firstInput) {
@@ -2215,6 +2327,56 @@ async function bulkAutoSend() {
         }
         const failed = (data.results || []).filter(r => !r.ok);
         if (status) status.textContent = `В очереди: ${data.done}` +
+            (data.skipped ? `, пропущено: ${data.skipped}` : "");
+        if (failed.length) {
+            alert(`В очереди: ${data.done}.\nНе получилось:\n` +
+                failed.map(r => `${r.email || ("#" + r.id)}: ${r.error}`).join("\n"));
+        }
+        bulkClear();
+        setTimeout(() => location.reload(), 700);
+    } catch (error) {
+        alert("Ошибка связи с сайтом: " + error);
+        if (status) status.textContent = "";
+    }
+}
+
+
+function openActivationModal() {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+    const count = document.getElementById("activation-count");
+    if (count) count.textContent = ids.length;
+    const el = document.getElementById("activationModal");
+    if (el) bootstrap.Modal.getOrCreateInstance(el).show();
+}
+
+
+async function bulkActivate() {
+    const ids = bulkSelected();
+    if (!ids.length) return;
+    const countrySel = document.getElementById("activation-country");
+    const country = countrySel ? countrySel.value : "DE";
+    const modalEl = document.getElementById("activationModal");
+    if (modalEl) {
+        const modal = bootstrap.Modal.getInstance(modalEl);
+        if (modal) modal.hide();
+    }
+    const status = document.getElementById("bulk-status");
+    if (status) status.textContent = "Ставлю на активацию…";
+    try {
+        const res = await fetch("/accounts/bulk/activate", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ids, country}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            alert(data.error || "Не удалось запустить активацию");
+            if (status) status.textContent = "";
+            return;
+        }
+        const failed = (data.results || []).filter(r => !r.ok);
+        if (status) status.textContent = `В очереди активации: ${data.done}` +
             (data.skipped ? `, пропущено: ${data.skipped}` : "");
         if (failed.length) {
             alert(`В очереди: ${data.done}.\nНе получилось:\n` +
