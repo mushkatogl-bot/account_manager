@@ -37,6 +37,7 @@ from app import referrals
 from app import shopemoji
 from app import mailpoll
 from app import mailbot
+from app import ka_bot, ka_parser, vinted_parser
 from app.models import Account, PayPalAccount, ShopOrder, ShopSetting, User
 from app.shop import (
     active_order,
@@ -150,6 +151,7 @@ def menu_buttons():
          shopemoji.button("rules", callback_data="other")],
         [shopemoji.button("channel", callback_data="channel"),
          shopemoji.button("profile", callback_data="profile")],
+        [shopemoji.button("download", callback_data="download_ad")],
     ]
 
 
@@ -158,6 +160,7 @@ def reply_keyboard():
     return {
         "keyboard": [
             [shopemoji.button("catalog"), shopemoji.button("orders")],
+            [shopemoji.button("download")],
             [shopemoji.button("rules"), shopemoji.button("channel")],
             [shopemoji.button("profile"), shopemoji.button("home")],
         ],
@@ -935,6 +938,9 @@ SECTION_KEYWORDS = {
     "каталог": "catalog",
     "/shop": "catalog",
     "/catalog": "catalog",
+    "скачать объявление": "download_ad",
+    "/download": "download_ad",
+    "/ad": "download_ad",
     "мои заказы": "status",
     "/status": "status",
     "прочее": "other",
@@ -1108,6 +1114,145 @@ def _owner_referral_command(chat_id, text, message=None):
     return True
 
 
+def _has_purchased_account(user_id):
+    """Был ли у пользователя хотя бы один оплаченный/выданный заказ."""
+    if not user_id:
+        return False
+    order_id = db.session.scalar(
+        select(ShopOrder.id).where(
+            ShopOrder.tg_user_id == str(user_id),
+            ShopOrder.status.in_([ShopOrder.PAID, ShopOrder.DELIVERED]),
+        ).limit(1)
+    )
+    return order_id is not None
+
+
+def show_download_prompt(chat_id, user_id):
+    """Экран «Скачать объявление» — ссылку присылают следующим сообщением."""
+    if not _has_purchased_account(user_id):
+        caption = ("📥 <b>Скачать объявление</b>\n\n"
+                   "Функция доступна тем, кто купил хотя бы один аккаунт.")
+    else:
+        caption = ("📥 <b>Скачать объявление</b>\n\n"
+                   "Пришли ссылку на объявление Kleinanzeigen или Vinted — "
+                   "бот пришлёт фотографии, описание и цену.")
+    show_screen(chat_id, caption, menu_buttons())
+
+
+def _listing_caption(data):
+    """Короткая подпись к фото: название, цена, характеристики, город."""
+    lines = []
+    title = (data.get("title") or "").strip()
+    if title:
+        lines.append(f"🪧 <b>{html.escape(title[:250], quote=False)}</b>")
+    price = (data.get("price") or "").strip()
+    if price:
+        lines.append(f"💶 <b>{html.escape(price, quote=False)}</b>")
+    details = []
+    for key, label in (("brand", "Marke"), ("size", "Größe"), ("condition", "Zustand")):
+        value = str(data.get(key) or "").strip()
+        if value:
+            details.append(f"{label}: {html.escape(value, quote=False)}")
+    if details:
+        lines.append("🏷️ " + " · ".join(details))
+    location = (data.get("location") or "").strip()
+    if location:
+        lines.append(f"📍 {html.escape(location, quote=False)}")
+    return ("\n".join(lines) or "🪧 Объявление")[:1024]
+
+
+def _send_listing_to_chat(chat_id, data):
+    """Шлёт фото объявления (группами), подпись с ценой и отдельно описание."""
+    caption = _listing_caption(data)
+    description = (data.get("description") or "").strip()
+    images = list(data.get("images") or [])[:30]
+    caption_delivered = False
+    sent_photos = False
+
+    for start in range(0, len(images), ka_bot.PHOTOS_PER_GROUP):
+        chunk = images[start:start + ka_bot.PHOTOS_PER_GROUP]
+        media, files = [], {}
+        for offset, url in enumerate(chunk):
+            content = ka_bot.download_image(url)
+            if not content:
+                continue
+            key = f"photo{start + offset}"
+            files[key] = (f"{key}.jpg", content, "image/jpeg")
+            item = {"type": "photo", "media": f"attach://{key}"}
+            if not caption_delivered and not media:
+                item["caption"] = caption
+                item["parse_mode"] = "HTML"
+            media.append(item)
+        if not media:
+            continue
+        has_caption = any("caption" in item for item in media)
+        try:
+            _api(
+                "sendMediaGroup",
+                data={"chat_id": chat_id, "media": json.dumps(media, ensure_ascii=False)},
+                files=files,
+            )
+            sent_photos = True
+            if has_caption:
+                caption_delivered = True
+            continue
+        except Exception as error:  # noqa: BLE001 — пробуем по одной картинке
+            log.warning("sendMediaGroup не прошёл (%s), шлю фото по одному", error)
+        for key, (filename, content, mime) in files.items():
+            payload = {"chat_id": chat_id, "parse_mode": "HTML"}
+            if not caption_delivered:
+                payload["caption"] = caption
+            try:
+                _api("sendPhoto", data=payload,
+                     files={"photo": (filename, content, mime)})
+                sent_photos = True
+                caption_delivered = True
+            except Exception as error:  # noqa: BLE001
+                log.warning("sendPhoto не прошёл: %s", error)
+
+    if not sent_photos or not caption_delivered:
+        send(chat_id, caption)
+        caption_delivered = True
+
+    if description:
+        escaped = html.escape(description, quote=False)
+        chunks = ka_bot.split_text(escaped, 3500)
+        for index, chunk in enumerate(chunks):
+            prefix = ("📝 <b>Описание</b>\n\n" if index == 0
+                      else "📝 <b>Описание (продолжение)</b>\n\n")
+            send(chat_id, prefix + chunk)
+
+
+def _handle_listing_link(chat_id, user_id, text):
+    """Обрабатывает ссылку KA/Vinted от пользователя бота. True — обработали."""
+    link_ka = ka_parser.extract_link(text)
+    link_vinted = None if link_ka else vinted_parser.extract_link(text)
+    if not link_ka and not link_vinted:
+        return False
+    if not _has_purchased_account(user_id):
+        send(chat_id,
+             "📥 Скачать объявление доступно после покупки хотя бы одного аккаунта.",
+             keyboard=reply_keyboard())
+        return True
+    send(chat_id, "⏳ Загружаю объявление…")
+    try:
+        if link_vinted:
+            data = vinted_parser.parse_url(link_vinted)
+        else:
+            data = ka_parser.parse_url(link_ka)
+    except Exception as error:  # noqa: BLE001
+        send(chat_id, f"❌ Не получилось загрузить объявление: "
+                      f"{html.escape(str(error)[:300])}")
+        return True
+    try:
+        _send_listing_to_chat(chat_id, data)
+    except Exception as error:  # noqa: BLE001
+        log.exception("не удалось отправить объявление в чат %s", chat_id)
+        send(chat_id, f"❌ Не получилось отправить объявление: "
+                      f"{html.escape(str(error)[:200])}")
+    return True
+
+
 def _resolve(text):
     lowered = text.lower().strip()
     if lowered.startswith("/emoji"):
@@ -1154,6 +1299,10 @@ def handle_update(update):
     if _owner_referral_command(chat_id, text, message):
         return
 
+    # Ссылка на объявление KA/Vinted — скачиваем фото/описание/цену.
+    if _handle_listing_link(chat_id, user_id, text):
+        return
+
     kind, action = _resolve(text)
     if kind == "emoji":
         return _emoji_command(chat_id, message, action)
@@ -1172,14 +1321,17 @@ def handle_update(update):
         show_channel(chat_id)
     elif action == "profile":
         show_profile(chat_id, user_id, username)
+    elif action == "download_ad":
+        show_download_prompt(chat_id, user_id)
     elif action == "cancel":
         _cancel(chat_id, user_id)
     elif action == "help":
         send(chat_id,
              "Кнопки: Каталог — аккаунты в продаже, Мои заказы — статус брони, "
+             "Скачать объявление — фото/описание/цена по ссылке KA или Vinted, "
              "Прочее — правила замены и возврата, Канал — новости магазина, "
              "Профиль — реферальная ссылка и вывод, Меню — начало.\n"
-             "Команды: /start, /shop, /status, /other, /channel, /profile, "
+             "Команды: /start, /shop, /download, /status, /other, /channel, /profile, "
              "/cancel, /emoji — свои эмодзи на кнопках.",
              keyboard=reply_keyboard())
     else:
@@ -1395,6 +1547,9 @@ def _on_callback(query):
     if data == "profile":
         _answer(query["id"], "")
         return show_profile(chat_id, user_id, from_user.get("username"))
+    if data == "download_ad":
+        _answer(query["id"], "")
+        return show_download_prompt(chat_id, user_id)
     if data == "withdraw":
         _answer(query["id"], "")
         return show_withdraw(chat_id, user_id)
@@ -1540,6 +1695,7 @@ def deliver_pending():
 BOT_COMMANDS = [
     {"command": "start", "description": "Меню"},
     {"command": "shop", "description": "Каталог аккаунтов"},
+    {"command": "download", "description": "Скачать объявление по ссылке"},
     {"command": "status", "description": "Мои заказы"},
     {"command": "other", "description": "Правила и контакты"},
     {"command": "channel", "description": "Канал магазина"},

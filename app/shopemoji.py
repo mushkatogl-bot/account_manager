@@ -38,6 +38,7 @@ SLOTS = {
     "top": {"emoji": "👑", "label": "Плашка ТОП"},
     "paid": {"emoji": "✅", "label": "Оплачено"},
     "warn": {"emoji": "⚠️", "label": "Внимание"},
+    "download": {"emoji": "📥", "label": "Скачать объявление"},
 }
 
 # id из сообщений владельца (type: custom_emoji). Значения по умолчанию:
