@@ -97,6 +97,8 @@ with mock.patch.object(shopbot.requests, "post", fake_post), \
         texts = [((e["json"] or {}).get("text") or "") for e in REQ if e["method"] in ("sendMessage", "sendPhoto", "editMessageCaption")]
         assert any("после покупки" in t for t in texts), texts
         assert not any(e["method"] == "sendMediaGroup" for e in REQ), [e["method"] for e in REQ]
+        assert all(((e["json"] or {}).get("chat_id") or (e["data"] or {}).get("chat_id")) == 666
+                   for e in REQ if e["method"] != "getChatMember"), "ответ ушёл не в чат запросившего"
 
         # покупатель — получает фото, подпись с ценой и описание
         REQ.clear()
@@ -106,6 +108,8 @@ with mock.patch.object(shopbot.requests, "post", fake_post), \
         })
         methods = [e["method"] for e in REQ]
         assert "sendMediaGroup" in methods, methods
+        assert all(((e["json"] or {}).get("chat_id") or (e["data"] or {}).get("chat_id")) == 555
+                   for e in REQ if e["method"] != "getChatMember"), "ответ ушёл не в чат запросившего"
         group = next(e for e in REQ if e["method"] == "sendMediaGroup")
         media = json.loads(group["data"]["media"])
         assert "Test Artikel" in media[0]["caption"] and "12 €" in media[0]["caption"]
