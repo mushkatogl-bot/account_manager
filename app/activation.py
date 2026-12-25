@@ -144,6 +144,28 @@ def price_candidates(country, max_numbers=None):
     return selected[:max_numbers]
 
 
+def attempt_price_queue(candidates, max_numbers=None):
+    """Цены для попыток по номерам (всего до ACTIVATION_MAX_NUMBERS).
+
+    Если цен выбрано меньше, чем номеров, повторяем их по кругу: при одной
+    выбранной цене $1.22 аккаунт пробует до 4 номеров по $1.22, а не один.
+    """
+    max_numbers = int(
+        max_numbers or current_app.config.get("ACTIVATION_MAX_NUMBERS", 4)
+    )
+    prices = []
+    for item in candidates or []:
+        try:
+            price = round(float(item), 2)
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            prices.append(price)
+    if not prices or max_numbers <= 0:
+        return []
+    return [prices[index % len(prices)] for index in range(max_numbers)]
+
+
 def buy_number(country, max_price):
     """Покупает номер в Spanch. Возвращает dict(id, phone, price)."""
     data = spanch_call(
@@ -525,13 +547,14 @@ def activate_account(account_id, phone_id, log=None):
         candidates = price_candidates(country, max_numbers=max_numbers)
     if not candidates:
         raise ActivationError(f"Spanch не вернул цены для {country}")
-    log(f"Активация #{account.id}: цены BOB {candidates}")
+    attempt_prices = attempt_price_queue(candidates, max_numbers=max_numbers)
+    log(f"Активация #{account.id}: цены BOB {candidates}, попыток {len(attempt_prices)}")
     attempts = int(account.activation_attempts or 0)
-    if attempts >= len(candidates):
+    if attempts >= len(attempt_prices):
         attempts = 0
 
-    while attempts < min(max_numbers, len(candidates)):
-        target_price = candidates[attempts]
+    while attempts < len(attempt_prices):
+        target_price = attempt_prices[attempts]
         order = None
         code_received = False
         error_text = ""
@@ -627,7 +650,7 @@ def activate_account(account_id, phone_id, log=None):
         _set_state(account, "running", error_text)
         if error_text:
             _log(account, "activation_attempt_failed", error_text)
-        if attempts >= min(max_numbers, len(candidates)):
+        if attempts >= len(attempt_prices):
             account.activation_state = "cooldown"
             account.activation_cooldown_until = (
                 datetime.utcnow() + timedelta(minutes=cooldown_minutes)

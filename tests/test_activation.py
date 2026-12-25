@@ -56,6 +56,18 @@ def test_selected_price_candidates():
     print("OK: выбранные вручную цены BOB читаются по порядку")
 
 
+def test_attempt_price_queue():
+    with app.app_context():
+        app.config["ACTIVATION_MAX_NUMBERS"] = 4
+        # одна цена — до 4 номеров по той же цене
+        assert activation.attempt_price_queue([1.22]) == [1.22, 1.22, 1.22, 1.22]
+        # несколько цен — по кругу до лимита
+        assert activation.attempt_price_queue([0.91, 0.94]) == [0.91, 0.94, 0.91, 0.94]
+        assert activation.attempt_price_queue([0.91, 0.94], max_numbers=2) == [0.91, 0.94]
+        assert activation.attempt_price_queue([]) == []
+    print("OK: при одной выбранной цене берётся до 4 номеров по этой же цене")
+
+
 def test_normalize_local_phone():
     assert activation._normalize_local_phone("4367858220223", "AT") == "67858220223"
     assert activation._normalize_local_phone("4917639216362", "DE") == "17639216362"
@@ -151,6 +163,7 @@ if __name__ == "__main__":
     try:
         test_price_candidates()
         test_selected_price_candidates()
+        test_attempt_price_queue()
         test_normalize_local_phone()
         test_tap_contains_prefers_real_button()
         test_verify_activated_polls_without_restart()
