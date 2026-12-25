@@ -144,6 +144,12 @@ def price_candidates(country, max_numbers=None):
     return selected[:max_numbers]
 
 
+def _is_spanch_capacity_error(error):
+    """Spanch временно не может выдать номер (нет номеров / нет средств)."""
+    low = str(error or "").lower()
+    return "no numbers" in low or "insufficient funds" in low
+
+
 def attempt_price_queue(candidates, max_numbers=None):
     """Цены для попыток по номерам (всего до ACTIVATION_MAX_NUMBERS).
 
@@ -580,7 +586,32 @@ def activate_account(account_id, phone_id, log=None):
                     "price": account.activation_phone_cost, "already": True,
                 }
             log(f"Активация #{account.id}: номер #{attempts + 1}, лимит ${target_price:.2f}")
-            order = buy_number(country, target_price)
+            try:
+                order = buy_number(country, target_price)
+            except SpanchError as error:
+                if _is_spanch_capacity_error(error):
+                    # Нет свободных номеров или кончились средства Spanch —
+                    # это не ошибка аккаунта: не тратим попытки и не ставим
+                    # на 70 мин, а делаем короткую паузу до повторной проверки.
+                    pause_minutes = int(current_app.config.get(
+                        "ACTIVATION_CAPACITY_PAUSE_MINUTES", 10
+                    ))
+                    account = db.session.get(Account, account_id)
+                    account.activation_state = "cooldown"
+                    account.activation_attempts = attempts
+                    account.activation_cooldown_until = (
+                        datetime.utcnow() + timedelta(minutes=pause_minutes)
+                    )
+                    account.activation_error = str(error)[:255]
+                    account.activation_updated_at = datetime.utcnow()
+                    _log(
+                        account, "activation_paused",
+                        f"пауза {pause_minutes} мин (${target_price:.2f}): {error}",
+                    )
+                    db.session.commit()
+                    log(f"Активация #{account.id}: пауза {pause_minutes} мин ({error})")
+                    return {"status": "paused", "account_id": account_id, "error": str(error)}
+                raise
             local_phone = _normalize_local_phone(order["phone"], country)
             account = db.session.get(Account, account_id)
             account.activation_country = country

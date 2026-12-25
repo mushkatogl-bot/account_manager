@@ -65,6 +65,9 @@ def test_attempt_price_queue():
         assert activation.attempt_price_queue([0.91, 0.94]) == [0.91, 0.94, 0.91, 0.94]
         assert activation.attempt_price_queue([0.91, 0.94], max_numbers=2) == [0.91, 0.94]
         assert activation.attempt_price_queue([]) == []
+    assert activation._is_spanch_capacity_error("Spanch getNumber: NO NUMBERS") is True
+    assert activation._is_spanch_capacity_error("Spanch getNumber: Insufficient funds") is True
+    assert activation._is_spanch_capacity_error("Spanch getNumber: timeout") is False
     print("OK: при одной выбранной цене берётся до 4 номеров по этой же цене")
 
 
