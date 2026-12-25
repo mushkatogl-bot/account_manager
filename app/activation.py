@@ -264,9 +264,11 @@ def _reach_phone_screen(phone_id, url, log):
     adb(phone_id, f"pm clear {KA_PACKAGE}")
     time.sleep(1)
     _open_link(phone_id, url)
+    last_blob = ""
     for _ in range(14):
         items = _snap(phone_id)
         blob = _blob(items).lower()
+        last_blob = blob
         if "bereits aktiviert" in blob:
             return "already"
         if "bitte gib deine telefonnummer ein" in blob or "telefonnummer bestätigen" in blob:
@@ -283,7 +285,8 @@ def _reach_phone_screen(phone_id, url, log):
         if _tap_contains(phone_id, "Alle akzeptieren", wait=2.0):
             continue
         time.sleep(2)
-    raise ActivationError("не дошли до экрана ввода номера")
+    tail = re.sub(r"\s+", " ", last_blob)[:180]
+    raise ActivationError(f"не дошли до экрана ввода номера: {tail}")
 
 
 def _select_country(phone_id, country):
@@ -360,10 +363,12 @@ def _drive_to_sms_screen(phone_id, url, country, local_phone, log, state=None):
     if not _tap_contains(phone_id, "Telefonnummer bestätigen", wait=3.5):
         raise ActivationError("не нашёл кнопку «Telefonnummer bestätigen»")
     retried_confirm = False
+    last_blob = ""
     for attempt in range(15):
         items = _snap(phone_id)
         blob = _blob(items)
         low = blob.lower()
+        last_blob = blob
         if "sms verifizierungscode" in low or "code gesendet an" in low:
             return "sms"
         if "fehler" in low or "ungültig" in low or "gültige" in low:
@@ -375,7 +380,8 @@ def _drive_to_sms_screen(phone_id, url, country, local_phone, log, state=None):
             _tap_contains(phone_id, "Telefonnummer bestätigen", wait=2.0)
             retried_confirm = True
         time.sleep(2)
-    raise ActivationError("не дождались экрана SMS-кода")
+    tail = re.sub(r"\s+", " ", last_blob)[:180]
+    raise ActivationError(f"не дождались экрана SMS-кода: {tail}")
 
 
 def _enter_code(phone_id, code):
