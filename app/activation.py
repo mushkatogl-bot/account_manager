@@ -369,8 +369,13 @@ def _enter_code(phone_id, code):
 
 
 def _verify_activated(phone_id, url):
-    """Переоткрывает ссылку: приложение должно сказать «Bereits aktiviert»."""
-    for _ in range(6):
+    """Переоткрывает ссылку: приложение должно сказать «Bereits aktiviert».
+
+    Экран грузится несколько секунд (сначала заголовок, потом «Bereits
+    aktiviert»), поэтому после запуска опрашиваем его, а не перезапускаем
+    приложение на каждом шаге.
+    """
+    for _ in range(3):
         adb(phone_id, f"am force-stop {KA_PACKAGE}")
         time.sleep(1)
         adb(
@@ -378,13 +383,14 @@ def _verify_activated(phone_id, url):
             f"am start -a android.intent.action.VIEW -d '{url}' -p {KA_PACKAGE}",
         )
         time.sleep(3)
-        items = _snap(phone_id)
-        blob = _blob(items).lower()
-        if "bereits aktiviert" in blob:
-            return True
-        if "wie möchtest du kleinanzeigen nutzen" in blob or "alle akzeptieren" in blob:
-            _tap_contains(phone_id, "Alle akzeptieren", wait=2)
-        time.sleep(1.5)
+        for _ in range(8):
+            items = _snap(phone_id)
+            blob = _blob(items).lower()
+            if "bereits aktiviert" in blob:
+                return True
+            if "wie möchtest du kleinanzeigen nutzen" in blob or "alle akzeptieren" in blob:
+                _tap_contains(phone_id, "Alle akzeptieren", wait=2)
+            time.sleep(2)
     return False
 
 

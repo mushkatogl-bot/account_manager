@@ -84,12 +84,38 @@ def test_tap_contains_prefers_real_button():
     print("OK: кнопка Weiter выбирается точно, а не по слову в тексте")
 
 
+def test_verify_activated_polls_without_restart():
+    """«Bereits aktiviert» появляется на 2-й проверке без перезапуска приложения."""
+    calls = []
+    snaps = [
+        [{"text": "Bist du’s wirklich?", "desc": ""}],
+        [{"text": "Bereits aktiviert", "desc": ""}],
+    ]
+    original_adb = activation.adb
+    original_snap = activation._snap
+    original_sleep = activation.time.sleep
+    activation.adb = lambda phone_id, command, timeout=45: calls.append(command) or ""
+    activation._snap = lambda phone_id: snaps.pop(0) if snaps else [{"text": "Bereits aktiviert", "desc": ""}]
+    activation.time.sleep = lambda seconds: None
+    try:
+        assert activation._verify_activated("X", "https://example.test") is True
+    finally:
+        activation.adb = original_adb
+        activation._snap = original_snap
+        activation.time.sleep = original_sleep
+    starts = [c for c in calls if "am start" in c]
+    stops = [c for c in calls if "am force-stop" in c]
+    assert len(starts) == 1 and len(stops) == 1, (starts, stops)
+    print("OK: подтверждение активации ждёт загрузку экрана, не перезапуская приложение")
+
+
 if __name__ == "__main__":
     try:
         test_price_candidates()
         test_selected_price_candidates()
         test_normalize_local_phone()
         test_tap_contains_prefers_real_button()
+        test_verify_activated_polls_without_restart()
         print("Тесты активации пройдены")
     finally:
         try:
