@@ -200,9 +200,9 @@ def _tap_contains(phone_id, needle, wait=1.5):
     found = _find(items, contains=needle)
     if not found:
         return False
-    # На экране «Weiter» может встречаться внутри обычного текста
-    # («... nicht weiter ...») — сначала берём точную надпись, потом
-    # кликабельный элемент, и только потом любой текст.
+    # «Weiter» может встречаться внутри обычного текста («... nicht weiter
+    # ...»). Берём только точную надпись или кликабельный элемент; если их
+    # нет — возвращаем False, чтобы вызывающий код пролистал экран.
     exact = [
         it for it in found
         if (it.get("text") or "").strip().lower() == needle.strip().lower()
@@ -215,6 +215,8 @@ def _tap_contains(phone_id, needle, wait=1.5):
         found = exact
     elif clickable:
         found = clickable
+    else:
+        return False
     _tap(phone_id, found[0], wait=wait)
     return True
 

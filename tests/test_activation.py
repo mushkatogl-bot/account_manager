@@ -75,9 +75,12 @@ def test_tap_contains_prefers_real_button():
     activation._tap = lambda phone_id, item, wait=1.5: calls.append(item) or (0, 0)
     try:
         assert activation._tap_contains("X", "Weiter") is True
+        # до прокрутки есть только текст «... nicht weiter ...» — не тапаем
+        activation._snap = lambda phone_id: [items[0]]
+        assert activation._tap_contains("X", "Weiter") is False
     finally:
         activation._snap, activation._tap = original_snap, original_tap
-    assert calls and calls[0]["text"] == "Weiter", calls
+    assert calls and len(calls) == 1 and calls[0]["text"] == "Weiter", calls
     print("OK: кнопка Weiter выбирается точно, а не по слову в тексте")
 
 
