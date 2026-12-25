@@ -384,7 +384,24 @@ def _enter_code(phone_id, code):
         raise ActivationError("не нашёл поле ввода кода")
     _tap_bounds(phone_id, bounds, wait=1.0)
     adb(phone_id, f"input text '{code}'")
-    time.sleep(4)
+    time.sleep(1.5)
+    if code not in _blob(_snap(phone_id)):
+        # Поле не приняло код — чистим и вводим ещё раз.
+        bounds = _first_edit_bounds(phone_id)
+        if bounds:
+            _tap_bounds(phone_id, bounds, wait=1.0)
+            adb(phone_id, "input keyevent 123")
+            for _ in range(len(code) + 4):
+                adb(phone_id, "input keyevent 67")
+            adb(phone_id, f"input text '{code}'")
+    # Ждём, пока приложение примет код: экран ввода SMS-кода должен смениться.
+    deadline = time.time() + 12
+    while time.time() < deadline:
+        time.sleep(1.5)
+        low = _blob(_snap(phone_id)).lower()
+        if "sms verifizierungscode" not in low and "bitte gib den erhaltenen" not in low:
+            return
+    time.sleep(2)
 
 
 def _verify_activated(phone_id, url):
