@@ -442,6 +442,15 @@ def _account_proxy(account):
     return proxy
 
 
+def _apply_activated_to_card(account):
+    """Подтверждённый номер — в «Телефон» карточки, стоимость — в бухгалтерию."""
+    phone = (account.activation_phone or "").strip()
+    if phone:
+        account.phone = phone
+    if account.activation_phone_cost is not None:
+        account.cost_amount = account.activation_phone_cost
+
+
 def _log(account, action, details, username="DuoPlus"):
     db.session.add(Log(
         user_id=account.created_by,
@@ -521,6 +530,7 @@ def activate_account(account_id, phone_id, log=None):
                 account.activation_verified_at = account.activation_verified_at or datetime.utcnow()
                 account.activation_cooldown_until = None
                 _set_state(account, "verified")
+                _apply_activated_to_card(account)
                 db.session.commit()
                 code_received = True
                 log(f"Активация #{account.id}: аккаунт уже активирован")
@@ -573,6 +583,7 @@ def activate_account(account_id, phone_id, log=None):
                         account.activation_attempts = 0
                         account.activation_cooldown_until = None
                         _set_state(account, "verified")
+                        _apply_activated_to_card(account)
                         _log(
                             account, "activation_verified",
                             f"номер +{order['phone']} (${order['price']:.2f}) подтверждён; "

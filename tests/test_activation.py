@@ -109,6 +109,23 @@ def test_verify_activated_polls_without_restart():
     print("OK: подтверждение активации ждёт загрузку экрана, не перезапуская приложение")
 
 
+def test_activated_phone_saved_to_card_and_accounting():
+    from types import SimpleNamespace
+    account = SimpleNamespace(
+        phone=None, cost_amount=None,
+        activation_phone="+4915124902451", activation_phone_cost=1.15,
+    )
+    activation._apply_activated_to_card(account)
+    assert account.phone == "+4915124902451", account.phone
+    assert account.cost_amount == 1.15, account.cost_amount
+    # пустые данные не затирают уже заполненную карточку
+    kept = SimpleNamespace(phone="+49111", cost_amount=2.0,
+                           activation_phone=None, activation_phone_cost=None)
+    activation._apply_activated_to_card(kept)
+    assert kept.phone == "+49111" and kept.cost_amount == 2.0
+    print("OK: подтверждённый номер и стоимость пишутся в карточку и бухгалтерию")
+
+
 if __name__ == "__main__":
     try:
         test_price_candidates()
@@ -116,6 +133,7 @@ if __name__ == "__main__":
         test_normalize_local_phone()
         test_tap_contains_prefers_real_button()
         test_verify_activated_polls_without_restart()
+        test_activated_phone_saved_to_card_and_accounting()
         print("Тесты активации пройдены")
     finally:
         try:
