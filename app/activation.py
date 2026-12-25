@@ -221,6 +221,20 @@ def _tap_contains(phone_id, needle, wait=1.5):
     return True
 
 
+def _pass_consent(phone_id, blob, wait=2.5):
+    """Проходит экран согласия / выбора Kleinanzeigen Pur. True — нажали кнопку."""
+    low = (blob or "").lower()
+    if ("wie möchtest du kleinanzeigen nutzen" not in low
+            and "alle akzeptieren" not in low
+            and "kleinanzeigen pur" not in low):
+        return False
+    for label in ("Alle akzeptieren", "Weiter mit Kleinanzeigen Pur",
+                  "Mit Werbung und Tracking", "Weiter"):
+        if _tap_contains(phone_id, label, wait=wait):
+            return True
+    return False
+
+
 def _swipe_up(phone_id):
     adb(phone_id, "input swipe 540 1900 540 800 350")
     time.sleep(1.3)
@@ -275,14 +289,11 @@ def _reach_phone_screen(phone_id, url, log):
             return "phone"
         if "sms verifizierungscode" in blob or "code gesendet an" in blob:
             return "sms"
-        if "wie möchtest du kleinanzeigen nutzen" in blob or "alle akzeptieren" in blob:
-            _tap_contains(phone_id, "Alle akzeptieren", wait=2.5)
+        if _pass_consent(phone_id, blob, wait=2.5):
             continue
         if "bist du" in blob:
             if not _tap_contains(phone_id, "Weiter", wait=2.0):
                 _swipe_up(phone_id)
-            continue
-        if _tap_contains(phone_id, "Alle akzeptieren", wait=2.0):
             continue
         time.sleep(2)
     tail = re.sub(r"\s+", " ", last_blob)[:180]
@@ -430,8 +441,7 @@ def _verify_activated(phone_id, url):
             blob = _blob(items).lower()
             if "bereits aktiviert" in blob:
                 return True
-            if "wie möchtest du kleinanzeigen nutzen" in blob or "alle akzeptieren" in blob:
-                _tap_contains(phone_id, "Alle akzeptieren", wait=2)
+            _pass_consent(phone_id, blob, wait=2)
             time.sleep(2)
     return False
 

@@ -367,7 +367,8 @@ def nick_for(email):
 def _open_register_form(phone_id, log):
     for _ in range(8):
         items = _snap(phone_id)
-        accept = _find(items, text="Alle akzeptieren")
+        accept = _find(items, text="Alle akzeptieren") or _find(
+            items, text="Weiter mit Kleinanzeigen Pur")
         if accept:
             _tap(phone_id, accept[0], wait=4.0)
             log("приложение: приняли согласие на трекинг")

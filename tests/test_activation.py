@@ -109,6 +109,27 @@ def test_verify_activated_polls_without_restart():
     print("OK: подтверждение активации ждёт загрузку экрана, не перезапуская приложение")
 
 
+def test_pur_consent_button():
+    items = [
+        {"text": "Wie möchtest du Kleinanzeigen nutzen?", "desc": "",
+         "clickable": "false", "bounds": "[0,0][1,1]"},
+        {"text": "Weiter mit Kleinanzeigen Pur", "desc": "",
+         "clickable": "true", "bounds": "[0,0][1,1]"},
+    ]
+    taps = []
+    original_snap, original_tap = activation._snap, activation._tap
+    activation._snap = lambda phone_id: items
+    activation._tap = lambda phone_id, item, wait=1.5: taps.append(item["text"]) or (0, 0)
+    try:
+        assert activation._pass_consent(
+            "X", "wie möchtest du kleinanzeigen nutzen? weiter mit kleinanzeigen pur"
+        ) is True
+    finally:
+        activation._snap, activation._tap = original_snap, original_tap
+    assert taps == ["Weiter mit Kleinanzeigen Pur"], taps
+    print("OK: экран Kleinanzeigen Pur проходит кнопкой «Weiter mit Kleinanzeigen Pur»")
+
+
 def test_activated_phone_saved_to_card_and_accounting():
     from types import SimpleNamespace
     account = SimpleNamespace(
@@ -133,6 +154,7 @@ if __name__ == "__main__":
         test_normalize_local_phone()
         test_tap_contains_prefers_real_button()
         test_verify_activated_polls_without_restart()
+        test_pur_consent_button()
         test_activated_phone_saved_to_card_and_accounting()
         print("Тесты активации пройдены")
     finally:
