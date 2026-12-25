@@ -263,6 +263,24 @@ def _pass_consent(phone_id, blob, wait=2.5):
     return False
 
 
+def _pass_play_dialog(phone_id, blob, wait=2.0):
+    """Системный диалог «Aktion durchführen mit Google Play-Dienste».
+
+    Появляется поверх Kleinanzeigen (например, при подтверждении номера)
+    и блокирует экран. Жмём «Nur diesmal», иначе закрываем «Назад».
+    """
+    low = (blob or "").lower()
+    if ("aktion durchführen mit" not in low
+            and not ("google play-dienste" in low
+                     and ("nur diesmal" in low or "immer" in low))):
+        return False
+    if _tap_contains(phone_id, "Nur diesmal", wait=wait):
+        return True
+    adb(phone_id, "input keyevent 4")
+    time.sleep(1.2)
+    return True
+
+
 def _swipe_up(phone_id):
     adb(phone_id, "input swipe 540 1900 540 800 350")
     time.sleep(1.3)
@@ -317,6 +335,8 @@ def _reach_phone_screen(phone_id, url, log):
             return "phone"
         if "sms verifizierungscode" in blob or "code gesendet an" in blob:
             return "sms"
+        if _pass_play_dialog(phone_id, blob, wait=2.0):
+            continue
         if _pass_consent(phone_id, blob, wait=2.5):
             continue
         if "bist du" in blob:
@@ -410,6 +430,8 @@ def _drive_to_sms_screen(phone_id, url, country, local_phone, log, state=None):
         last_blob = blob
         if "sms verifizierungscode" in low or "code gesendet an" in low:
             return "sms"
+        if _pass_play_dialog(phone_id, blob, wait=2.0):
+            continue
         if "fehler" in low or "ungültig" in low or "gültige" in low:
             raise ActivationError("Kleinanzeigen не принял номер: " + blob[:120])
         if (not retried_confirm and attempt >= 4
@@ -469,6 +491,9 @@ def _verify_activated(phone_id, url):
             blob = _blob(items).lower()
             if "bereits aktiviert" in blob:
                 return True
+            if _pass_play_dialog(phone_id, blob, wait=2.0):
+                time.sleep(1)
+                continue
             _pass_consent(phone_id, blob, wait=2)
             time.sleep(2)
     return False

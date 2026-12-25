@@ -145,6 +145,21 @@ def test_pur_consent_button():
     print("OK: экран Kleinanzeigen Pur проходит кнопкой «Weiter mit Kleinanzeigen Pur»")
 
 
+def test_play_services_dialog():
+    taps = []
+    original = activation._tap_contains
+    activation._tap_contains = lambda phone_id, label, wait=1.5: taps.append(label) or True
+    try:
+        blob = ("Aktion durchführen mit Google Play-Dienste "
+                "Google Play-Dienste Nur diesmal Immer")
+        assert activation._pass_play_dialog("X", blob) is True
+        assert taps == ["Nur diesmal"], taps
+        assert activation._pass_play_dialog("X", "Bereits aktiviert") is False
+    finally:
+        activation._tap_contains = original
+    print("OK: системный диалог Google Play-Dienste закрывается кнопкой «Nur diesmal»")
+
+
 def test_activated_phone_saved_to_card_and_accounting():
     from types import SimpleNamespace
     account = SimpleNamespace(
@@ -171,6 +186,7 @@ if __name__ == "__main__":
         test_tap_contains_prefers_real_button()
         test_verify_activated_polls_without_restart()
         test_pur_consent_button()
+        test_play_services_dialog()
         test_activated_phone_saved_to_card_and_accounting()
         print("Тесты активации пройдены")
     finally:
