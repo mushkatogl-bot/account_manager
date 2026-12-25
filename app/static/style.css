@@ -65,6 +65,8 @@
 
 body { background: var(--am-page); }
 .am-main { padding-top: clamp(1rem, 3vw, 2.5rem); padding-bottom: 3rem; }
+/* Главная со списком аккаунтов — во всю ширину, чтобы таблица не уезжала вправо. */
+.am-main-wide { max-width: 100% !important; }
 .am-nav { background: #171b2c; border-bottom: 1px solid #343950; }
 .am-nav-inner {
     max-width: 1320px;

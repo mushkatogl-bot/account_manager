@@ -54,7 +54,7 @@
     </div>
 </nav>
 
-<main class="container am-main">
+<main class="{% if request.endpoint == 'routes.index' %}container-fluid am-main-wide px-3 px-xxl-4{% else %}container{% endif %} am-main">
     {% with messages = get_flashed_messages() %}
       {% if messages %}
         {% for m in messages %}
