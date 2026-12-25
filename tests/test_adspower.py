@@ -35,6 +35,8 @@ PROFILES = [
     {"profile_id": "p_due", "profile_no": "3", "name": "due@test.de"},
     {"profile_id": "p_recent", "profile_no": "4", "name": "recent@test.de"},
     {"profile_id": "p_already", "profile_no": "5", "name": "already@test.de"},
+    {"profile_id": "p_manual_due", "profile_no": "6", "name": "manualdue@test.de"},
+    {"profile_id": "p_manual_nodate", "profile_no": "7", "name": "manualnodate@test.de"},
 ]
 COOKIES = [
     {"name": "ka_session", "value": "1", "domain": ".kleinanzeigen.de", "path": "/"},
@@ -249,6 +251,61 @@ def test_cleanup_after_sale():
     print("OK: профиль удаляется через час, свежие заказы не трогаются")
 
 
+def test_cleanup_manually_sold():
+    """Ручная продажа (галочка «Продан»): профиль тоже удаляется через час."""
+    now = datetime(2026, 12, 10, 12, 0, 0)
+    with app.app_context():
+        due = _add_account(
+            "manualdue@test.de", sold=True, sold_price=10, for_sale=False,
+            sold_date=now - timedelta(minutes=61),
+        )
+        recent = _add_account(
+            "manualrecent@test.de", sold=True, sold_price=10, for_sale=False,
+            sold_date=now - timedelta(minutes=59),
+        )
+        nodate = _add_account(
+            "manualnodate@test.de", sold=True, sold_price=10, for_sale=False,
+        )
+        paid = _add_account(
+            "manualpaid@test.de", sold=True, sold_price=10, for_sale=False,
+            sold_date=now - timedelta(hours=2),
+        )
+        db.session.add(ShopOrder(
+            account_id=paid.id, client_order_id="test-manual-paid",
+            status=ShopOrder.PAID, amount=10, expires_at=now,
+        ))
+        db.session.commit()
+        due_id, recent_id, nodate_id, paid_id = due.id, recent.id, nodate.id, paid.id
+
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        shop._ads_retry_after = 0.0
+        shop._ads_warned.clear()
+        COOKIES_DELETE_CALLS.clear()
+        deleted = shop.delete_sold_adspower_profiles(now=now)
+        assert deleted == 2, deleted  # manualdue + manualnodate
+        due = db.session.get(Account, due_id)
+        recent = db.session.get(Account, recent_id)
+        nodate = db.session.get(Account, nodate_id)
+        paid = db.session.get(Account, paid_id)
+        assert due.adspower_deleted_at == now
+        assert due.adspower_profile_id is None
+        assert nodate.adspower_deleted_at == now
+        assert recent.adspower_deleted_at is None
+        assert paid.adspower_deleted_at is None
+        assert log_count("adspower_profile_deleted", "manualdue@test.de") == 1
+
+        # повторно не трогаем
+        assert shop.delete_sold_adspower_profiles(now=now) == 0
+
+    print("OK: профиль вручную проданного аккаунта удаляется через час")
+
+
+def log_count(action, target):
+    return Log.query.filter_by(action=action, target=target).count()
+
+
 def test_cleanup_retries_when_ads_offline():
     now = datetime(2026, 12, 10, 13, 0, 0)
     with app.app_context():
@@ -360,6 +417,7 @@ if __name__ == "__main__":
         test_rate_limit_retried()
         test_cookie_domain_missing()
         test_cleanup_after_sale()
+        test_cleanup_manually_sold()
         test_cleanup_retries_when_ads_offline()
         test_cookie_route_saves_cookies()
         test_disabled_without_url()

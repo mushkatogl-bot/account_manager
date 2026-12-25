@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta
 
 from flask import current_app
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app import db
@@ -527,14 +527,41 @@ def delete_sold_adspower_profiles(now=None):
         .order_by(ShopOrder.delivered_at.asc())
         .limit(50)
     ).all()
-    if not rows:
-        return 0
 
     # Один аккаунт мог попасть в выборку несколько раз (повторная выдача) —
     # удаляем профиль ровно один раз.
     accounts = {}
     for _order, account in rows:
         accounts.setdefault(account.id, account)
+
+    # Аккаунты, проданные вручную (галочка «Продан» в карточке или кнопка
+    # «Продан»): заказа бота у них нет, поэтому удаляем профиль через час
+    # после sold_date. Если заказ бота ещё в работе/доставлен — ждём его
+    # (там срок считается от delivered_at).
+    active_order = (
+        select(ShopOrder.id)
+        .where(
+            ShopOrder.account_id == Account.id,
+            ShopOrder.status.in_([ShopOrder.PAID, ShopOrder.DELIVERED, ShopOrder.FAILED]),
+        )
+        .exists()
+    )
+    manual_rows = db.session.scalars(
+        select(Account)
+        .where(
+            Account.sold.is_(True),
+            Account.adspower_deleted_at.is_(None),
+            ~active_order,
+            or_(Account.sold_date.is_(None), Account.sold_date <= cutoff),
+        )
+        .order_by(Account.sold_date.asc())
+        .limit(50)
+    ).all()
+    for account in manual_rows:
+        accounts.setdefault(account.id, account)
+
+    if not accounts:
+        return 0
 
     # Проданные аккаунты освобождают прокси навсегда (если ещё не сделали).
     from app import proxies as proxy_pool
