@@ -63,11 +63,30 @@ def test_normalize_local_phone():
     print("OK: номер для приложения без кода страны")
 
 
+def test_tap_contains_prefers_real_button():
+    """«Weiter» не должен цеплять текст «... nicht weiter ...»."""
+    items = [
+        {"bounds": "[48,1443][1032,1632]", "text": "Wir geben deine Telefonnummer nicht weiter und veröffentlichen diese nicht.", "desc": "", "clickable": "false"},
+        {"bounds": "[48,1668][1032,1800]", "text": "Weiter", "desc": "", "clickable": "true"},
+    ]
+    calls = []
+    original_snap, original_tap = activation._snap, activation._tap
+    activation._snap = lambda phone_id: items
+    activation._tap = lambda phone_id, item, wait=1.5: calls.append(item) or (0, 0)
+    try:
+        assert activation._tap_contains("X", "Weiter") is True
+    finally:
+        activation._snap, activation._tap = original_snap, original_tap
+    assert calls and calls[0]["text"] == "Weiter", calls
+    print("OK: кнопка Weiter выбирается точно, а не по слову в тексте")
+
+
 if __name__ == "__main__":
     try:
         test_price_candidates()
         test_selected_price_candidates()
         test_normalize_local_phone()
+        test_tap_contains_prefers_real_button()
         print("Тесты активации пройдены")
     finally:
         try:

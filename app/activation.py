@@ -200,6 +200,21 @@ def _tap_contains(phone_id, needle, wait=1.5):
     found = _find(items, contains=needle)
     if not found:
         return False
+    # На экране «Weiter» может встречаться внутри обычного текста
+    # («... nicht weiter ...») — сначала берём точную надпись, потом
+    # кликабельный элемент, и только потом любой текст.
+    exact = [
+        it for it in found
+        if (it.get("text") or "").strip().lower() == needle.strip().lower()
+    ]
+    clickable = [
+        it for it in found
+        if str(it.get("clickable") or "").strip().lower() == "true"
+    ]
+    if exact:
+        found = exact
+    elif clickable:
+        found = clickable
     _tap(phone_id, found[0], wait=wait)
     return True
 
@@ -313,8 +328,9 @@ def _normalize_local_phone(phone, country):
     return digits
 
 
-def _drive_to_sms_screen(phone_id, url, country, local_phone, log):
-    state = _reach_phone_screen(phone_id, url, log)
+def _drive_to_sms_screen(phone_id, url, country, local_phone, log, state=None):
+    if state is None:
+        state = _reach_phone_screen(phone_id, url, log)
     if state == "already":
         return "already"
     if state != "phone":
@@ -451,6 +467,25 @@ def activate_account(account_id, phone_id, log=None):
         code_received = False
         error_text = ""
         try:
+            # Сначала доходим до экрана ввода номера и только потом покупаем
+            # номер: иначе при ошибке на экране деньги за номер сгорали,
+            # а «уже активированный» аккаунт покупал номер зря.
+            screen_state = _reach_phone_screen(phone_id, url, log)
+            if screen_state == "already":
+                account = db.session.get(Account, account_id)
+                account.activation_attempts = 0
+                account.activation_verified_at = account.activation_verified_at or datetime.utcnow()
+                account.activation_cooldown_until = None
+                _set_state(account, "verified")
+                db.session.commit()
+                code_received = True
+                log(f"Активация #{account.id}: аккаунт уже активирован")
+                _create_profile_after_activation(account_id, log)
+                return {
+                    "status": "ok", "account_id": account_id,
+                    "phone": account.activation_phone or "+" + (account.phone or ""),
+                    "price": account.activation_phone_cost, "already": True,
+                }
             log(f"Активация #{account.id}: номер #{attempts + 1}, лимит ${target_price:.2f}")
             order = buy_number(country, target_price)
             local_phone = _normalize_local_phone(order["phone"], country)
@@ -467,7 +502,8 @@ def activate_account(account_id, phone_id, log=None):
                 f"за ${order['price']:.2f} (order {order['id']})"
             )
 
-            state = _drive_to_sms_screen(phone_id, url, country, local_phone, log)
+            state = _drive_to_sms_screen(phone_id, url, country, local_phone, log,
+                                         state=screen_state)
             if state == "already":
                 # Аккаунт уже был активирован ранее.
                 account = db.session.get(Account, account_id)
