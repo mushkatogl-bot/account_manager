@@ -346,15 +346,34 @@ def _drive_to_sms_screen(phone_id, url, country, local_phone, log, state=None):
     adb(phone_id, f"input text '{local_phone}'")
     adb(phone_id, "input keyevent 4")
     time.sleep(1.2)
+    if local_phone not in _blob(_snap(phone_id)):
+        # Поле не приняло номер (например, клавиатура ещё не поднялась) — чистим и вводим ещё раз.
+        bounds = _first_edit_bounds(phone_id)
+        if bounds:
+            _tap_bounds(phone_id, bounds, wait=1.0)
+            adb(phone_id, "input keyevent 123")
+            for _ in range(len(local_phone) + 4):
+                adb(phone_id, "input keyevent 67")
+            adb(phone_id, f"input text '{local_phone}'")
+            adb(phone_id, "input keyevent 4")
+            time.sleep(1.5)
     if not _tap_contains(phone_id, "Telefonnummer bestätigen", wait=3.5):
         raise ActivationError("не нашёл кнопку «Telefonnummer bestätigen»")
-    for _ in range(12):
+    retried_confirm = False
+    for attempt in range(15):
         items = _snap(phone_id)
-        blob = _blob(items).lower()
-        if "sms verifizierungscode" in blob or "code gesendet an" in blob:
+        blob = _blob(items)
+        low = blob.lower()
+        if "sms verifizierungscode" in low or "code gesendet an" in low:
             return "sms"
-        if "fehler" in blob or "ungültig" in blob:
+        if "fehler" in low or "ungültig" in low or "gültige" in low:
             raise ActivationError("Kleinanzeigen не принял номер: " + blob[:120])
+        if (not retried_confirm and attempt >= 4
+                and ("bitte gib deine telefonnummer ein" in low
+                     or "telefonnummer bestätigen" in low)):
+            # Кнопка не сработала с первого раза — жмём ещё раз.
+            _tap_contains(phone_id, "Telefonnummer bestätigen", wait=2.0)
+            retried_confirm = True
         time.sleep(2)
     raise ActivationError("не дождались экрана SMS-кода")
 

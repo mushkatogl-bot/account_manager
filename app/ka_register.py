@@ -308,13 +308,25 @@ def switch_phone_proxy(phone_id, proxy, log=_log_default):
     else:
         raise KaRegisterError("DuoPlus: телефон не вернулся в статус 1 после смены прокси")
 
-    deadline = time.time() + 48
-    while time.time() < deadline:
-        ip = adb(phone_id, "curl -s --max-time 12 http://api.ipify.org").strip()
-        if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
-            log(f"DuoPlus: телефон реально выходит с {ip}")
-            return ip, duoplus_proxy_id
-        time.sleep(3)
+    # После загрузки телефону нужно время, чтобы поднять сеть и подхватить прокси.
+    time.sleep(5)
+    for attempt in range(2):
+        deadline = time.time() + (55 if attempt == 0 else 45)
+        while time.time() < deadline:
+            ip = adb(phone_id, "curl -s --max-time 12 http://api.ipify.org").strip()
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+                log(f"DuoPlus: телефон реально выходит с {ip}")
+                return ip, duoplus_proxy_id
+            time.sleep(3)
+        if attempt == 0:
+            # Сеть могла не подхватить прокси с первого раза — применяем ещё раз.
+            _duoplus("/api/v1/cloudPhone/update", {
+                "images": [{
+                    "image_id": phone_id,
+                    "proxy": {"id": duoplus_proxy_id, "dns": 1},
+                }],
+            })
+            time.sleep(8)
     raise KaRegisterError("DuoPlus: телефон не ответил curl после смены прокси")
 
 
