@@ -98,10 +98,18 @@ def ensure_phone_on(phone_id, log=_log_default, timeout=420):
     log(f"DuoPlus {phone_id}: статус {status}, включаю…")
     started = time.time()
     _duoplus("/api/v1/cloudPhone/powerOn", {"image_ids": [phone_id]})
+    last_power_on = started
     while time.time() - started < timeout:
         time.sleep(5)
-        if phone_status(phone_id) == 1:
+        status = phone_status(phone_id)
+        if status == 1:
             return time.time() - started
+        # Бывает, что powerOn прилетает в момент выключения (статус 11) и
+        # телефон остаётся выключенным (статус 2) — пробуем включить ещё раз.
+        if status in (0, 2, 11) and time.time() - last_power_on >= 20:
+            log(f"DuoPlus {phone_id}: статус {status}, пробую включить ещё раз…")
+            _duoplus("/api/v1/cloudPhone/powerOn", {"image_ids": [phone_id]})
+            last_power_on = time.time()
     raise KaRegisterError(f"DuoPlus {phone_id} не включился за {timeout} с")
 
 
