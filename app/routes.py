@@ -2444,6 +2444,16 @@ def account_delete(acc_id):
 
     email = a.email
 
+    # Прокси ссылаются на аккаунт через proxies.account_id — отвязываем их,
+    # иначе внешний ключ не даст удалить аккаунт (500 в модалке).
+    from app.models import Proxy
+    for proxy in Proxy.query.filter_by(account_id=a.id).all():
+        proxy.account_id = None
+        if proxy.status == "busy":
+            proxy.status = "free"
+            proxy.assigned_at = None
+    db.session.flush()
+
     db.session.delete(a)
     db.session.commit()
 
