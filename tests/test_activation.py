@@ -279,6 +279,27 @@ def test_activated_phone_saved_to_card_and_accounting():
     print("OK: подтверждённый номер и стоимость пишутся в карточку и бухгалтерию")
 
 
+def test_snap_never_returns_stale_ui_xml():
+    """Старый /sdcard/ui.xml удаляется перед дампом: нет кадра — нет данных."""
+    from app import ka_register
+    cmd = ka_register.UI_SNAP_CMD
+    assert cmd.index("rm -f /sdcard/ui.xml") < cmd.index("uiautomator dump"), cmd
+    assert "[ -f /sdcard/ui.xml ]" in cmd, cmd
+    assert ">/dev/null 2>&1" in cmd, cmd
+
+    commands = []
+    original_adb = activation.adb
+    activation.adb = lambda phone_id, command, timeout=45: commands.append(command) or ""
+    try:
+        assert activation._first_edit_bounds("X") == ""
+    finally:
+        activation.adb = original_adb
+    assert commands, "adb не вызывался"
+    assert commands[0].index("rm -f /sdcard/ui.xml") < commands[0].index("uiautomator dump"), commands[0]
+    assert "[ -f /sdcard/ui.xml ]" in commands[0], commands[0]
+    print("OK: снимок экрана не переиспользует старый ui.xml после сбоя дампа")
+
+
 if __name__ == "__main__":
     try:
         test_price_candidates()
@@ -293,6 +314,7 @@ if __name__ == "__main__":
         test_static_phone_proxy_is_applied_only_when_needed()
         test_pur_paywall_can_be_closed_with_back()
         test_activated_phone_saved_to_card_and_accounting()
+        test_snap_never_returns_stale_ui_xml()
         print("Тесты активации пройдены")
     finally:
         try:

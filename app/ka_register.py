@@ -45,7 +45,7 @@ UA = (
 # Команда для телефона: uiautomator dump + сжатый вывод только текстовых
 # узлов (bounds|text|desc|class|resource-id|checked|clickable). Ответ
 # помещается в лимит 10 000 символов одного вызова DuoPlus.
-UI_SNAP_CMD = """uiautomator dump --compressed /sdcard/ui.xml >/dev/null; sed 's/></>\\n</g' /sdcard/ui.xml | awk -F'"' '{t="";d="";b="";c="";cl="";k="";r=""; for(i=1;i<NF;i++){ if($i==" text=") t=$(i+1); else if($i==" content-desc=") d=$(i+1); else if($i==" bounds=") b=$(i+1); else if($i==" class=") c=$(i+1); else if($i==" clickable=") cl=$(i+1); else if($i==" checked=") k=$(i+1); else if($i==" resource-id=") r=$(i+1); } if(t!="" || d!="") printf "%s|%s|%s|%s|%s|%s|%s\\n", b,t,d,c,r,k,cl }'"""
+UI_SNAP_CMD = """rm -f /sdcard/ui.xml; uiautomator dump --compressed /sdcard/ui.xml >/dev/null 2>&1 && [ -f /sdcard/ui.xml ] && sed 's/></>\\n</g' /sdcard/ui.xml | awk -F'"' '{t="";d="";b="";c="";cl="";k="";r=""; for(i=1;i<NF;i++){ if($i==" text=") t=$(i+1); else if($i==" content-desc=") d=$(i+1); else if($i==" bounds=") b=$(i+1); else if($i==" class=") c=$(i+1); else if($i==" clickable=") cl=$(i+1); else if($i==" checked=") k=$(i+1); else if($i==" resource-id=") r=$(i+1); } if(t!="" || d!="") printf "%s|%s|%s|%s|%s|%s|%s\\n", b,t,d,c,r,k,cl }'"""
 
 
 class KaRegisterError(RuntimeError):

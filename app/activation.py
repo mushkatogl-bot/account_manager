@@ -315,7 +315,11 @@ def _swipe_up(phone_id):
 def _first_edit_bounds(phone_id):
     out = adb(
         phone_id,
-        "uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml",
+        # Обязательно удаляем старый дамп: если uiautomator не успел снять
+        # экран (анимация/загрузка), нельзя читать прошлый ui.xml — иначе
+        # вернётся экран предыдущего аккаунта (например, «Bereits aktiviert»).
+        "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null 2>&1"
+        " && [ -f /sdcard/ui.xml ] && cat /sdcard/ui.xml",
         timeout=45,
     )
     for match in re.finditer(r'<node[^>]*class="android\.widget\.EditText"[^>]*>', out):
