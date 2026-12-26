@@ -34,7 +34,7 @@ from app.ka_register import (
     _blob,
     _tap,
 )
-from app.models import Account, Log, Proxy
+from app.models import Account, ActivationPhoneProxy, Log, Proxy
 
 SPANCH_SERVICE = "kleinanzeigen"
 SPANCH_GATEWAY = "bob"
@@ -254,12 +254,29 @@ def _pass_consent(phone_id, blob, wait=2.5):
     low = (blob or "").lower()
     if ("wie möchtest du kleinanzeigen nutzen" not in low
             and "alle akzeptieren" not in low
-            and "kleinanzeigen pur" not in low):
+            and "kleinanzeigen pur" not in low
+            and "1,99" not in low):
         return False
-    for label in ("Alle akzeptieren", "Weiter mit Kleinanzeigen Pur",
-                  "Mit Werbung und Tracking", "Weiter"):
+    labels = [
+        "Alle akzeptieren",
+        "Weiter mit Kleinanzeigen Pur",
+        "Mit Werbung und Tracking",
+        "Weiter",
+    ]
+    is_pur = "kleinanzeigen pur" in low or "1,99" in low or "pro monat" in low
+    if is_pur:
+        # Пейволл Pur: сначала пробуем явные кнопки отказа, затем «Назад».
+        labels += [
+            "Nein danke", "Weiter ohne Pur", "Ohne Pur", "Nicht jetzt",
+            "Später", "Überspringen", "Schließen", "Abbrechen",
+        ]
+    for label in labels:
         if _tap_contains(phone_id, label, wait=wait):
             return True
+    if is_pur:
+        adb(phone_id, "input keyevent 4")
+        time.sleep(1.2)
+        return True
     return False
 
 
@@ -352,21 +369,33 @@ def _select_country(phone_id, country):
     country = (country or "DE").upper()
     target_name = "Österreich" if country == "AT" else "Deutschland"
     target_code = "+43" if country == "AT" else "+49"
-    items = _snap(phone_id)
-    current = next(
-        (it for it in items if "+49" in (it.get("text") or "") or "+43" in (it.get("text") or "")),
-        None,
-    )
-    if current and target_code in (current.get("text") or ""):
-        return
-    if current is None:
-        # Иногда код страны лежит в content-desc.
-        current = next(
-            (it for it in items if "+49" in (it.get("desc") or "") or "+43" in (it.get("desc") or "")),
-            None,
-        )
+
+    def _find_country_field(items):
+        for item in items:
+            hay = (item.get("text") or "") + " " + (item.get("desc") or "")
+            if "+49" in hay or "+43" in hay:
+                return item
+        return None
+
+    # Экран ввода номера появляется с задержкой: заголовок уже виден, а
+    # строка страны с флагом и кодом (+49) догружается через 1–3 секунды.
+    items = []
+    current = None
+    for _ in range(10):
+        items = _snap(phone_id)
+        current = _find_country_field(items)
+        if current is not None:
+            break
+        blob = _blob(items).lower()
+        if _pass_play_dialog(phone_id, blob, wait=1.5):
+            continue
+        if _pass_consent(phone_id, blob, wait=1.8):
+            continue
+        time.sleep(1.5)
     if current is None:
         raise ActivationError("не нашёл поле выбора страны")
+    if target_code in ((current.get("text") or "") + " " + (current.get("desc") or "")):
+        return
     _tap(phone_id, current, wait=1.8)
     for _ in range(7):
         items = _snap(phone_id)
@@ -511,6 +540,138 @@ def _account_proxy(account):
     return proxy
 
 
+def get_static_phone_proxy(phone_id):
+    """Постоянный прокси, закреплённый за облачным телефоном."""
+    return ActivationPhoneProxy.query.filter_by(phone_id=str(phone_id)).first()
+
+
+def _phone_exit_ip(phone_id):
+    """Фактический exit IP телефона через curl; пусто, если не ответил."""
+    try:
+        out = adb(phone_id, "curl -s --max-time 12 http://api.ipify.org").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    match = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", out)
+    return match.group(1) if match else ""
+
+
+def _duoplus_proxy_for_static(row, log=None):
+    """id статичного прокси в DuoPlus; добавляет его один раз и кэширует."""
+    log = log or (lambda message: None)
+    if row.duoplus_proxy_id:
+        return row.duoplus_proxy_id
+    protocol = (row.proxy_type or "http").lower()
+    if protocol not in ("socks5", "http", "https"):
+        protocol = "http"
+    added = ka_register._duoplus("/api/v1/proxy/add", {
+        "proxy_list": [{
+            "protocol": protocol,
+            "host": row.host,
+            "port": int(row.port),
+            "user": row.username or "",
+            "password": row.password or "",
+            "name": f"activation-{row.phone_id}",
+        }],
+        "ip_scan_channel": "ipapi",
+    })
+    success = (added.get("data") or {}).get("success") or []
+    if success:
+        duoplus_id = str(success[0].get("id") or "")
+    else:
+        fail = ((added.get("data") or {}).get("fail") or [{}])[0]
+        # Прокси могла уже быть в панели DuoPlus (например, после ручной
+        # настройки) — ищем её по host/port/user, чтобы не плодить дубли.
+        try:
+            listing = ka_register._duoplus(
+                "/api/v1/proxy/list", {"page": 1, "page_size": 200}
+            )
+            rows = (listing.get("data") or {}).get("list") or []
+            found = next(
+                (
+                    it for it in rows
+                    if it.get("host") == row.host
+                    and str(it.get("port")) == str(row.port)
+                    and (it.get("user") or "") == (row.username or "")
+                ),
+                None,
+            )
+        except Exception:  # noqa: BLE001
+            found = None
+        if found:
+            duoplus_id = str(found.get("id") or "")
+        else:
+            raise ActivationError(
+                f"DuoPlus не принял статичный прокси {row.host}: "
+                f"{fail.get('message', '')}"
+            )
+    if not duoplus_id:
+        raise ActivationError("DuoPlus не вернул id статичного прокси")
+    row.duoplus_proxy_id = duoplus_id
+    db.session.commit()
+    log(f"DuoPlus: статичный прокси {row.host} добавлен (запись {duoplus_id})")
+    return duoplus_id
+
+
+def ensure_static_phone_proxy(phone_id, log=None):
+    """Ставит телефону его постоянный прокси, только если он ещё не на нём.
+
+    Прокси не меняется между аккаунтами и попытками: телефон один раз
+    привязывается к статичному прокси, дальше только проверяем exit IP.
+    Возвращает ActivationPhoneProxy или None, если для телефона статичный
+    прокси не задан (тогда работает старый сценарий с прокси аккаунта).
+    """
+    log = log or (lambda message: None)
+    row = get_static_phone_proxy(phone_id)
+    if row is None:
+        return None
+    current_ip = ""
+    for _ in range(10):
+        current_ip = _phone_exit_ip(phone_id)
+        if current_ip:
+            break
+        time.sleep(3)
+    if current_ip == row.host:
+        log(f"DuoPlus: телефон {phone_id} уже на статичном прокси {row.host}")
+        return row
+
+    duoplus_id = _duoplus_proxy_for_static(row, log)
+    log(
+        f"DuoPlus: ставлю статичный прокси {row.host} → телефон {phone_id} "
+        f"(запись {duoplus_id}; сейчас {current_ip or 'нет ответа'})"
+    )
+    for attempt in range(2):
+        try:
+            ka_register._duoplus(
+                "/api/v1/cloudPhone/update",
+                {"images": [{
+                    "image_id": phone_id,
+                    "proxy": {"id": duoplus_id, "dns": 1},
+                }]},
+            )
+        except Exception as error:  # noqa: BLE001
+            if attempt == 1:
+                raise ActivationError(
+                    f"DuoPlus: не удалось поставить статичный прокси "
+                    f"{row.host} на {phone_id}: {error}"
+                )
+            log(f"DuoPlus: ошибка установки прокси на {phone_id}: {error}")
+        deadline = time.time() + (70 if attempt == 0 else 60)
+        while time.time() < deadline:
+            ip = _phone_exit_ip(phone_id)
+            if ip == row.host:
+                log(f"DuoPlus: телефон {phone_id} реально выходит со статичного {ip}")
+                return row
+            time.sleep(4)
+        log(
+            f"DuoPlus: телефон {phone_id} пока не вышел через {row.host} "
+            f"(попытка {attempt + 1})"
+        )
+    raise ActivationError(
+        f"DuoPlus: телефон {phone_id} не вышел через статичный прокси {row.host}"
+        + (f" (сейчас {current_ip})" if current_ip else "")
+    )
+
+
 def _apply_activated_to_card(account):
     """Подтверждённый номер — в «Телефон» карточки, стоимость — в бухгалтерию."""
     phone = (account.activation_phone or "").strip()
@@ -558,9 +719,6 @@ def activate_account(account_id, phone_id, log=None):
     account.activation_cooldown_until = None
     db.session.commit()
 
-    proxy = _account_proxy(account)
-    if proxy is None:
-        raise ActivationError("у аккаунта нет прокси для телефона")
     url = second_link.second_link_for_account(account.id)
     if not url:
         raise ActivationError("у аккаунта нет второй ссылки регистрации")
@@ -570,8 +728,20 @@ def activate_account(account_id, phone_id, log=None):
     cooldown_minutes = int(current_app.config.get("ACTIVATION_COOLDOWN_MINUTES", 70))
 
     ensure_phone_on(phone_id, log=log)
-    switch_phone_proxy(phone_id, proxy, log=log)
-    log(f"Активация #{account.id}: телефон {phone_id}, прокси #{proxy.id}, {country}")
+    static_proxy = ensure_static_phone_proxy(phone_id, log=log)
+    if static_proxy is not None:
+        # Статичный прокси телефона не меняем: между аккаунтами и попытками
+        # только очищаем данные Kleinanzeigen (pm clear в _reach_phone_screen).
+        log(
+            f"Активация #{account.id}: телефон {phone_id}, "
+            f"статичный прокси {static_proxy.host}, {country}"
+        )
+    else:
+        proxy = _account_proxy(account)
+        if proxy is None:
+            raise ActivationError("у аккаунта нет прокси для телефона")
+        switch_phone_proxy(phone_id, proxy, log=log)
+        log(f"Активация #{account.id}: телефон {phone_id}, прокси #{proxy.id}, {country}")
 
     candidates = selected_price_candidates(account, max_numbers=max_numbers)
     if not candidates:

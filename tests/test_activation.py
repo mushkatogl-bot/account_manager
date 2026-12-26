@@ -160,6 +160,90 @@ def test_play_services_dialog():
     print("OK: системный диалог Google Play-Dienste закрывается кнопкой «Nur diesmal»")
 
 
+def test_select_country_waits_for_late_country_field():
+    """Строка страны (+49) догружается после заголовка — ждём её, не падаем."""
+    snaps = [
+        [{"text": "Bitte gib deine Telefonnummer ein", "desc": "", "cls": "TextView"}],
+        [{"text": "Bitte gib deine Telefonnummer ein", "desc": "", "cls": "TextView"}],
+        [{"text": "&#127465;&#127466;  +49", "desc": "", "cls": "TextView"}],
+    ]
+    original_snap, original_sleep = activation._snap, activation.time.sleep
+    activation._snap = lambda phone_id: snaps.pop(0) if snaps else snaps
+    activation.time.sleep = lambda seconds: None
+    try:
+        activation._select_country("X", "DE")  # не должно бросать ошибку
+    finally:
+        activation._snap, activation.time.sleep = original_snap, original_sleep
+    print("OK: выбор страны дожидается строки с кодом +49")
+
+
+def test_static_phone_proxy_is_applied_only_when_needed():
+    """Статичный прокси на телефоне не переставляется, если телефон уже на нём."""
+    from app import db
+    from app.models import ActivationPhoneProxy
+    with app.app_context():
+        ActivationPhoneProxy.query.filter_by(phone_id="TEST_STATIC").delete()
+        db.session.commit()
+        row = ActivationPhoneProxy(
+            phone_id="TEST_STATIC", proxy_type="http", host="50.114.27.215",
+            port="50100", username="u", password="p", duoplus_proxy_id="dp1",
+        )
+        db.session.add(row)
+        db.session.commit()
+
+        calls = []
+        original_ip, original_duoplus = activation._phone_exit_ip, activation.ka_register._duoplus
+        activation._phone_exit_ip = lambda phone_id: "50.114.27.215"
+        activation.ka_register._duoplus = lambda path, payload=None, **kw: calls.append(path) or {"code": 200, "data": {}}
+        try:
+            found = activation.ensure_static_phone_proxy("TEST_STATIC")
+            assert found is not None and found.host == "50.114.27.215"
+            assert calls == [], calls
+
+            # телефон оказался на другом IP — один раз применяем сохранённый прокси
+            ips = ["91.1.1.1", "50.114.27.215"]
+            def fake_ip(phone_id):
+                return ips.pop(0) if ips else "50.114.27.215"
+            activation._phone_exit_ip = fake_ip
+            original_sleep = activation.time.sleep
+            activation.time.sleep = lambda _s: None
+            try:
+                activation.ensure_static_phone_proxy("TEST_STATIC")
+            finally:
+                activation.time.sleep = original_sleep
+            assert calls == ["/api/v1/cloudPhone/update"], calls
+            update_payload = None
+            # повторный вызов с нужным IP снова ничего не меняет
+            activation._phone_exit_ip = lambda phone_id: "50.114.27.215"
+            activation.ensure_static_phone_proxy("TEST_STATIC")
+            assert calls == ["/api/v1/cloudPhone/update"], calls
+        finally:
+            activation._phone_exit_ip = original_ip
+            activation.ka_register._duoplus = original_duoplus
+            ActivationPhoneProxy.query.filter_by(phone_id="TEST_STATIC").delete()
+            db.session.commit()
+    print("OK: статичный прокси ставится один раз, если телефон ещё не на нём")
+
+
+def test_pur_paywall_can_be_closed_with_back():
+    low_blob = "kleinanzeigen pur nur 1,99 € pro monat"
+    keys = []
+    original_tap, original_adb, original_sleep = (
+        activation._tap_contains, activation.adb, activation.time.sleep,
+    )
+    activation._tap_contains = lambda phone_id, label, wait=1.5: False
+    activation.adb = lambda phone_id, cmd, timeout=45: keys.append(cmd) or ""
+    activation.time.sleep = lambda seconds: None
+    try:
+        assert activation._pass_consent("X", low_blob) is True
+    finally:
+        activation._tap_contains, activation.adb, activation.time.sleep = (
+            original_tap, original_adb, original_sleep,
+        )
+    assert keys == ["input keyevent 4"], keys
+    print("OK: пейволл Pur закрывается кнопкой «Назад», если нет кнопки отказа")
+
+
 def test_activated_phone_saved_to_card_and_accounting():
     from types import SimpleNamespace
     account = SimpleNamespace(
@@ -187,6 +271,9 @@ if __name__ == "__main__":
         test_verify_activated_polls_without_restart()
         test_pur_consent_button()
         test_play_services_dialog()
+        test_select_country_waits_for_late_country_field()
+        test_static_phone_proxy_is_applied_only_when_needed()
+        test_pur_paywall_can_be_closed_with_back()
         test_activated_phone_saved_to_card_and_accounting()
         print("Тесты активации пройдены")
     finally:

@@ -592,6 +592,32 @@ class Proxy(db.Model):
         return f"<Proxy {self.address} [{self.status}]>"
 
 
+class ActivationPhoneProxy(db.Model):
+    """Постоянный (статичный) прокси для облачного телефона активации.
+
+    На активации прокси не меняется от аккаунта к аккунту: за каждым
+    телефоном DuoPlus закрепляется один статичный прокси, приложение
+    Kleinanzeigen между попытками только очищается (pm clear).
+    """
+
+    __tablename__ = "activation_phone_proxies"
+
+    id = db.Column(db.Integer, primary_key=True)
+    phone_id = db.Column(db.String(64), unique=True, nullable=False)
+    proxy_type = db.Column(db.String(16), default="http", nullable=False)
+    host = db.Column(db.String(255), nullable=False)
+    port = db.Column(db.String(16), nullable=False)
+    username = db.Column(db.String(255), nullable=True)
+    password = db.Column(db.String(255), nullable=True)
+    # id прокси в панели DuoPlus (чтобы не добавлять её заново)
+    duoplus_proxy_id = db.Column(db.String(64), nullable=True)
+    note = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<ActivationPhoneProxy {self.phone_id} -> {self.host}:{self.port}>"
+
+
 # ============================================================
 # ПИСЬМА ИЗ ПОЧТЫ АККАУНТОВ
 # ============================================================
