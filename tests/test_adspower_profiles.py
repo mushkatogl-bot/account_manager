@@ -1087,6 +1087,79 @@ def test_all_routes_exist():
     print("OK: все маршруты кнопок на месте (404 не будет)")
 
 
+def test_new_profile_takes_updated_ads_pool_over_old_reg_proxy():
+    """Old attached reg proxy must be replaced by fresh HTTP proxy from ads pool."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("poolfresh@test.de")
+        old = Proxy(
+            owner_id=_admin().id, purpose="reg", proxy_type="http",
+            host="portal-ru.anyip.io", port="1080",
+            username="old-user", password="old-pass",
+            status="busy", account_id=account.id,
+        )
+        fresh = Proxy(
+            owner_id=_admin().id, purpose="ads", proxy_type="http",
+            host="residential-x.bpproxy.at", port="1000",
+            username="new-user", password="new-pass", status="free",
+        )
+        db.session.add_all([old, fresh])
+        db.session.commit()
+        account_id, old_id, fresh_id = account.id, old.id, fresh.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        profile_id = adspower_profiles.create_for_account(
+            account, keep_current_proxy=True
+        )
+        assert profile_id == "new1"
+        payload = STATE["created"][0]
+        assert payload["user_proxy_config"]["proxy_host"] == "residential-x.bpproxy.at"
+        assert payload["user_proxy_config"]["proxy_user"] == "new-user"
+        account = db.session.get(Account, account_id)
+        assert account.proxy_record.id == fresh_id
+        assert account.proxy_record.status == "busy"
+        old = db.session.get(Proxy, old_id)
+        assert old.status == "dead" and old.account_id is None
+        assert "заменена" in (old.note or "")
+    print("OK: fresh HTTP proxy from updated ads pool wins over old attached reg proxy")
+
+
+def test_new_profile_keeps_old_proxy_when_pools_empty():
+    """If no free pool proxies exist, attached HTTP reg proxy is kept as fallback."""
+    with app.app_context():
+        Proxy.query.delete()
+        db.session.commit()
+        account = _add_account("poolfallback@test.de")
+        old = Proxy(
+            owner_id=_admin().id, purpose="reg", proxy_type="http",
+            host="portal-ru.anyip.io", port="1080",
+            username="old-user", password="old-pass",
+            status="busy", account_id=account.id,
+        )
+        db.session.add(old)
+        db.session.commit()
+        account_id, old_id = account.id, old.id
+
+    reset_state()
+    with app.app_context(), mock.patch.object(
+        adspower.requests, "request", side_effect=fake_request
+    ):
+        account = db.session.get(Account, account_id)
+        profile_id = adspower_profiles.create_for_account(account)
+        assert profile_id == "new1"
+        payload = STATE["created"][0]
+        assert payload["user_proxy_config"]["proxy_host"] == "portal-ru.anyip.io"
+        account = db.session.get(Account, account_id)
+        assert account.proxy_record.id == old_id
+        assert account.proxy_record.status == "busy"
+    print("OK: old attached proxy is kept when the pool has no free proxies")
+
+
 if __name__ == "__main__":
     try:
         test_proxy_parsing()
@@ -1094,6 +1167,8 @@ if __name__ == "__main__":
         test_proxy_type_import_and_change()
         test_proxy_claim_is_atomic_and_http_only()
         test_create_profile()
+        test_new_profile_takes_updated_ads_pool_over_old_reg_proxy()
+        test_new_profile_keeps_old_proxy_when_pools_empty()
         test_create_requires_proxy()
         test_create_refuses_duplicate()
         test_snapshot_and_delete()

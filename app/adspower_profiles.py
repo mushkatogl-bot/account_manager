@@ -178,8 +178,10 @@ def _take_profile_proxy(account, owner_id, validate):
 def create_for_account(account, actor=None, keep_current_proxy=False):
     """Создаёт профиль под аккаунт и занимает прокси из пула.
 
-    ``keep_current_proxy=True`` — оставить прокси, уже закреплённую за
-    аккаунтом (например, после активации телефона через облачный телефон).
+    Сначала берём свежую свободную HTTP-прокси из пула (сначала ``reg``,
+    затем ``ads`` — куда пользователь загружает обновлённые прокси).
+    Старую закреплённую за аккаунтом списываем; если свободных нет —
+    оставляем её. ``keep_current_proxy`` оставлен для совместимости.
     Возвращает profile_id. Бросает ProfileError с текстом для человека.
     """
     owner_id = _owner(account)
@@ -205,49 +207,40 @@ def create_for_account(account, actor=None, keep_current_proxy=False):
             "сначала разберитесь с ним, чтобы не было дубля"
         )
 
-    # Новым профилям берём свежую свободную HTTP-прокси из пула регистрации.
-    # Старую закреплённую за аккаунтом (например, прокси регистрации, уже
-    # использованную) списываем; если свободных нет — оставляем старую.
+    # Новым профилям берём свежую свободную HTTP-прокси из пула: сначала
+    # регистрационную (reg), затем обычную (ads) — туда пользователь и
+    # загружает обновлённые прокси. Старую закреплённую за аккаунтом
+    # (например, прокси регистрации, уже использованную) списываем;
+    # если свободных нет — оставляем старую.
     old_proxy = (
         Proxy.query.filter_by(account_id=account.id, status="busy")
         .order_by(Proxy.id.desc()).first()
         or account.proxy_record
     )
     replaced_old = None
-    # Для профиля годится только HTTP-прокси регистрации: SOCKS5 (proxyany,
+    allow_reserved = old_proxy is None
+    # Для профиля годится только HTTP-прокси: SOCKS5 (proxyany,
     # старый пул AnyIP) уже приводил к «Sperrung des Nutzerkontos».
-    free_reg_exists = Proxy.query.filter_by(
-        owner_id=owner_id, purpose="reg", status="free"
-    ).filter(Proxy.proxy_type == "http").first() is not None
-
-    proxy = None
-    keep_old = (
-        keep_current_proxy
-        and old_proxy is not None
-        and (old_proxy.purpose or "ads") == "reg"
-        and (old_proxy.proxy_type or "").lower() == "http"
+    proxy = proxies.take_free(
+        account, validate=True, owner_id=owner_id, purpose="reg",
+        http_only=True, allow_reserved=allow_reserved,
     )
-    if keep_old:
-        proxy = old_proxy
-    elif free_reg_exists:
-        proxy = proxies.take_free(
-            account, validate=True, owner_id=owner_id, purpose="reg",
-            http_only=True, allow_reserved=(old_proxy is None),
-        )
-        if proxy is not None:
-            replaced_old = old_proxy
-            if old_proxy is not None:
-                old_proxy.status = "dead"
-                old_proxy.account_id = None
-                old_proxy.assigned_at = None
-                old_proxy.note = "заменена: профиль переведён на свежую прокси из пула"[:255]
-    if proxy is None and (
-        old_proxy is not None and (old_proxy.purpose or "ads") == "reg"
-        and (old_proxy.proxy_type or "").lower() == "http"
-    ):
-        proxy = old_proxy
     if proxy is None:
-        proxy = old_proxy or _take_profile_proxy(account, owner_id, True)
+        proxy = proxies.take_free(
+            account, validate=True, owner_id=owner_id, purpose="ads",
+            http_only=True, allow_reserved=allow_reserved,
+        )
+    if proxy is not None and old_proxy is not None:
+        replaced_old = old_proxy
+        old_proxy.status = "dead"
+        old_proxy.account_id = None
+        old_proxy.assigned_at = None
+        old_proxy.note = "заменена: профиль переведён на свежую прокси из пула"[:255]
+    if proxy is None:
+        if old_proxy is not None:
+            proxy = old_proxy
+        else:
+            proxy = _take_profile_proxy(account, owner_id, True)
 
     if proxy is None:
         raise ProfileError(

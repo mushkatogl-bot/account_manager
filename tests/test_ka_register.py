@@ -121,9 +121,13 @@ def test_save_account_and_ads_proxy():
                 setattr(adspower, name, func)
 
         assert profile_id == "prof123"
-        assert calls["proxy_config"]["proxy_host"] == "portal-ru.anyip.io"
+        # Свежая свободная HTTP-прокси из пула (ads) важнее старой SOCKS5
+        # прокси, закреплённой за аккаунтом; старую списываем.
+        assert calls["proxy_config"]["proxy_host"] == "other.example"
         db.session.refresh(other)
-        assert other.status == "free" and other.account_id is None
+        assert other.status == "busy" and other.account_id == account.id
+        db.session.refresh(proxy)
+        assert proxy.status == "dead" and proxy.account_id is None
 
 
 def test_socks5_reg_proxy_replaced_for_ads_profile():
