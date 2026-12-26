@@ -280,19 +280,28 @@ def _pass_consent(phone_id, blob, wait=2.5):
     return False
 
 
+def _play_dialog_present(items):
+    low = _blob(items).lower()
+    return (
+        "aktion durchführen mit" in low
+        or ("google play-dienste" in low and ("nur diesmal" in low or "immer" in low))
+    )
+
+
 def _pass_play_dialog(phone_id, blob, wait=2.0):
     """Системный диалог «Aktion durchführen mit Google Play-Dienste».
 
     Появляется поверх Kleinanzeigen (например, при подтверждении номера)
-    и блокирует экран. Жмём «Nur diesmal», иначе закрываем «Назад».
+    и блокирует экран. Жмём «Nur diesmal»; если диалог не исчез — «Назад».
     """
     low = (blob or "").lower()
     if ("aktion durchführen mit" not in low
             and not ("google play-dienste" in low
                      and ("nur diesmal" in low or "immer" in low))):
         return False
-    if _tap_contains(phone_id, "Nur diesmal", wait=wait):
-        return True
+    if _tap_contains(phone_id, "Nur diesmal", wait=1.8):
+        if not _play_dialog_present(_snap(phone_id)):
+            return True
     adb(phone_id, "input keyevent 4")
     time.sleep(1.2)
     return True

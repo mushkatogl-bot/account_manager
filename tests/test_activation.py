@@ -147,16 +147,34 @@ def test_pur_consent_button():
 
 def test_play_services_dialog():
     taps = []
+    snaps = [[{"text": "Bitte gib den erhaltenen Code ein", "desc": ""}]]
+    back = []
     original = activation._tap_contains
+    original_snap, original_adb, original_sleep = (
+        activation._snap, activation.adb, activation.time.sleep,
+    )
     activation._tap_contains = lambda phone_id, label, wait=1.5: taps.append(label) or True
+    activation._snap = lambda phone_id: snaps.pop(0) if snaps else [{"text": "Bitte gib den erhaltenen Code ein", "desc": ""}]
+    activation.adb = lambda phone_id, cmd, timeout=45: back.append(cmd) or ""
+    activation.time.sleep = lambda _s: None
     try:
         blob = ("Aktion durchführen mit Google Play-Dienste "
                 "Google Play-Dienste Nur diesmal Immer")
         assert activation._pass_play_dialog("X", blob) is True
         assert taps == ["Nur diesmal"], taps
+        assert back == [], back
+        # если после нажатия диалог остался — жмём «Назад»
+        taps.clear()
+        snaps.extend([[{"text": "Aktion durchführen mit Google Play-Dienste Nur diesmal Immer", "desc": ""}]])
+        assert activation._pass_play_dialog("X", blob) is True
+        assert taps == ["Nur diesmal"], taps
+        assert back == ["input keyevent 4"], back
         assert activation._pass_play_dialog("X", "Bereits aktiviert") is False
     finally:
         activation._tap_contains = original
+        activation._snap, activation.adb, activation.time.sleep = (
+            original_snap, original_adb, original_sleep,
+        )
     print("OK: системный диалог Google Play-Dienste закрывается кнопкой «Nur diesmal»")
 
 
