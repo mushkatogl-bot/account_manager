@@ -2,9 +2,11 @@
 
 Берёт аккаунты с ``Account.auto_send = True`` (галка «Добавить через
 облачный телефон» в модалке массового добавления), регистрирует их почты в
-приложении Kleinanzeigen на облачных телефонах DuoPlus, используя прокси из
-отдельного пула ``purpose='reg'``, ждёт письмо и сохраняет результат в тот
-же аккаунт.
+приложении Kleinanzeigen на облачных телефонах DuoPlus. Если за телефоном
+закреплён постоянный прокси (``ActivationPhoneProxy``), ссылка отправляется
+через него без смены прокси (те же три статичных прокси, что и для
+активации); иначе прокси берётся из отдельного пула ``purpose='reg'``.
+Ждёт письмо и сохраняет результат в тот же аккаунт.
 
 Телефонов может быть несколько: на каждый запускается свой поток, поэтому
 два аккаунта регистрируются одновременно. Когда очередь пуста — телефоны
@@ -27,6 +29,7 @@ from app.activation import activate_account, mark_activation_failed
 from app.ka_register import (
     NoProxyError,
     free_registration_proxy_count,
+    get_static_phone_proxy,
     power_off_phone,
     refill_pool,
     register_existing_account,
@@ -285,8 +288,11 @@ def run():
                 jobs += [("activation", acc) for acc in activation_available]
                 for phone_id, (kind, account) in zip(free_phones, jobs):
                     if kind == "auto_send":
-                        # Один раз на пачку: при необходимости добираем прокси.
-                        _refill_if_needed(app, account.created_by or 1)
+                        # Добираем пул регистрации только телефонам без
+                        # постоянного прокси: статичные не переключаем и пул
+                        # для них не нужен.
+                        if get_static_phone_proxy(phone_id) is None:
+                            _refill_if_needed(app, account.created_by or 1)
                         log.info("Автоотправка: беру аккаунт #%s %s, телефон %s",
                                  account.id, account.email, phone_id)
                     else:

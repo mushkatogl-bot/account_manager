@@ -614,6 +614,16 @@ class ActivationPhoneProxy(db.Model):
     note = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+    @property
+    def address(self):
+        return f"{self.host}:{self.port}"
+
+    @property
+    def one_line(self):
+        protocol = (self.proxy_type or "http").lower()
+        auth = f"{self.username}:{self.password}@" if self.username else ""
+        return f"{protocol}://{auth}{self.host}:{self.port}"
+
     def __repr__(self):
         return f"<ActivationPhoneProxy {self.phone_id} -> {self.host}:{self.port}>"
 

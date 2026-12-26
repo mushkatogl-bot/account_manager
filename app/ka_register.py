@@ -277,6 +277,60 @@ def choose_free_proxy(owner_id, log=_log_default, purpose="reg"):
     return None, None
 
 
+def get_static_phone_proxy(phone_id):
+    """Постоянный прокси телефона (ActivationPhoneProxy) или None."""
+    from app import activation  # локальный импорт: activation импортирует ka_register
+
+    return activation.get_static_phone_proxy(phone_id)
+
+
+def ensure_static_phone_proxy(phone_id, log=_log_default):
+    """Ставит телефону его постоянный прокси (если он ещё не на нём)."""
+    from app import activation
+
+    return activation.ensure_static_phone_proxy(phone_id, log=log)
+
+
+def _static_proxy_geo(row, log=_log_default):
+    """Гео (IP, PLZ, город) постоянного прокси телефона для сохранения в аккаунт."""
+    data = geo_ip(row.host)
+    country = (data.get("countryCode") or "").upper()
+    if country != "DE":
+        raise KaRegisterError(
+            f"статичный прокси {row.address}: страна {country or '?'} (нужна DE)"
+        )
+    geo = {
+        "ip": row.host,
+        "plz": data.get("zip") or "",
+        "city": data.get("city") or "",
+        "region": data.get("regionName") or "",
+        "isp": data.get("isp") or "",
+    }
+    log(f"статичный прокси {row.address}: {geo['ip']} {geo['city']} PLZ {geo['plz'] or '—'}")
+    return geo
+
+
+def _proxy_row_from_static(static_row, owner_id):
+    """Отдельная строка Proxy аккаунта для статичного прокси телефона.
+
+    Сам статичный прокси закреплён за телефоном (ActivationPhoneProxy) и
+    переиспользуется разными аккаунтами. Аккаунту нужна своя запись Proxy,
+    чтобы карточка аккаунта и AdsPower видели прокси регистрации.
+    """
+    return Proxy(
+        owner_id=owner_id,
+        raw=None,
+        proxy_type=(static_row.proxy_type or "http").lower(),
+        host=static_row.host,
+        port=str(static_row.port),
+        username=static_row.username or None,
+        password=static_row.password or None,
+        country="DE",
+        purpose="reg",
+        status="free",
+    )
+
+
 def switch_phone_proxy(phone_id, proxy, log=_log_default):
     """Добавляет прокси в DuoPlus и ставит её облачному телефону."""
     protocol = (proxy.proxy_type or "socks5").lower()
@@ -1436,9 +1490,10 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
                               mail_timeout=90, purpose="reg"):
     """Авторегистрация для аккаунта, уже созданного на сайте (массовое добавление).
 
-    Берёт прокси из пула регистрации, меняет прокси на облачном телефоне,
-    регистрирует почту в приложении Kleinanzeigen, ждёт письмо и записывает
-    ник, пароль, прокси, PLZ и ссылку в существующий аккаунт.
+    Если за облачным телефоном закреплён постоянный прокси
+    (``ActivationPhoneProxy``), ссылка отправляется через него: прокси не
+    меняется между аккаунтами и попытками. Иначе работает прежний сценарий
+    с прокси из пула регистрации.
     """
     account = db.session.get(Account, account_id)
     if account is None:
@@ -1455,13 +1510,15 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
     if not phone_id:
         raise KaRegisterError("DUOPLUS_PHONE_ID не задан в окружении")
 
-    # Если пул регистрации пуст — не включаем телефон зря (он платный).
-    # Смотрим и общий пул админа: аккаунт может принадлежать другому человеку.
-    if not has_free_registration_proxy(owner_id, purpose):
+    static_row = get_static_phone_proxy(phone_id)
+    static_mode = static_row is not None
+
+    # Если у телефона есть постоянный прокси, пул регистрации не нужен.
+    # Для остальных телефонов, как и раньше: пустой пул — не включаем телефон.
+    if not static_mode and not has_free_registration_proxy(owner_id, purpose):
         raise NoProxyError("в пуле регистрации нет свободных прокси")
 
-    # Почту и прокси проверяем ДО включения облачного телефона: телефон
-    # стартует только когда прокси уже выбрана и проверена.
+    # Почту проверяем ДО включения облачного телефона (он платный).
     try:
         inbox_uid_before = mailbox_max_uid(email, email_password)
     except Exception as error:  # noqa: BLE001
@@ -1472,21 +1529,68 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
     ka_password = generate_password()
     tried = set()
     phone_ready = False
+    static_ready = False
+    static_geo = None
     for attempt in range(1, max_proxy_tries + 1):
-        proxy, geo = _reserve_registration_proxy(owner_id, purpose, tried, log, account.id)
-        if proxy is None:
-            raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
-        tried.add(proxy.id)
-        log(
-            f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
-            f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
-        )
+        geo = None
+        if static_mode:
+            proxy = None
+            try:
+                if not phone_ready:
+                    ensure_phone_on(phone_id, log=log)
+                    phone_ready = True
+                if not static_ready:
+                    static_row = ensure_static_phone_proxy(phone_id, log=log)
+                    static_geo = _static_proxy_geo(static_row, log=log)
+                    static_ready = True
+            except Exception as error:  # noqa: BLE001
+                log(f"{email}: статичный прокси телефона {phone_id}: {error}")
+                if attempt >= max_proxy_tries:
+                    return {
+                        "status": "failed", "email": email, "error": str(error),
+                        "proxy_id": getattr(static_row, "id", None),
+                        "password": ka_password, "nick": nick, "static_proxy": True,
+                    }
+                continue
+            geo = dict(static_geo)
+            log(
+                f"{email}: попытка {attempt}, статичный прокси "
+                f"{static_row.address} → {geo['ip']}, PLZ {geo['plz'] or '—'}"
+            )
+        else:
+            proxy, geo = _reserve_registration_proxy(owner_id, purpose, tried, log, account.id)
+            if proxy is None:
+                raise NoProxyError("в пуле регистрации нет свободных подходящих прокси")
+            tried.add(proxy.id)
+            log(
+                f"{email}: попытка {attempt}, прокси #{proxy.id} {proxy.address} "
+                f"→ {geo['ip']}, {geo['city']} PLZ {geo['plz'] or '—'}"
+            )
+            try:
+                if not phone_ready:
+                    ensure_phone_on(phone_id, log=log)
+                    phone_ready = True
+                actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
+                geo = _verify_phone_geo(proxy, geo, actual_ip, log)
+            except Exception as error:  # noqa: BLE001
+                log(f"{email}: попытка {attempt} (прокси #{proxy.id}) не удалась: {error}")
+                try:
+                    proxy.status = "dead"
+                    proxy.note = (
+                        f"exit {geo.get('ip') or '?'}; рег. KA не удалась: {str(error)[:160]}"
+                    )[:255]
+                    db.session.commit()
+                except Exception:  # noqa: BLE001
+                    db.session.rollback()
+                if attempt >= max_proxy_tries:
+                    return {
+                        "status": "failed", "email": email, "error": str(error),
+                        "proxy_id": proxy.id, "password": ka_password, "nick": nick,
+                    }
+                log(f"{email}: меняю прокси и пробуем ещё раз…")
+                continue
+
         try:
-            if not phone_ready:
-                ensure_phone_on(phone_id, log=log)
-                phone_ready = True
-            actual_ip, duoplus_proxy_id = switch_phone_proxy(phone_id, proxy, log=log)
-            geo = _verify_phone_geo(proxy, geo, actual_ip, log)
             started = time.time()
             register_in_app(phone_id, email, nick, ka_password, log=log)
             log(f"{email}: ждём письмо KA (до {mail_timeout} с)…")
@@ -1497,6 +1601,11 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
             if mail is None:
                 raise KaRegisterError(f"письмо KA не пришло за {mail_timeout} с")
             elapsed = time.time() - started
+            if static_mode:
+                proxy = _proxy_row_from_static(static_row, owner_id)
+                db.session.add(proxy)
+                db.session.flush()
+                duoplus_proxy_id = static_row.duoplus_proxy_id
             _save_existing_account(
                 account, nick=nick, account_password=ka_password, proxy=proxy,
                 geo=geo, phone_id=phone_id, mail=mail, folder=folder,
@@ -1511,23 +1620,45 @@ def register_existing_account(account_id, *, owner_id=None, phone_id=None,
                 "proxy": proxy.one_line, "link": link,
                 "mail_seconds": round(elapsed, 1),
                 "duoplus_proxy_id": duoplus_proxy_id,
+                "static_proxy": static_mode,
             }
         except Exception as error:  # noqa: BLE001
-            log(f"{email}: попытка {attempt} (прокси #{proxy.id}) не удалась: {error}")
-            try:
-                proxy.status = "dead"
-                proxy.note = (
-                    f"exit {geo.get('ip') or '?'}; рег. KA не удалась: {str(error)[:160]}"
-                )[:255]
-                db.session.commit()
-            except Exception:  # noqa: BLE001
-                db.session.rollback()
+            if static_mode:
+                log(
+                    f"{email}: попытка {attempt} "
+                    f"(статичный прокси {static_row.address}) не удалась: {error}"
+                )
+                try:
+                    db.session.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                proxy_id = getattr(static_row, "id", None)
+                if attempt < max_proxy_tries:
+                    log(f"{email}: повторяем на том же статичном прокси {static_row.address}…")
+            else:
+                log(f"{email}: попытка {attempt} (прокси #{proxy.id}) не удалась: {error}")
+                try:
+                    proxy.status = "dead"
+                    proxy.note = (
+                        f"exit {geo.get('ip') or '?'}; рег. KA не удалась: {str(error)[:160]}"
+                    )[:255]
+                    db.session.commit()
+                except Exception:  # noqa: BLE001
+                    db.session.rollback()
+                proxy_id = proxy.id
+                if attempt < max_proxy_tries:
+                    log(f"{email}: меняю прокси и пробуем ещё раз…")
             if attempt >= max_proxy_tries:
-                return {
+                result = {
                     "status": "no_mail" if "письмо KA не пришло" in str(error) else "failed",
-                    "email": email, "error": str(error), "proxy_id": proxy.id,
+                    "email": email, "error": str(error), "proxy_id": proxy_id,
                     "password": ka_password, "nick": nick,
                 }
-            log(f"{email}: меняю прокси и пробуем ещё раз…")
+                if static_mode:
+                    result["static_proxy"] = True
+                return result
             continue
-    return {"status": "failed", "email": email, "error": "попытки закончились"}
+    result = {"status": "failed", "email": email, "error": "попытки закончились"}
+    if static_mode:
+        result["static_proxy"] = True
+    return result

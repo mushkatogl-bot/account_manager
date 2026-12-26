@@ -26,7 +26,7 @@ from urllib.parse import quote  # noqa: E402
 from werkzeug.security import generate_password_hash  # noqa: E402
 
 from app import create_app, db, adspower, adspower_profiles, ka_bot, ka_register, proxies, second_link  # noqa: E402
-from app.models import Account, Log, MailMessage, Proxy, User  # noqa: E402
+from app.models import Account, ActivationPhoneProxy, Log, MailMessage, Proxy, User  # noqa: E402
 
 app = create_app()
 app.testing = True
@@ -477,6 +477,112 @@ def test_register_existing_account_updates_same_row():
             setattr(ka_register, name, func)
 
 
+def test_static_phone_proxy_sends_auto_send_links_without_switching():
+    """Ссылки уходят через постоянный прокси телефона, без смены прокси и пула."""
+    with app.app_context():
+        static = ActivationPhoneProxy(
+            phone_id="STATIC_LINK_TEST", proxy_type="http",
+            host="94.176.142.74", port="50100",
+            username="tyKqTG1i", password="VGsuIvtgYf",
+            duoplus_proxy_id="dp-static",
+        )
+        acc = Account(
+            reg_date=datetime(2020, 1, 1).date(), email="static.link@gmx.de",
+            email_password="mailpass", account_password="OldPass1!",
+            nick=None, status="online", created_by=ADMIN_ID,
+        )
+        db.session.add_all([static, acc])
+        db.session.commit()
+        static_id, acc_id = static.id, acc.id
+
+    fake_geo = {"ip": "94.176.142.74", "plz": "60313", "city": "Frankfurt am Main",
+                "region": "Hesse", "isp": "NTT"}
+    mail = {
+        "uid": 31, "sender": "Kleinanzeigen <noreply@kleinanzeigen.de>",
+        "subject": "Aktiviere dein Konto bei Kleinanzeigen",
+        "received_at": datetime.utcnow(), "snippet": "ok",
+        "links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=static"],
+        "kind": "registration",
+        "registration_link": "https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=static",
+        "registration_links": ["https://www.kleinanzeigen.de/m-benutzer-verifizieren.html?uuid=static"],
+        "registration_stage": "first",
+    }
+    calls = {"register": 0, "static": 0, "switch": 0, "reserve": 0, "phone_on": 0}
+    originals = {
+        "ensure_phone_on": ka_register.ensure_phone_on,
+        "mailbox_max_uid": ka_register.mailbox_max_uid,
+        "ensure_static_phone_proxy": ka_register.ensure_static_phone_proxy,
+        "_static_proxy_geo": ka_register._static_proxy_geo,
+        "_reserve_registration_proxy": ka_register._reserve_registration_proxy,
+        "switch_phone_proxy": ka_register.switch_phone_proxy,
+        "register_in_app": ka_register.register_in_app,
+        "wait_registration_email": ka_register.wait_registration_email,
+    }
+    try:
+        with app.app_context():
+            static = db.session.get(ActivationPhoneProxy, static_id)
+
+            def fake_phone_on(phone_id, log=None):
+                calls["phone_on"] += 1
+                return 0.0
+
+            def fake_ensure(phone_id, log=None):
+                calls["static"] += 1
+                return static
+
+            def fake_reserve(*args, **kwargs):
+                calls["reserve"] += 1
+                raise AssertionError("пул регистрации не должен использоваться")
+
+            def fake_switch(*args, **kwargs):
+                calls["switch"] += 1
+                raise AssertionError("прокси телефона не должен переключаться")
+
+            def fake_register(phone_id, email, nick, pwd, log=None):
+                calls["register"] += 1
+                if calls["register"] == 1:
+                    raise ka_register.KaRegisterError("первая попытка не удалась")
+                return True
+
+            ka_register.ensure_phone_on = fake_phone_on
+            ka_register.mailbox_max_uid = lambda email, password: 1
+            ka_register.ensure_static_phone_proxy = fake_ensure
+            ka_register._static_proxy_geo = lambda row, log=None: dict(fake_geo)
+            ka_register._reserve_registration_proxy = fake_reserve
+            ka_register.switch_phone_proxy = fake_switch
+            ka_register.register_in_app = fake_register
+            ka_register.wait_registration_email = (
+                lambda email, password, uid, timeout=0, log=None: (mail, "INBOX")
+            )
+
+            result = ka_register.register_existing_account(
+                acc_id, owner_id=ADMIN_ID, phone_id="STATIC_LINK_TEST"
+            )
+            assert result["status"] == "created", result
+            assert result["static_proxy"] is True, result
+            assert result["proxy"] == "http://tyKqTG1i:VGsuIvtgYf@94.176.142.74:50100", result
+            assert calls == {
+                "register": 2, "static": 1, "switch": 0, "reserve": 0, "phone_on": 1
+            }, calls
+            account = db.session.get(Account, acc_id)
+            assert account.auto_link is True and account.reg_plz == "60313"
+            assert "94.176.142.74:50100" in (account.reg_proxy or "")
+            proxy = db.session.get(Proxy, result["proxy_id"])
+            assert proxy is not None
+            assert proxy.host == "94.176.142.74" and proxy.port == "50100"
+            assert proxy.username == "tyKqTG1i" and proxy.password == "VGsuIvtgYf"
+            assert proxy.purpose == "reg" and proxy.status == "busy"
+            assert proxy.account_id == acc_id
+            assert Account.query.filter_by(email="static.link@gmx.de").count() == 1
+            print("OK: ссылка отправлена через статичный прокси телефона, без смены прокси и пула")
+    finally:
+        for name, func in originals.items():
+            setattr(ka_register, name, func)
+        with app.app_context():
+            ActivationPhoneProxy.query.filter_by(phone_id="STATIC_LINK_TEST").delete()
+            db.session.commit()
+
+
 def test_admin_queues_existing_accounts_of_other_owner():
     """Админ может отправить ссылки для аккаунтов другого владельца (tkach)."""
     with app.app_context():
@@ -817,6 +923,7 @@ if __name__ == "__main__":
         test_first_link_shown_in_admin_modal()
         test_links_visible_for_tkach_and_max_only()
         test_register_existing_account_updates_same_row()
+        test_static_phone_proxy_sends_auto_send_links_without_switching()
         test_admin_queues_existing_accounts_of_other_owner()
         test_registration_prefers_own_socks5_before_admin_http()
         test_registration_proxy_from_shared_pools()
