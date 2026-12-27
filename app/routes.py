@@ -1232,10 +1232,10 @@ def account_bulk_activate():
             results.append({"id": acc_id, "ok": True, "skipped": True,
                             "email": email, "note": "аккаунт продан"})
             continue
-        if account.adspower_profile_id or account.activation_verified_at:
+        if account.has_profile or account.has_cookies or account.activation_verified_at:
             skipped += 1
             results.append({"id": acc_id, "ok": True, "skipped": True,
-                            "email": email, "note": "профиль уже есть / номер подтверждён"})
+                            "email": email, "note": "уже есть куки или профиль / номер подтверждён"})
             continue
         if account.activation_state in ("queued", "running"):
             skipped += 1

@@ -726,6 +726,15 @@ def activate_account(account_id, phone_id, log=None):
     account = db.session.get(Account, account_id)
     if account is None:
         raise ActivationError(f"аккаунт #{account_id} не найден")
+    if account.has_profile or account.has_cookies:
+        # Пока аккаунт ждал очередь, у него появились куки или профиль —
+        # телефон уже не нужен, снимаем с очереди без траты номеров.
+        _set_state(account, "done")
+        account.activation_cooldown_until = None
+        account.activation_attempts = 0
+        db.session.commit()
+        log(f"Активация #{account.id}: уже есть профиль/куки — снимаю с очереди")
+        return {"status": "ok", "account_id": account_id, "skipped": True}
     country = (account.activation_country or "DE").upper()
     account.activation_country = country
     _set_state(account, "running")

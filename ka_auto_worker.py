@@ -234,9 +234,32 @@ def run():
                     time.sleep(POLL_SECONDS)
                     continue
 
-                # 3a. Аккаунты, у которых истекла пауза после 4 номеров,
-                # возвращаем в очередь (счётчик попыток с нуля).
                 now = datetime.utcnow()
+                # 3a. Аккаунты с уже созданным профилем или сохранёнными
+                # куками не требуют активации — снимаем их с очереди, чтобы
+                # не тратить номера и не держать телефон включённым.
+                queued_rows = (
+                    Account.query.filter(
+                        Account.activation_state.in_(["queued", "running", "cooldown"])
+                    ).order_by(Account.id.asc()).all()
+                )
+                cleaned = False
+                for acc in queued_rows:
+                    if ("activation", acc.id) in in_flight:
+                        continue
+                    if acc.has_profile or acc.has_cookies:
+                        acc.activation_state = "done"
+                        acc.activation_error = None
+                        acc.activation_attempts = 0
+                        acc.activation_cooldown_until = None
+                        acc.activation_updated_at = now
+                        cleaned = True
+                        log.info("Активация #%s: уже есть профиль/куки — снимаю с очереди", acc.id)
+                if cleaned:
+                    db.session.commit()
+
+                # 3b. Аккаунты, у которых истекла пауза после 4 номеров,
+                # возвращаем в очередь (счётчик попыток с нуля).
                 cooling = (
                     Account.query.filter(
                         Account.activation_state == "cooldown",
@@ -271,7 +294,7 @@ def run():
                 activation_available = [
                     acc for acc in activation_pending
                     if ("activation", acc.id) not in in_flight
-                    and not acc.adspower_profile_id
+                    and not acc.has_profile and not acc.has_cookies
                 ]
 
                 if not pending and not activation_pending and not in_flight:

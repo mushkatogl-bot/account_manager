@@ -280,6 +280,32 @@ class Account(db.Model):
         """Можно ли показать аккаунт в боте: выставлен вручную, есть цена и куки."""
         return bool(self.for_sale and not self.sold and self.sold_price and self.cookies_text)
 
+    @property
+    def has_profile(self):
+        """Есть ли активный профиль AdsPower."""
+        return bool((self.adspower_profile_id or "").strip())
+
+    @property
+    def has_cookies(self):
+        """Есть ли у аккаунта сохранённые куки (cookies_text или из AdsPower)."""
+        if self.adspower_cookies_at is not None:
+            return True
+        raw = (self.cookies_text or "").strip()
+        if not raw:
+            return False
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return True
+        if isinstance(parsed, (list, dict)):
+            return bool(parsed)
+        return bool(raw)
+
+    @property
+    def needs_phone_activation(self):
+        """Нужна ли активация телефона: нет профиля, кук и подтверждённого номера."""
+        return not (self.has_profile or self.has_cookies or self.activation_verified_at)
+
     # ============================================================
     # ВКЛАДКИ
     # ============================================================

@@ -782,6 +782,47 @@ def test_registration_proxy_from_shared_pools():
             setattr(ka_register, name, func)
 
 
+def test_activation_queue_endpoint_skips_cookies_and_profile():
+    """В очередь активации не берём аккаунты, где уже есть куки или профиль."""
+    client = app.test_client()
+    _login(client, ADMIN_ID)
+    with app.app_context():
+        cookie_acc = Account(
+            reg_date=datetime.utcnow().date(), email="queue.cookies@gmx.de",
+            email_password="mp", account_password="ap", status="online",
+            created_by=ADMIN_ID, cookies_text='[{"name":"ka_session","value":"1"}]',
+        )
+        profile_acc = Account(
+            reg_date=datetime.utcnow().date(), email="queue.profile@gmx.de",
+            email_password="mp", account_password="ap", status="online",
+            created_by=ADMIN_ID, adspower_profile_id="prof-queue",
+        )
+        clean_acc = Account(
+            reg_date=datetime.utcnow().date(), email="queue.clean@gmx.de",
+            email_password="mp", account_password="ap", status="online",
+            created_by=ADMIN_ID,
+        )
+        db.session.add_all([cookie_acc, profile_acc, clean_acc])
+        db.session.commit()
+        cookie_id, profile_id, clean_id = cookie_acc.id, profile_acc.id, clean_acc.id
+
+    resp = client.post("/accounts/bulk/activate", json={
+        "ids": [cookie_id, profile_id, clean_id],
+        "country": "DE", "prices": [0.94],
+    })
+    assert resp.status_code == 200
+    data = resp.get_json()
+    by_id = {row["id"]: row for row in data["results"]}
+    for acc_id in (cookie_id, profile_id):
+        assert by_id[acc_id]["skipped"] is True, by_id[acc_id]
+        assert "куки" in by_id[acc_id]["note"] or "профиль" in by_id[acc_id]["note"]
+    assert by_id[clean_id].get("skipped") is not True, by_id[clean_id]
+    with app.app_context():
+        assert db.session.get(Account, cookie_id).activation_state is None
+        assert db.session.get(Account, profile_id).activation_state is None
+    print("OK: аккаунты с куками или профилем не ставятся в очередь активации")
+
+
 def test_anmelden_becomes_online_on_profile_or_cookies():
     with app.app_context():
         first = Account(reg_date=datetime.utcnow().date(), email="flow.profile@gmx.de",
@@ -928,6 +969,7 @@ if __name__ == "__main__":
         test_registration_prefers_own_socks5_before_admin_http()
         test_registration_proxy_from_shared_pools()
         test_registration_prefers_reserved_proxies()
+        test_activation_queue_endpoint_skips_cookies_and_profile()
         test_anmelden_becomes_online_on_profile_or_cookies()
         test_ka_bot_allowed_from_telegram_id()
         print("Тесты автоотправки, пула регистрации и второй ссылки пройдены")

@@ -300,6 +300,43 @@ def test_snap_never_returns_stale_ui_xml():
     print("OK: снимок экрана не переиспользует старый ui.xml после сбоя дампа")
 
 
+def test_activate_skips_account_with_profile_or_cookies():
+    """Аккаунт с куками или профилем снимается с очереди без включения телефона."""
+    from datetime import date
+    from app import db
+    from app.models import Account
+    with app.app_context():
+        for email, extra in (
+            ("skip.cookies@test.de", {"cookies_text": '[{"name":"a","value":"1"}]'}),
+            ("skip.profile@test.de", {"adspower_profile_id": "p-skip"}),
+        ):
+            acc = Account(
+                reg_date=date(2026, 1, 1), email=email, email_password="p",
+                account_password="a", status="online", activation_state="queued",
+                activation_country="DE", **extra,
+            )
+            db.session.add(acc)
+            db.session.commit()
+            acc_id = acc.id
+            calls = []
+            original_on = activation.ensure_phone_on
+            original_link = activation.second_link.second_link_for_account
+            activation.ensure_phone_on = lambda *a, **k: calls.append("phone") or 0
+            activation.second_link.second_link_for_account = (
+                lambda *a, **k: calls.append("link") or "https://example.test/x"
+            )
+            try:
+                result = activation.activate_account(acc_id, "X")
+            finally:
+                activation.ensure_phone_on = original_on
+                activation.second_link.second_link_for_account = original_link
+            assert result["status"] == "ok" and result.get("skipped") is True, result
+            assert calls == [], calls
+            acc = db.session.get(Account, acc_id)
+            assert acc.activation_state == "done", acc.activation_state
+    print("OK: аккаунт с куками или профилем снимается с очереди активации без телефона")
+
+
 if __name__ == "__main__":
     try:
         test_price_candidates()
@@ -315,6 +352,7 @@ if __name__ == "__main__":
         test_pur_paywall_can_be_closed_with_back()
         test_activated_phone_saved_to_card_and_accounting()
         test_snap_never_returns_stale_ui_xml()
+        test_activate_skips_account_with_profile_or_cookies()
         print("Тесты активации пройдены")
     finally:
         try:
