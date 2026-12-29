@@ -105,6 +105,18 @@ def test_pull_cookies():
     print("OK: cookies профиля фильтруются по домену Kleinanzeigen")
 
 
+def test_empty_cookies_is_empty_list():
+    with app.app_context(), mock.patch.object(
+        adspower, "_request", return_value={"cookies": ""}
+    ):
+        assert adspower.cookies_of("p_new") == []
+    with app.app_context(), mock.patch.object(
+        adspower, "_request", return_value={"cookies": None}
+    ):
+        assert adspower.cookies_of("p_new") == []
+    print("OK: пустые cookies нового профиля — это пустой список, а не ошибка")
+
+
 def test_pull_by_current_profile_id_and_fallback():
     with app.app_context(), mock.patch.object(
         adspower.requests, "request", side_effect=fake_request
@@ -413,6 +425,7 @@ def test_disabled_without_url():
 if __name__ == "__main__":
     try:
         test_pull_cookies()
+        test_empty_cookies_is_empty_list()
         test_pull_by_current_profile_id_and_fallback()
         test_rate_limit_retried()
         test_cookie_domain_missing()

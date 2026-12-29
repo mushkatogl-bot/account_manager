@@ -307,6 +307,9 @@ def snapshot_and_delete(account, *, actor=None):
     owner_id = _owner(account)
 
     if profile_id:
+        # Закрываем запущенный профиль: иначе AdsPower не сохраняет свежие
+        # куки на диск и может не удалить профиль (он остаётся в списке).
+        adspower.stop_profile(profile_id, owner_id)
         try:
             profile = adspower.profile_by_id(profile_id, owner_id)
         except adspower.AdsPowerError as error:

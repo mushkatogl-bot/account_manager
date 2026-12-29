@@ -44,6 +44,7 @@ STATE = {
     "deleted": [],
     "updated": [],
     "created_groups": [],
+    "stopped": [],
 }
 
 
@@ -100,6 +101,10 @@ def fake_request(method, url, params=None, json=None, headers=None, timeout=None
             "data": {"cookies": jsonlib.dumps(COOKIES)},
         })
 
+    if path == "/api/v2/browser-profile/stop":
+        STATE["stopped"].append(payload.get("profile_id"))
+        return FakeResponse({"code": 0, "msg": "success", "data": {}})
+
     if path == "/api/v2/browser-profile/update":
         STATE["updated"].append(payload)
         return FakeResponse({"code": 0, "msg": "Success", "data": {}})
@@ -118,6 +123,7 @@ def reset_state(profiles=None):
     STATE["deleted"] = []
     STATE["updated"] = []
     STATE["created_groups"] = []
+    STATE["stopped"] = []
 
 
 def _admin():
@@ -402,6 +408,7 @@ def test_snapshot_and_delete():
         snapshot = adspower_profiles.snapshot_and_delete(account)
 
         assert STATE["deleted"] == [profile_id]
+        assert STATE["stopped"] == [profile_id], "профиль закрывают перед снятием кук"
         assert len(snapshot["cookies"]) == 2
         assert snapshot["proxy"]["proxy_host"] == "1.2.3.4"
         assert snapshot["username"] == "create@test.de"

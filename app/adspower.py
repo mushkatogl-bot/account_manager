@@ -439,6 +439,22 @@ def profile_by_id(profile_id, owner_id=None):
     return None
 
 
+def stop_profile(profile_id, owner_id=None):
+    """Останавливает запущенный профиль, чтобы куки и удаление применились."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        return True
+    try:
+        _request(
+            "POST", "/api/v2/browser-profile/stop",
+            payload={"profile_id": pid}, owner_id=owner_id,
+        )
+    except AdsPowerError:
+        # Профиль мог быть уже закрыт — это не ошибка для вызывающего.
+        return False
+    return True
+
+
 def cookies_of(profile_id, owner_id=None):
     """Все cookies профиля (список dict)."""
     data = _request(
@@ -448,6 +464,9 @@ def cookies_of(profile_id, owner_id=None):
         owner_id=owner_id,
     )
     raw = data.get("cookies")
+    if raw in (None, ""):
+        # У нового/ни разу не открытого профиля AdsPower отдаёт пустую строку.
+        return []
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -455,6 +474,8 @@ def cookies_of(profile_id, owner_id=None):
             raise AdsPowerError(
                 "Ads Browser вернул cookies в неизвестном формате"
             ) from error
+    if raw in (None, ""):
+        return []
     if not isinstance(raw, list):
         return []
     return [item for item in raw if isinstance(item, dict)]
