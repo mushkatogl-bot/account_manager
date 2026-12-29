@@ -792,6 +792,43 @@ def test_registration_proxy_from_shared_pools():
             setattr(ka_register, name, func)
 
 
+def test_second_link_uses_fresh_link_after_resend():
+    """После повторной отправки ссылки старое напоминание не берётся."""
+    with app.app_context():
+        acc = Account(
+            reg_date=datetime.utcnow().date(), email="resend.link@gmx.de",
+            email_password="mp", account_password="ap", status="Anmelden",
+            created_by=ADMIN_ID,
+        )
+        db.session.add(acc)
+        db.session.flush()
+        old_reminder = MailMessage(
+            account_id=acc.id, uid=3, kind="registration",
+            registration_stage="reminder",
+            received_at=datetime.utcnow() - timedelta(days=4),
+            subject="Schließe deine Registrierung bei Kleinanzeigen ab",
+            registration_link="https://www.kleinanzeigen.de/old-expired",
+        )
+        fresh_first = MailMessage(
+            account_id=acc.id, uid=4, kind="registration",
+            registration_stage="first",
+            received_at=datetime.utcnow(),
+            subject="Aktiviere dein Konto bei Kleinanzeigen",
+            registration_link="https://www.kleinanzeigen.de/fresh-link",
+        )
+        db.session.add_all([old_reminder, fresh_first])
+        db.session.commit()
+        acc_id = acc.id
+    with app.app_context():
+        link = second_link.second_link_for_account(acc_id)
+        assert link == "https://www.kleinanzeigen.de/fresh-link", link
+        assert second_link.startup_tab_url(acc_id) in (
+            "https://www.kleinanzeigen.de/fresh-link",
+            second_link.delay_url(acc_id),
+        )
+    print("OK: после переотправки ссылки активация берёт новую ссылку, а не просроченное напоминание")
+
+
 def test_activation_queue_endpoint_skips_cookies_and_profile():
     """В очередь активации не берём аккаунты, где уже есть куки или профиль."""
     client = app.test_client()
@@ -979,6 +1016,7 @@ if __name__ == "__main__":
         test_registration_prefers_own_socks5_before_admin_http()
         test_registration_proxy_from_shared_pools()
         test_registration_prefers_reserved_proxies()
+        test_second_link_uses_fresh_link_after_resend()
         test_activation_queue_endpoint_skips_cookies_and_profile()
         test_anmelden_becomes_online_on_profile_or_cookies()
         test_ka_bot_allowed_from_telegram_id()

@@ -101,9 +101,38 @@ def reminder_info(message, *, now=None):
     }
 
 
-def second_link_for_account(account_id):
+def second_link_for_account(account_id, *, now=None):
+    """Активная ссылка для активации: свежее напоминание или новая первая ссылка.
+
+    Если последнее письмо-напоминание истекло (например, регистрацию
+    отправили заново и пришло новое первое письмо), берём самую свежую
+    действующую ссылку регистрации, а не старую просроченную.
+    """
+    now = now or datetime.utcnow()
     message = reminder_for(account_id)
-    return message.registration_link.strip() if message and message.registration_link else ""
+    info = reminder_info(message, now=now)
+    if info["active"]:
+        return info["url"]
+    messages = (
+        MailMessage.query
+        .filter(
+            MailMessage.account_id == account_id,
+            MailMessage.kind == "registration",
+            MailMessage.registration_link.isnot(None),
+            MailMessage.registration_link != "",
+        )
+        .order_by(
+            db.func.coalesce(MailMessage.received_at, MailMessage.created_at).desc(),
+            MailMessage.id.desc(),
+        )
+        .limit(10)
+        .all()
+    )
+    for candidate in messages:
+        candidate_info = reminder_info(candidate, now=now)
+        if candidate_info["active"]:
+            return candidate_info["url"]
+    return ""
 
 
 def _serializer():
