@@ -418,10 +418,13 @@ def test_links_visible_for_tkach_and_max_only():
 
 
 def test_register_existing_account_updates_same_row():
+    old_link_at = datetime(2025, 12, 25, 11, 51)
     with app.app_context():
-        acc = Account(reg_date=datetime(2020, 1, 1).date(), email="existing.reg@gmx.de",
+        acc = Account(reg_date=datetime(2025, 12, 25).date(), reg_time="11:51",
+                      email="existing.reg@gmx.de",
                       email_password="mailpass", account_password="SharedOld1!",
-                      nick=None, status="online", created_by=ADMIN_ID, comment="заметка")
+                      nick=None, status="online", created_by=ADMIN_ID, comment="заметка",
+                      auto_link=True, auto_link_at=old_link_at)
         db.session.add(acc); db.session.commit()
         acc_id = acc.id
         reg_proxy = Proxy(owner_id=ADMIN_ID, proxy_type="http", host="reg2.example",
@@ -463,6 +466,7 @@ def test_register_existing_account_updates_same_row():
             assert Account.query.filter_by(email="existing.reg@gmx.de").count() == 1
             assert account.nick == "existing"
             assert account.reg_date == datetime.utcnow().date(), account.reg_date
+            assert account.auto_link_at > old_link_at, "дата ссылки обновлена на сегодня"
             assert account.status == "Anmelden"
             assert account.auto_link is True and account.reg_plz == "12345"
             assert account.auto_send is False and account.auto_send_error is None
@@ -595,7 +599,7 @@ def test_admin_queues_existing_accounts_of_other_owner():
         linked = Account(
             reg_date=datetime.utcnow().date(), email="tkach.linked@gmx.de",
             email_password="mailpass", account_password="ap", status="Anmelden",
-            created_by=owner_id, auto_link=True,
+            created_by=owner_id, auto_link=True, auto_link_at=datetime(2025, 12, 25, 11, 51),
         )
         sold = Account(
             reg_date=datetime.utcnow().date(), email="tkach.sold@gmx.de",
@@ -625,18 +629,24 @@ def test_admin_queues_existing_accounts_of_other_owner():
     )
     assert resp.status_code == 200
     data = resp.get_json()
-    assert data["ok"] and data["done"] == 1 and data["skipped"] == 2, data
+    assert data["ok"] and data["done"] == 2 and data["skipped"] == 1, data
     with app.app_context():
         acc = db.session.get(Account, waiting_id)
         assert acc.auto_send is True and acc.auto_send_error is None
         assert acc.created_by == owner_id, "владелец аккаунта не должен меняться"
-        assert db.session.get(Account, linked_id).auto_send is False
+        # Аккаунт со старой ссылкой (auto_link=True) тоже можно отправить заново.
+        assert db.session.get(Account, linked_id).auto_send is True
+        assert db.session.get(Account, linked_id).auto_link_at == datetime(2025, 12, 25, 11, 51)
         assert db.session.get(Account, sold_id).auto_send is False
         log = Log.query.filter_by(
             action="ka_auto_send_queued", target="tkach.waiting@gmx.de"
         ).first()
         assert log is not None and "tkach_like" in (log.details or "")
-    print("OK: админ ставит чужие аккаунты в очередь, владелец сохраняется")
+        resend_log = Log.query.filter_by(
+            action="ka_auto_send_queued", target="tkach.linked@gmx.de"
+        ).first()
+        assert resend_log is not None and "повторно" in (resend_log.details or "")
+    print("OK: админ ставит чужие аккаунты в очередь (и повторно со старой ссылкой), владелец сохраняется")
 
     resp = admin_client.post("/accounts/bulk/auto-send", json={"ids": [waiting_id]})
     data = resp.get_json()

@@ -1121,13 +1121,6 @@ def account_bulk_auto_send():
                 "email": email, "note": "аккаунт продан",
             })
             continue
-        if account.auto_link:
-            skipped += 1
-            results.append({
-                "id": acc_id, "ok": True, "skipped": True,
-                "email": email, "note": "ссылка уже создана",
-            })
-            continue
         if not email or not (account.email_password or "").strip():
             results.append({
                 "id": acc_id, "ok": False, "email": email,
@@ -1142,6 +1135,7 @@ def account_bulk_auto_send():
             })
             continue
 
+        resend = bool(account.auto_link)
         account.auto_send = True
         account.auto_send_at = None
         account.auto_send_error = None
@@ -1152,7 +1146,8 @@ def account_bulk_auto_send():
             action="ka_auto_send_queued",
             target=email,
             details=(
-                f"В очередь автоотправки ссылки через облачный телефон; "
+                f"В очередь автоотправки ссылки через облачный телефон"
+                f"{' (повторно: старая ссылка истекла)' if resend else ''}; "
                 f"аккаунт #{account.id}, владелец "
                 f"{owner.username if owner else '—'}"
             )[:500],
