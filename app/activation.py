@@ -28,6 +28,7 @@ from app import adspower_profiles, ka_register
 from app.ka_register import (
     adb,
     ensure_phone_on,
+    is_transient_duoplus_error,
     switch_phone_proxy,
     _find,
     _snap,
@@ -720,6 +721,26 @@ def mark_activation_failed(account_id, message):
     db.session.commit()
 
 
+def mark_activation_retry(account_id, message):
+    """Временный сбой DuoPlus: вернуть аккаунт в очередь, не снимая его."""
+    db.session.rollback()
+    account = db.session.get(Account, account_id)
+    if account is None:
+        return
+    if account.has_profile or account.has_cookies:
+        _set_state(account, "done")
+        account.activation_cooldown_until = None
+        db.session.commit()
+        return
+    _set_state(account, "queued", message or "DuoPlus временно недоступен")
+    account.activation_cooldown_until = None
+    _log(
+        account, "activation_retry",
+        f"DuoPlus временно недоступен — повтор позже: {message or ''}",
+    )
+    db.session.commit()
+
+
 def activate_account(account_id, phone_id, log=None):
     """Полный цикл активации одного аккаунта на одном облачном телефоне."""
     log = log or (lambda message: None)
@@ -886,6 +907,10 @@ def activate_account(account_id, phone_id, log=None):
                         }
                     error_text = "код введён, но аккаунт не подтвердился"
         except Exception as error:  # noqa: BLE001 — пробуем следующий номер
+            if is_transient_duoplus_error(error):
+                # Сбой самого DuoPlus не тратит номер/попытку — пусть воркер
+                # вернёт аккаунт в очередь и повторит после паузы.
+                raise
             error_text = str(error)[:255]
             log(f"Активация #{account.id}: попытка {attempts + 1} не удалась: {error_text}")
         finally:

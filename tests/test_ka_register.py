@@ -257,6 +257,49 @@ def test_http_reg_proxy_replaced_with_fresh_from_pool():
         assert fresh.status == "busy" and fresh.account_id == account.id
 
 
+def test_duoplus_522_retried_and_transient():
+    from unittest import mock
+
+    class BadResponse:
+        status_code = 522
+        text = ""
+
+        def json(self):
+            raise ValueError("not json")
+
+    class GoodResponse:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"code": 200, "data": {"list": [{"id": "LbgFf", "status": 1}]}}
+
+    app.config["DUOPLUS_API_KEY"] = "test-key"
+    with app.app_context(), mock.patch.object(
+        ka_register.requests, "post", side_effect=[BadResponse(), GoodResponse()]
+    ) as post, mock.patch.object(ka_register.time, "sleep"):
+        data = ka_register._duoplus("/api/v1/cloudPhone/status", {"image_ids": ["LbgFf"]})
+        assert data["code"] == 200
+        assert post.call_count == 2, "после HTTP 522 запрос повторяется"
+
+    with app.app_context(), mock.patch.object(
+        ka_register.requests, "post", return_value=BadResponse()
+    ), mock.patch.object(ka_register.time, "sleep"):
+        try:
+            ka_register._duoplus("/api/v1/cloudPhone/status", {"image_ids": ["LbgFf"]})
+        except ka_register.KaRegisterError as error:
+            assert "HTTP 522" in str(error)
+            assert ka_register.is_transient_duoplus_error(error)
+        else:
+            raise AssertionError("ожидалась ошибка 522")
+    assert not ka_register.is_transient_duoplus_error(
+        ka_register.KaRegisterError("DuoPlus /api/v1/cloudPhone/status: phone not found")
+    )
+    assert not ka_register.is_transient_duoplus_error(
+        RuntimeError("Spanch getNumber: HTTP 522")
+    )
+
+
 if __name__ == "__main__":
     try:
         test_password_and_nick()
@@ -267,6 +310,8 @@ if __name__ == "__main__":
         print("OK: SOCKS5-прокси регистрации заменена на HTTP для профиля")
         test_http_reg_proxy_replaced_with_fresh_from_pool()
         print("OK: новый профиль берёт свежую прокси из пула")
+        test_duoplus_522_retried_and_transient()
+        print("OK: временный HTTP 522 от DuoPlus повторяется и не считается ошибкой аккаунта")
         print("Тесты авторегистрации KA пройдены")
     finally:
         with app.app_context():

@@ -25,11 +25,12 @@ import time
 from datetime import datetime
 
 from app import create_app, db
-from app.activation import activate_account, mark_activation_failed
+from app.activation import activate_account, mark_activation_failed, mark_activation_retry
 from app.ka_register import (
     NoProxyError,
     free_registration_proxy_count,
     get_static_phone_proxy,
+    is_transient_duoplus_error,
     power_off_phone,
     refill_pool,
     register_existing_account,
@@ -45,6 +46,25 @@ log = logging.getLogger("ka_auto_worker")
 
 POLL_SECONDS = float(os.environ.get("KA_AUTO_POLL_SECONDS", "8"))
 NO_PROXY_SLEEP = float(os.environ.get("KA_AUTO_NO_PROXY_SLEEP", "20"))
+DUOPLUS_RETRY_SLEEP = float(os.environ.get("DUOPLUS_RETRY_SLEEP", "180"))
+
+
+def _mark_auto_retry(account_id, message):
+    """Временный сбой DuoPlus: оставляет автоотправку в очереди на повтор."""
+    db.session.rollback()
+    account = db.session.get(Account, account_id)
+    if account is None:
+        return
+    account.auto_send_at = datetime.utcnow()
+    account.auto_send_error = (message or "DuoPlus временно недоступен")[:255]
+    db.session.add(Log(
+        user_id=account.created_by,
+        username="DuoPlus",
+        action="ka_auto_send_retry",
+        target=account.email,
+        details=(message or "")[:500],
+    ))
+    db.session.commit()
 
 
 def _mark_failed(account_id, message):
@@ -106,17 +126,35 @@ class PhoneWorker(threading.Thread):
                              account_id, error)
                     self.results.put((kind, account_id, self.phone_id, "no_proxy", str(error)))
                 except Exception as error:  # noqa: BLE001 — один аккаунт не роняет поток
-                    log.exception("%s #%s не удалась: %s", kind, account_id, error)
                     try:
                         db.session.rollback()
                     except Exception:  # noqa: BLE001
                         pass
-                    if kind == "activation":
+                    if is_transient_duoplus_error(error):
+                        # EdgeOne/DuoPlus периодически отдаёт 522: это не ошибка
+                        # аккаунта — держим задачу в очереди и повторяем позже.
+                        log.warning(
+                            "%s #%s: DuoPlus временно недоступен, повтор позже: %s",
+                            kind, account_id, error,
+                        )
                         try:
-                            mark_activation_failed(account_id, str(error))
+                            if kind == "activation":
+                                mark_activation_retry(account_id, str(error))
+                            else:
+                                _mark_auto_retry(account_id, str(error))
                         except Exception:  # noqa: BLE001
-                            pass
-                    self.results.put((kind, account_id, self.phone_id, "error", str(error)))
+                            log.exception("Не удалось сохранить повтор %s #%s", kind, account_id)
+                        self.results.put(
+                            (kind, account_id, self.phone_id, "duoplus_down", str(error))
+                        )
+                    else:
+                        log.exception("%s #%s не удалась: %s", kind, account_id, error)
+                        if kind == "activation":
+                            try:
+                                mark_activation_failed(account_id, str(error))
+                            except Exception:  # noqa: BLE001
+                                pass
+                        self.results.put((kind, account_id, self.phone_id, "error", str(error)))
                 finally:
                     try:
                         db.session.remove()
@@ -211,6 +249,15 @@ def run():
                                     payload.get("error") or f"автоотправка: {status}",
                                 )
                         awake.add(phone_id)
+                        continue
+                    if result_kind == "duoplus_down":
+                        cooldown_until = time.time() + DUOPLUS_RETRY_SLEEP
+                        log.warning(
+                            "DuoPlus временно недоступен — пауза %.0f с, задача %s #%s "
+                            "остаётся в очереди", DUOPLUS_RETRY_SLEEP, kind, account_id,
+                        )
+                        power_off_phone(phone_id, log=log.info)
+                        awake.discard(phone_id)
                         continue
                     if result_kind == "no_proxy":
                         cooldown_until = time.time() + NO_PROXY_SLEEP

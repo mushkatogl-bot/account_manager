@@ -63,26 +63,63 @@ def _log_default(message):
 # ============================================================
 # DuoPlus API
 # ============================================================
-def _duoplus(path, payload=None, *, timeout=45, ok_codes=(200,)):
+def is_transient_duoplus_error(error):
+    """Временный сбой DuoPlus (EdgeOne 522, таймаут, обрыв) — не ошибка аккаунта."""
+    text = str(error or "")
+    if "DuoPlus" not in text:
+        return False
+    if re.search(r"HTTP\s+(?:429|5\d\d)\b", text):
+        return True
+    low = text.lower()
+    return any(marker in low for marker in (
+        "timeout", "timed out", "connection", "temporarily unavailable",
+        "expecting value",
+    ))
+
+
+def _duoplus(path, payload=None, *, timeout=45, ok_codes=(200,), retries=3):
     base = (current_app.config.get("DUOPLUS_API_URL") or "https://openapi.duoplus.cn").rstrip("/")
     key = (current_app.config.get("DUOPLUS_API_KEY") or "").strip()
     if not key:
         raise KaRegisterError("DUOPLUS_API_KEY не задан в окружении")
-    response = requests.post(
-        base + path,
-        headers={"DuoPlus-API-Key": key, "Content-Type": "application/json"},
-        json=payload or {},
-        timeout=timeout,
-    )
-    try:
-        data = response.json()
-    except ValueError as error:
-        raise KaRegisterError(f"DuoPlus {path}: HTTP {response.status_code}") from error
-    if data.get("code") not in ok_codes:
-        raise KaRegisterError(
-            f"DuoPlus {path}: {data.get('message') or data.get('code')}"
-        )
-    return data
+    url = base + path
+    attempts = max(1, int(retries))
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            response = requests.post(
+                url,
+                headers={"DuoPlus-API-Key": key, "Content-Type": "application/json"},
+                json=payload or {},
+                timeout=timeout,
+            )
+        except requests.RequestException as error:
+            last_error = KaRegisterError(
+                f"DuoPlus {path}: {type(error).__name__}: {error}"
+            )
+            if attempt < attempts - 1:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise last_error from error
+        try:
+            data = response.json()
+        except ValueError as error:
+            last_error = KaRegisterError(f"DuoPlus {path}: HTTP {response.status_code}")
+            if (response.status_code >= 500 or response.status_code == 429) and attempt < attempts - 1:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise last_error from error
+        if data.get("code") not in ok_codes:
+            code = str(data.get("code") or "")
+            last_error = KaRegisterError(
+                f"DuoPlus {path}: {data.get('message') or data.get('code')}"
+            )
+            if code in ("429", "500", "502", "503", "504", "522") and attempt < attempts - 1:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise last_error
+        return data
+    raise last_error or KaRegisterError(f"DuoPlus {path}: неизвестная ошибка")
 
 
 def phone_status(phone_id):
@@ -115,7 +152,7 @@ def ensure_phone_on(phone_id, log=_log_default, timeout=420):
 
 def power_off_phone(phone_id, log=_log_default):
     try:
-        _duoplus("/api/v1/cloudPhone/powerOff", {"image_ids": [phone_id]})
+        _duoplus("/api/v1/cloudPhone/powerOff", {"image_ids": [phone_id]}, retries=1)
         log(f"DuoPlus {phone_id}: выключаю (экономия оплаты)")
     except Exception as error:  # noqa: BLE001
         log(f"DuoPlus {phone_id}: не выключился ({error})")
